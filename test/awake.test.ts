@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { awakeTimeout } from "../src/awake.ts";
+import { Wakefulness, awakeTimeout } from "../src/awake.ts";
 
 test("an awake timeout counts time awake: a sleep, however long, uses up one slice at most", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -50,4 +50,22 @@ test("a process frozen past its limit, as a sleeping Mac freezes it, still gets 
     });
   });
   assert.ok(dueAfterMs > 1_000, `due ${dueAfterMs} ms after it resumed; a plain timer is due at once`);
+});
+
+test("a machine that just woke counts as awake to stay only once it has stayed awake", async (t) => {
+  let clock = 0;
+  const awake = new Wakefulness({ settleMs: 60_000, tickMs: 5_000, now: () => clock });
+  t.after(() => awake.stop());
+  const after = (ms: number) => {
+    clock += ms;
+    return awake.settlesIn();
+  };
+  assert.equal(awake.settlesIn(), 0, "a server starts on a machine in use");
+  assert.equal(after(10_000), 0, "a late look is not a sleep");
+  assert.equal(after(8 * 60 * 60_000), 60_000, "it slept, and just woke");
+  assert.equal(after(2_000), 58_000);
+  assert.equal(after(16 * 60_000), 60_000, "a wake of 2 s, then asleep again: the wait starts over");
+  for (let looks = 0; looks < 11; looks++) assert.ok(after(5_000) > 0);
+  assert.equal(after(5_000), 0, "awake for a minute");
+  await awake.settled();
 });

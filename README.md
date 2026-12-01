@@ -315,6 +315,13 @@ only the fields sent change. Paused jobs ignore their schedule, webhook and watc
 (a command job's runs, and a job's releases, one per job at a time), and **Settings** caps how many
 runs happen at once (default 2, at most 10).
 
+Nothing starts on a Mac that just woke until it has stayed awake for a minute. A sleeping Mac
+wakes by itself every quarter of an hour or so, on battery for seconds at a time; schedules that
+came due fire then, and a run started in such a wake is cut off at once, its network gone. Runs
+wait as queued instead (their log says so) and watch checks wait too, so a closed laptop's work
+starts once you open it. A wake that lasts longer than a minute (some do on power) still starts
+them.
+
 A job's **Timeout** counts time the Mac is awake. A sleeping Mac does no work, and a closed laptop
 on battery wakes for seconds at a time, so a run that sleeps with it keeps the rest of its time
 instead of timing out on waking (each sleep, however long, counts as 5 seconds). The same goes for

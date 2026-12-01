@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { Wakefulness } from "../src/awake.ts";
 import { itemView, runView } from "../src/items.ts";
 import { ReleaseRefusedError } from "../src/runner.ts";
 import type { Run } from "../src/store.ts";
@@ -270,6 +271,33 @@ test("what a stopped command started gets the grace period to clean up, though t
   assert.equal(existsSync(released), true, "it was killed before it could clean up");
   const run = ctx.store.getRun(result.run.id)!;
   assert.deepEqual([run.status, run.error], ["failed", "The server stopped while this run was in progress"]);
+});
+
+test("on a Mac that just woke, runs and watch checks wait until it has stayed awake", async (t) => {
+  // A clock that can jump ahead, as a clock does over a sleep.
+  let slept = 0;
+  const wakefulness = new Wakefulness({ settleMs: 1_000, tickMs: 50, now: () => performance.now() + slept });
+  const ctx = setup({ wakefulness });
+  t.after(ctx.cleanup);
+  const job = ctx.store.createJob(ctx.jobInput({ kind: "command", command: "true", repoPath: ctx.root, baseRef: "", prompt: "", schedule: "0 6 * * *" }), null);
+  const watched = ctx.store.createJob(ctx.jobInput({ name: "Watch", kind: "command", command: "true", repoPath: ctx.root, baseRef: "", prompt: "", schedule: "0 6 * * *", watchCommand: `echo '{"id": 1}'` }), null);
+
+  slept += 8 * 60 * 60_000;
+  const fired = ctx.runner.fireSchedule(job, true);
+  assert.ok("run" in fired);
+  const check = ctx.runner.fireSchedule(watched, true);
+  assert.ok("watch" in check);
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  assert.equal(ctx.store.getRun(fired.run.id)?.status, "queued", "it started on a Mac that may be asleep again in a second");
+  assert.match(readFileSync(ctx.runner.logPath(fired.run.id), "utf8"), /Waiting to start until the Mac has stayed awake for 1 s/);
+  assert.equal(ctx.store.listRuns({ jobId: watched.id }).length, 0, "the watch was checked at once");
+
+  const run = await waitForFinish(ctx.runner, fired.run.id);
+  assert.equal(run.status, "succeeded");
+  assert.ok(Date.parse(run.startedAt!) - Date.parse(run.createdAt) >= 900, "it started before the Mac had stayed awake");
+  const { runs } = await check.watch;
+  assert.equal(runs.length, 1, "the check ran once the Mac was awake to stay");
+  if (runs[0]!.status !== "succeeded") await waitForFinish(ctx.runner, runs[0]!.id);
 });
 
 test("a missing agent executable fails the run without crashing", async (t) => {

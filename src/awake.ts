@@ -1,3 +1,5 @@
+import { setTimeout as delay } from "node:timers/promises";
+
 /** How much of a limit one timer covers. A timer that spans a sleep still counts as this much at most. */
 const SLICE_MS = 5_000;
 
@@ -21,4 +23,57 @@ export function awakeTimeout(onDue: () => void, ms: number, sliceMs = SLICE_MS):
   };
   arm();
   return { clear: () => clearTimeout(timer) };
+}
+
+export interface WakefulnessOptions {
+  /** How long the machine must stay awake after a sleep before work starts. */
+  settleMs?: number;
+  /** How often it looks; a gap of three of these between looks is a sleep. */
+  tickMs?: number;
+  /** A clock, in milliseconds, that keeps running while the machine sleeps. */
+  now?: () => number;
+}
+
+/**
+ * Tells a machine that is awake to stay from one that woke for a moment. A sleeping Mac wakes by
+ * itself every quarter of an hour or so, on battery for seconds at a time: timers that came due
+ * fire, and work started then is cut off at once, its network gone (most of this machine's failed
+ * runs began that way). A sleep shows as a gap between looks at a clock that runs through it; work
+ * waits until the machine has since stayed awake for `settleMs`.
+ */
+export class Wakefulness {
+  readonly settleMs: number;
+  private readonly tickMs: number;
+  private readonly now: () => number;
+  private seen: number;
+  /** When it last woke; null while no sleep has been seen (a server starts on a machine in use). */
+  private wokeAt: number | null = null;
+  private readonly ticker: NodeJS.Timeout;
+
+  constructor({ settleMs = 60_000, tickMs = SLICE_MS, now = () => performance.now() }: WakefulnessOptions = {}) {
+    this.settleMs = settleMs;
+    this.tickMs = tickMs;
+    this.now = now;
+    this.seen = now();
+    // Without regular looks, the first question after a quiet spell would read as a wake.
+    this.ticker = setInterval(() => this.settlesIn(), tickMs);
+    this.ticker.unref();
+  }
+
+  /** How long until the machine has stayed awake long enough for work to start; 0 when it has. */
+  settlesIn(): number {
+    const now = this.now();
+    if (now - this.seen > this.tickMs * 3) this.wokeAt = now;
+    this.seen = now;
+    return this.wokeAt === null ? 0 : Math.max(0, this.wokeAt + this.settleMs - now);
+  }
+
+  /** Resolves once the machine has stayed awake long enough; at once when it already has. */
+  async settled(): Promise<void> {
+    for (let wait = this.settlesIn(); wait > 0; wait = this.settlesIn()) await delay(wait, undefined, { ref: false });
+  }
+
+  stop(): void {
+    clearInterval(this.ticker);
+  }
 }

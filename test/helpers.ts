@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { Runner } from "../src/runner.ts";
+import { Runner, type RunnerOptions } from "../src/runner.ts";
 import { Store, type JobInput, type Run } from "../src/store.ts";
 
 export const FAKE_AGENT = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "fake-agent.mjs");
@@ -21,11 +21,11 @@ export function makeRepo(root: string): string {
   return repo;
 }
 
-export function setup() {
+export function setup(options: Partial<RunnerOptions> = {}) {
   const root = mkdtempSync(path.join(os.tmpdir(), "pi-jobs-test-"));
   const repo = makeRepo(root);
   const store = new Store(path.join(root, "state", "pi-jobs.db"));
-  const runner = new Runner({ store, stateDir: path.join(root, "state"), killGraceMs: 500, retryDelayMs: 100 });
+  const runner = new Runner({ store, stateDir: path.join(root, "state"), killGraceMs: 500, retryDelayMs: 100, ...options });
   const useFakeAgent = (mode: string) => {
     const settings = store.getSettings();
     settings.agents.pi!.command = `${process.execPath} ${FAKE_AGENT} ${mode} {prompt}`;

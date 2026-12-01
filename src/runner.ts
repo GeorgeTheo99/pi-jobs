@@ -7,7 +7,7 @@ import { agentCommand, buildArgv, piModelOf, supportsSessions, withSession } fro
 import { RepoState } from "./changes.ts";
 import { PiModels } from "./models.ts";
 import { NETWORK_TIMEOUT_MS, REMOTE, baseBranch, git, isFetchableBranch, resolvesToCommit } from "./git.ts";
-import { awakeTimeout } from "./awake.ts";
+import { Wakefulness, awakeTimeout } from "./awake.ts";
 import { runInGroup, terminate, withoutSessionEnv, type ProcessHandle } from "./process.ts";
 import { agentOutput, buildPrompt, releaseOutcome, stillToShip, type PreviousRun } from "./prompt.ts";
 import { autoReleaseBlocker, promotableStage } from "./items.ts";
@@ -59,6 +59,8 @@ export interface RunnerOptions {
   retryDelayMs?: number;
   /** Pi's model aliases, for "pi:<alias>" agents; read from the pi agent's launcher by default. */
   piModels?: PiModels;
+  /** Whether the machine is awake to stay, which runs wait for. */
+  wakefulness?: Wakefulness;
 }
 
 export function slugify(name: string): string {
@@ -90,6 +92,9 @@ export class Runner extends EventEmitter<RunnerEvents> {
   private readonly active = new Map<number, ActiveRun>();
   private readonly executions = new Set<Promise<void>>();
   private stopping = false;
+  private readonly wakefulness: Wakefulness;
+  /** Queued runs whose log already says they wait for the machine to stay awake. */
+  private readonly held = new Set<number>();
   /** Pumps again when the earliest waiting retry comes due. */
   private wakeTimer: NodeJS.Timeout | null = null;
   /** Jobs whose watch command is running, so checks of one job never overlap. */
@@ -109,6 +114,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     this.repos = new RepoState(this.store);
     this.killGraceMs = options.killGraceMs ?? 10_000;
     this.retryDelayMs = options.retryDelayMs ?? RETRY_DELAY_MS;
+    this.wakefulness = options.wakefulness ?? new Wakefulness();
     this.logDir = path.join(options.stateDir, "runs");
     this.worktreeDir = path.join(options.stateDir, "worktrees");
     mkdirSync(this.logDir, { recursive: true });
@@ -140,12 +146,20 @@ export class Runner extends EventEmitter<RunnerEvents> {
 
   /**
    * A cron fire. A missed one (slept through, or due while the server was down) runs only if the
-   * job catches up. A job with a watch command checks it instead of starting a run.
+   * job catches up. A job with a watch command checks it instead of starting a run; like a run, the
+   * check waits until the machine is awake to stay (the job may have changed by then).
    */
   fireSchedule(job: Job, missed: boolean): FireResult {
     this.store.markFired(job.id);
     if (missed && !job.catchUp) return { skipped: "its time was missed and catch-up is off" };
-    if (job.watchCommand) return { watch: this.watch(job) };
+    if (job.watchCommand) {
+      return {
+        watch: this.wakefulness.settled().then(() => {
+          const latest = this.store.getJob(job.id);
+          return latest?.enabled && latest.watchCommand && !this.stopping ? this.watch(latest) : { runs: [], seen: 0, error: null };
+        }),
+      };
+    }
     return this.trigger(job, "schedule");
   }
 
@@ -444,27 +458,37 @@ export class Runner extends EventEmitter<RunnerEvents> {
    * Starts queued runs while slots are free; retries wait for their time. Items of a job run side by side
    * (each in its own worktree), but one run per item at a time, since its runs share a directory and session.
    * A command job's runs share its directory, and releases of a job push to the same base branch, so each
-   * of those runs one per job at a time.
+   * of those runs one per job at a time. Nothing starts on a machine that just woke until it has stayed
+   * awake: a sleeping Mac wakes for seconds at a time, and a run started then is cut off at once.
    */
   pump(): void {
     if (this.stopping) return;
     if (this.wakeTimer) clearTimeout(this.wakeTimer);
     this.wakeTimer = null;
     const { maxConcurrent } = this.store.getSettings();
-    let wakeAt = Infinity;
-    for (const run of this.store.queuedRuns()) {
+    const queued = this.store.queuedRuns();
+    const settlesIn = queued.length > 0 ? this.wakefulness.settlesIn() : 0;
+    let wakeIn = settlesIn > 0 ? settlesIn : Infinity;
+    for (const run of queued) {
       const notBefore = run.notBefore ? Date.parse(run.notBefore) : 0;
       if (notBefore > Date.now()) {
-        wakeAt = Math.min(wakeAt, notBefore);
+        wakeIn = Math.min(wakeIn, notBefore - Date.now());
+        continue;
+      }
+      if (settlesIn > 0) {
+        if (!this.held.has(run.id)) {
+          this.held.add(run.id);
+          this.note(run.id, `Waiting to start until the Mac has stayed awake for ${Math.round(this.wakefulness.settleMs / 1000)} s: it just woke, and asleep it wakes for seconds at a time`);
+        }
         continue;
       }
       if (this.active.size >= maxConcurrent) break;
       if ([...this.active.values()].some((a) => a.itemId === run.itemId || (a.jobId === run.jobId && perJob(a.mode) && perJob(run.mode)))) continue;
       this.start(run);
     }
-    if (wakeAt !== Infinity) {
+    if (wakeIn !== Infinity) {
       // Re-check at least every minute: timers don't advance while the Mac sleeps, but the clock does.
-      this.wakeTimer = setTimeout(() => this.pump(), Math.min(wakeAt - Date.now(), 60_000));
+      this.wakeTimer = setTimeout(() => this.pump(), Math.min(wakeIn, 60_000));
       this.wakeTimer.unref();
     }
   }
@@ -473,6 +497,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
   async shutdown(): Promise<void> {
     // Queued runs stay queued for the next start instead of starting mid-shutdown.
     this.stopping = true;
+    this.wakefulness.stop();
     if (this.wakeTimer) clearTimeout(this.wakeTimer);
     for (const active of this.active.values()) active.stop("interrupted");
     let timer: NodeJS.Timeout | undefined;
@@ -1102,6 +1127,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
 
   private finish(runId: number, patch: Parameters<Store["updateRun"]>[1], retryable = false): Run {
     const run = this.store.updateRun(runId, { ...patch, summary: this.readSummary(runId), finishedAt: new Date().toISOString() });
+    this.held.delete(runId);
     this.note(runId, `Finished: ${run.status}`);
     const retry = retryable ? this.retry(run) : null;
     this.emit("finished", run, { retrying: retry !== null });
