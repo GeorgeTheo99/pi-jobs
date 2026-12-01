@@ -93,8 +93,8 @@ const isOpen = (run: Pick<Run, "status">) => ACTIVE_STATUSES.includes(run.status
 /**
  * An item from its runs (oldest first) and its job. `succeededItem` is the job's newest item whose own
  * run succeeded (`Store.succeededItems`): a failed run of the job's recurring work (from the schedule
- * or Run now, with its retries) stops waiting for the owner once a later one succeeded, since the job
- * works again. A failed follow-up still waits: it was the owner's own request.
+ * or Run now, with its retries) that left no commits stops waiting for the owner once a later one
+ * succeeded, since the job works again. A failed follow-up still waits: it was the owner's own request.
  */
 export function itemView<R extends Omit<RunView, "summary">>(runs: R[], job: Job | null, succeededItem: number | null = null): ItemView<R> {
   const latest = runs.at(-1)!;
@@ -114,7 +114,7 @@ export function itemView<R extends Omit<RunView, "summary">>(runs: R[], job: Job
       latestWork,
       verdict,
       withChanges,
-      succeededItem !== null && succeededItem > runs[0]!.itemId && RECURRING.includes(runs[0]!.trigger) && latestWork.followUpOf === null,
+      succeededItem !== null && succeededItem > runs[0]!.itemId && RECURRING.includes(runs[0]!.trigger) && latestWork.followUpOf === null && withChanges === null,
     ),
     verdict,
     runs,

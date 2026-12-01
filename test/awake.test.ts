@@ -31,7 +31,7 @@ test("an awake timeout counts time awake: a sleep, however long, uses up one sli
 test("a process frozen past its limit, as a sleeping Mac freezes it, still gets the rest of its time", async () => {
   const awakeModule = fileURLToPath(new URL("../src/awake.ts", import.meta.url));
   const script = `import { awakeTimeout } from ${JSON.stringify(awakeModule)};
-    awakeTimeout(() => { console.log("due"); process.exit(0); }, 2000, 100);
+    awakeTimeout(() => { console.log("due"); process.exit(0); }, 3000, 100);
     console.log("armed");`;
   const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "inherit"] });
   let resumedAt = 0;
@@ -44,7 +44,7 @@ test("a process frozen past its limit, as a sleeping Mac freezes it, still gets 
         setTimeout(() => {
           resumedAt = Date.now();
           child.kill("SIGCONT");
-        }, 2_500);
+        }, 3_500);
       }
       if (text.includes("due")) resolve(Date.now() - resumedAt);
     });
@@ -67,5 +67,9 @@ test("a machine that just woke counts as awake to stay only once it has stayed a
   assert.equal(after(16 * 60_000), 60_000, "a wake of 2 s, then asleep again: the wait starts over");
   for (let looks = 0; looks < 11; looks++) assert.ok(after(5_000) > 0);
   assert.equal(after(5_000), 0, "awake for a minute");
+  await awake.settled();
+  assert.equal(after(60 * 60_000), 60_000);
+  awake.stop();
+  assert.equal(awake.settlesIn(), 0, "stopped: nobody is kept waiting");
   await awake.settled();
 });

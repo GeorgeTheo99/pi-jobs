@@ -300,9 +300,10 @@ a summary like that get the most from it.
 
 Items are **Merged** once their branch's commits are in the job's base branch (`origin/<base>` as
 last fetched, else the local branch). **Close item** marks one done without merging. A failed run
-of a job's recurring work (from its schedule or **Run now**) stops waiting for you once a later run
-of the job succeeds: the job works again, so its old failures move to **Recent**. Failed runs for a
-webhook or watch item, failed follow-ups and failed releases keep waiting. The API behind
+of a job's recurring work (from its schedule or **Run now**) that left no commits stops waiting for
+you once a later run of the job succeeds: the job works again, so its old failures move to
+**Recent**. Failed runs for a webhook or watch item, failed runs with commits, failed follow-ups
+and failed releases keep waiting. The API behind
 these: `GET /api/items` (`?jobId=`, `?waiting=1`, `?limit=`; each item's `state`, `verdict`, runs and
 `canRelease`), `GET /api/runs/<id>/item` (one item with every run's report), a run's `summary` (the
 agent's report; lists carry `summaryHeadline`, `summaryVerdict` and `verdict` instead) and `merged`, `GET /api/runs/<id>/changes[?since=base]` (files and patch,
@@ -320,7 +321,7 @@ wakes by itself every quarter of an hour or so, on battery for seconds at a time
 came due fire then, and a run started in such a wake is cut off at once, its network gone. Runs
 wait as queued instead (their log says so) and watch checks wait too, so a closed laptop's work
 starts once you open it. A wake that lasts longer than a minute (some do on power) still starts
-them.
+them, and a run you start yourself (**Run now**, a message, a release) never waits.
 
 A job's **Timeout** counts time the Mac is awake. A sleeping Mac does no work, and a closed laptop
 on battery wakes for seconds at a time, so a run that sleeps with it keeps the rest of its time

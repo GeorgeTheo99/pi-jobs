@@ -95,6 +95,8 @@ export class Runner extends EventEmitter<RunnerEvents> {
   private readonly wakefulness: Wakefulness;
   /** Queued runs whose log already says they wait for the machine to stay awake. */
   private readonly held = new Set<number>();
+  /** Jobs whose scheduled watch check waits for the same. */
+  private readonly awaitingWake = new Set<number>();
   /** Pumps again when the earliest waiting retry comes due. */
   private wakeTimer: NodeJS.Timeout | null = null;
   /** Jobs whose watch command is running, so checks of one job never overlap. */
@@ -153,8 +155,12 @@ export class Runner extends EventEmitter<RunnerEvents> {
     this.store.markFired(job.id);
     if (missed && !job.catchUp) return { skipped: "its time was missed and catch-up is off" };
     if (job.watchCommand) {
+      // One check per job waits, however many fires come in the moments a sleeping Mac is awake.
+      if (this.awaitingWake.has(job.id)) return { skipped: "its watch check is waiting for the Mac to stay awake" };
+      this.awaitingWake.add(job.id);
       return {
         watch: this.wakefulness.settled().then(() => {
+          this.awaitingWake.delete(job.id);
           const latest = this.store.getJob(job.id);
           return latest?.enabled && latest.watchCommand && !this.stopping ? this.watch(latest) : { runs: [], seen: 0, error: null };
         }),
@@ -458,8 +464,9 @@ export class Runner extends EventEmitter<RunnerEvents> {
    * Starts queued runs while slots are free; retries wait for their time. Items of a job run side by side
    * (each in its own worktree), but one run per item at a time, since its runs share a directory and session.
    * A command job's runs share its directory, and releases of a job push to the same base branch, so each
-   * of those runs one per job at a time. Nothing starts on a machine that just woke until it has stayed
-   * awake: a sleeping Mac wakes for seconds at a time, and a run started then is cut off at once.
+   * of those runs one per job at a time. Nothing but a run a person started (Run now, a message, a release)
+   * starts on a machine that just woke until it has stayed awake: a sleeping Mac wakes for seconds at a
+   * time, and a run started then is cut off at once.
    */
   pump(): void {
     if (this.stopping) return;
@@ -475,7 +482,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
         wakeIn = Math.min(wakeIn, notBefore - Date.now());
         continue;
       }
-      if (settlesIn > 0) {
+      if (settlesIn > 0 && run.trigger !== "manual") {
         if (!this.held.has(run.id)) {
           this.held.add(run.id);
           this.note(run.id, `Waiting to start until the Mac has stayed awake for ${Math.round(this.wakefulness.settleMs / 1000)} s: it just woke, and asleep it wakes for seconds at a time`);

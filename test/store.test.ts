@@ -56,6 +56,9 @@ test("a job's streak of failed scheduled runs counts each run by its last attemp
   const latest = finish("schedule", "failed", "2026-11-25T05:00:00.000Z");
   assert.deepEqual(store.scheduleStreak(latest), { failed: 2, since: "2026-11-25T02:05:00.000Z", last: "2026-11-25T04:00:00.000Z" });
   assert.deepEqual([...store.succeededItems()], [[job.id, ok.itemId], [other.id, elsewhere.itemId]]);
+  const fixed = finish("manual", "succeeded", "2026-11-25T06:00:00.000Z");
+  assert.deepEqual(store.scheduleStreak(finish("schedule", "failed", "2026-11-25T07:00:00.000Z")), { failed: 0, since: null, last: null }, "Run now succeeded: the next failure is a new one");
+  assert.equal(store.succeededItems().get(job.id), fixed.itemId);
 });
 
 test("tokens are stored hashed and authenticate by secret", (t) => {

@@ -75,6 +75,7 @@ test("a failed run of a job's recurring work stops waiting once a later run of t
   assert.equal(stateWhen([failed({ trigger: "webhook" })], 9), "failed");
   assert.equal(stateWhen([failed({ status: "succeeded", mode: "change" }), failed({ id: 5, mode: "change", followUpOf: 4 })], 9), "failed", "the owner asked for that follow-up");
   assert.equal(stateWhen([failed({ mode: "release" })], 9), "failed", "a failed release may be half out");
+  assert.equal(stateWhen([failed({ mode: "change", commits: 1, checkStatus: "failed" })], 9), "failed", "it left work on a branch to look at");
 });
 
 test("questions don't change an item's verdict or state", () => {

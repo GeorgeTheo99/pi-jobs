@@ -257,7 +257,7 @@ test("cancel kills children that ignore SIGTERM", async (t) => {
 });
 
 test("what a stopped command started gets the grace period to clean up, though the command itself died at once", async (t) => {
-  const ctx = setup();
+  const ctx = setup({ killGraceMs: 5_000 });
   t.after(ctx.cleanup);
   const ready = path.join(ctx.root, "ready");
   const released = path.join(ctx.root, "released");
@@ -287,10 +287,15 @@ test("on a Mac that just woke, runs and watch checks wait until it has stayed aw
   assert.ok("run" in fired);
   const check = ctx.runner.fireSchedule(watched, true);
   assert.ok("watch" in check);
+  assert.deepEqual(ctx.runner.fireSchedule(watched, true), { skipped: "its watch check is waiting for the Mac to stay awake" }, "one check waits, not one per fire");
   await new Promise((resolve) => setTimeout(resolve, 250));
   assert.equal(ctx.store.getRun(fired.run.id)?.status, "queued", "it started on a Mac that may be asleep again in a second");
   assert.match(readFileSync(ctx.runner.logPath(fired.run.id), "utf8"), /Waiting to start until the Mac has stayed awake for 1 s/);
   assert.equal(ctx.store.listRuns({ jobId: watched.id }).length, 0, "the watch was checked at once");
+  const byHand = ctx.runner.trigger(ctx.store.createJob(ctx.jobInput({ name: "By hand", kind: "command", command: "true", repoPath: ctx.root, baseRef: "", prompt: "" }), null), "manual");
+  assert.ok("run" in byHand);
+  assert.equal((await waitForFinish(ctx.runner, byHand.run.id)).status, "succeeded", "Run now doesn't wait: someone is at the Mac");
+  assert.equal(ctx.store.getRun(fired.run.id)?.status, "queued");
 
   const run = await waitForFinish(ctx.runner, fired.run.id);
   assert.equal(run.status, "succeeded");
