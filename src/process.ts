@@ -96,12 +96,16 @@ export interface ProcessHandle {
  */
 export function terminate(handle: ProcessHandle, graceMs: number): void {
   const pid = handle.child?.pid;
+  if (pid === undefined) return;
   signalGroup(pid, "SIGTERM");
-  handle.killTimer = setTimeout(() => {
+  // One escalation at a time: an earlier one must neither fire nor end a later one's grace period.
+  if (handle.killTimer) clearTimeout(handle.killTimer);
+  const timer = setTimeout(() => {
     signalGroup(pid, "SIGKILL");
-    handle.killTimer = null;
+    if (handle.killTimer === timer) handle.killTimer = null;
   }, graceMs);
-  handle.killTimer.unref();
+  timer.unref();
+  handle.killTimer = timer;
 }
 
 export interface GroupOptions {

@@ -40,6 +40,8 @@ export interface WakefulnessOptions {
  * fire, and work started then is cut off at once, its network gone (most of this machine's failed
  * runs began that way). A sleep shows as a gap between looks at a clock that runs through it (on
  * macOS, Node's monotonic clock does); work waits until the machine has since stayed awake for `settleMs`.
+ * A server whose event loop was blocked for three looks reads as a sleep too, which costs a wait of
+ * `settleMs`, not a run.
  */
 export class Wakefulness {
   readonly settleMs: number;

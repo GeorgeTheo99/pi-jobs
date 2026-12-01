@@ -5,6 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { Wakefulness } from "../src/awake.ts";
 import { itemView, runView } from "../src/items.ts";
+import { runInGroup, terminate, type ProcessHandle } from "../src/process.ts";
 import { ReleaseRefusedError } from "../src/runner.ts";
 import type { Run } from "../src/store.ts";
 import { FAKE_AGENT as FAKE, fakePiLauncher, git, setup, waitForFinish } from "./helpers.ts";
@@ -303,6 +304,22 @@ test("on a Mac that just woke, runs and watch checks wait until it has stayed aw
   const { runs } = await check.watch;
   assert.equal(runs.length, 1, "the check ran once the Mac was awake to stay");
   if (runs[0]!.status !== "succeeded") await waitForFinish(ctx.runner, runs[0]!.id);
+});
+
+test("telling a process to stop again replaces the first escalation instead of leaving it to fire", async (t) => {
+  const ctx = setup();
+  t.after(ctx.cleanup);
+  const ready = path.join(ctx.root, "ready");
+  const released = path.join(ctx.root, "released");
+  const handle: ProcessHandle = { child: null, killTimer: null };
+  const script = `trap 'sleep 0.4; echo released > ${released}; exit 0' TERM; echo ready > ${ready}; while :; do sleep 0.05; done`;
+  const exited = runInGroup(handle, { argv: ["/bin/sh", "-c", script], cwd: ctx.root, env: process.env, stdio: "ignore", token: "none", sweepCwd: false });
+  await waitForFile(ready);
+  terminate(handle, 100);
+  terminate(handle, 5_000);
+  await exited;
+  assert.equal(existsSync(released), true, "the first escalation killed it 100 ms in");
+  assert.equal(handle.killTimer, null);
 });
 
 test("a missing agent executable fails the run without crashing", async (t) => {
