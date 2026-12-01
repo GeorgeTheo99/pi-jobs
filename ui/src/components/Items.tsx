@@ -39,7 +39,9 @@ export function ItemPill({ item }: { item: Item }) {
             : "Release failed"
           : item.state === "closed" && item.latestWork.mode === "command" && item.latestWork.status === "succeeded" && item.latestWork.closedAt === null
             ? "Succeeded"
-            : ITEM_STATE_LABELS[item.state]}
+            : item.state === "closed" && item.latestWork.closedAt === null && (item.latestWork.status === "failed" || item.latestWork.status === "timed_out")
+              ? "Failed, since succeeded"
+              : ITEM_STATE_LABELS[item.state]}
       </span>
       {verdict && <span className="chip">{verdict}</span>}
     </span>

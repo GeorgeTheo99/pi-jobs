@@ -33,9 +33,10 @@ export function runRoutes(ctx: AppContext): Route[] {
         const merged = await runner.repos.mergedRuns(runs);
         const byItem = new Map<number, ReturnType<typeof listRunView>[]>();
         for (const run of runs) byItem.set(run.itemId, [...(byItem.get(run.itemId) ?? []), listRunView(run, merged.has(run.id))]);
+        const succeeded = store.succeededItems();
         const items = ids.flatMap((id) => {
           const itemRuns = byItem.get(id);
-          return itemRuns ? [itemView(itemRuns, store.getJob(itemRuns[0]!.jobId))] : [];
+          return itemRuns ? [itemView(itemRuns, store.getJob(itemRuns[0]!.jobId), succeeded.get(itemRuns[0]!.jobId) ?? null)] : [];
         });
         const waiting = (item: (typeof items)[number]) => WAITING_STATES.includes(item.state);
         if (url.searchParams.get("waiting") === "1") return items.filter(waiting);
@@ -215,6 +216,7 @@ export function runRoutes(ctx: AppContext): Route[] {
     return itemView(
       runs.map((r) => runView(r, merged.has(r.id))),
       store.getJob(run.jobId),
+      store.succeededItems().get(run.jobId) ?? null,
     );
   }
 }

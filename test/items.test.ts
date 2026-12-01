@@ -64,6 +64,19 @@ test("an item's state follows its newest work", () => {
   assert.equal(state([run({ summary: "HS-1 triaged\n- **Verdict:** needs the owner's decision", commits: 1 })]), "decision", "a triage note on a branch still waits for a decision");
 });
 
+test("a failed run of a job's recurring work stops waiting once a later run of the job succeeded", () => {
+  const failed = (overrides: Parameters<typeof run>[0] = {}) => run({ id: 4, itemId: 4, trigger: "schedule", mode: "command", status: "failed", ...overrides });
+  const stateWhen = (runs: ReturnType<typeof run>[], succeededItem: number | null) => itemView(runs, null, succeededItem).state;
+  assert.equal(stateWhen([failed()], null), "failed");
+  assert.equal(stateWhen([failed()], 3), "failed", "the success came before it");
+  assert.equal(stateWhen([failed()], 9), "closed", "the job works again");
+  assert.equal(stateWhen([failed({ status: "timed_out", trigger: "manual" })], 9), "closed");
+  assert.equal(stateWhen([failed({ trigger: "watch" })], 9), "failed", "a report's run is about that report");
+  assert.equal(stateWhen([failed({ trigger: "webhook" })], 9), "failed");
+  assert.equal(stateWhen([failed({ status: "succeeded", mode: "change" }), failed({ id: 5, mode: "change", followUpOf: 4 })], 9), "failed", "the owner asked for that follow-up");
+  assert.equal(stateWhen([failed({ mode: "release" })], 9), "failed", "a failed release may be half out");
+});
+
 test("questions don't change an item's verdict or state", () => {
   const item = itemView(
     [

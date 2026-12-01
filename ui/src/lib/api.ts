@@ -289,6 +289,8 @@ export interface Settings {
   notifyCommand: string | null;
   /** Where the UI is opened, for links in notifications. */
   publicUrl: string | null;
+  /** The command for a desktop banner on the server's machine (a Mac), which new installs start with; null elsewhere. */
+  desktopNotifyCommand: string | null;
   /** Every agent in `agents`, in order: built-ins first. */
   agentInfo: { id: AgentId; label: string; builtin: boolean; preset: string | null; executable: string | null; sessions: boolean }[];
 }
@@ -440,7 +442,7 @@ export const api = {
   settings: () => request<Settings>("GET", "/api/settings"),
   /** Pi's model aliases, live from the server's launcher. */
   piModels: () => request<PiModelList>("GET", "/api/pi-models"),
-  saveSettings: (settings: Omit<Settings, "agentInfo">) => request<Settings>("PUT", "/api/settings", settings),
+  saveSettings: (settings: Omit<Settings, "agentInfo" | "desktopNotifyCommand">) => request<Settings>("PUT", "/api/settings", settings),
   /** Sends a test notification with the saved notify command. */
   testNotification: () => request<{ ok: boolean; error: string | null }>("POST", "/api/settings/notify-test"),
   schedulePreview: (expression: string) =>

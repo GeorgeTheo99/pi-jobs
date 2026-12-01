@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import type { Run } from "./store.ts";
+import { awakeTimeout } from "./awake.ts";
 import { signalGroup } from "./process.ts";
 
 /** A watch command must finish within this, and its output is capped. */
@@ -56,7 +57,7 @@ export function runWatchCommand(command: string, cwd: string, env: NodeJS.Proces
       failure ??= reason;
       signalGroup(child.pid, "SIGKILL");
     };
-    const timer = setTimeout(() => stop(`The watch command took longer than ${WATCH_TIMEOUT_MS / 1000} s`), WATCH_TIMEOUT_MS);
+    const timer = awakeTimeout(() => stop(`The watch command took longer than ${WATCH_TIMEOUT_MS / 1000} s`), WATCH_TIMEOUT_MS);
     child.stdout.on("data", (chunk: Buffer) => {
       size += chunk.length;
       if (size > MAX_WATCH_OUTPUT) stop(`The watch command printed more than ${MAX_WATCH_OUTPUT / 1024} KiB`);
@@ -66,11 +67,11 @@ export function runWatchCommand(command: string, cwd: string, env: NodeJS.Proces
       if (stderr.length < 4096) stderr += chunk.toString("utf8");
     });
     child.on("error", (error) => {
-      clearTimeout(timer);
+      timer.clear();
       reject(new Error(`Could not start the watch command: ${error.message}`));
     });
     child.on("close", (code) => {
-      clearTimeout(timer);
+      timer.clear();
       signalGroup(child.pid, "SIGKILL");
       if (failure) return reject(new Error(failure));
       if (code !== 0) {

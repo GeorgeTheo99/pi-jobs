@@ -90,8 +90,13 @@ export interface ItemView<R extends Omit<RunView, "summary">> {
 
 const isOpen = (run: Pick<Run, "status">) => ACTIVE_STATUSES.includes(run.status);
 
-/** An item from its runs (oldest first) and its job. */
-export function itemView<R extends Omit<RunView, "summary">>(runs: R[], job: Job | null): ItemView<R> {
+/**
+ * An item from its runs (oldest first) and its job. `succeededItem` is the job's newest item whose own
+ * run succeeded (`Store.succeededItems`): a failed run of the job's recurring work (from the schedule
+ * or Run now, with its retries) stops waiting for the owner once a later one succeeded, since the job
+ * works again. A failed follow-up still waits: it was the owner's own request.
+ */
+export function itemView<R extends Omit<RunView, "summary">>(runs: R[], job: Job | null, succeededItem: number | null = null): ItemView<R> {
   const latest = runs.at(-1)!;
   // Questions answer; they don't change what the item came to, so its verdict and state skip them.
   const work = runs.filter((run) => run.mode !== "ask");
@@ -104,7 +109,13 @@ export function itemView<R extends Omit<RunView, "summary">>(runs: R[], job: Job
   return {
     id: runs[0]!.itemId,
     jobId: runs[0]!.jobId,
-    state: stateOf(runs, latestWork, verdict, withChanges),
+    state: stateOf(
+      runs,
+      latestWork,
+      verdict,
+      withChanges,
+      succeededItem !== null && succeededItem > runs[0]!.itemId && RECURRING.includes(runs[0]!.trigger) && latestWork.followUpOf === null,
+    ),
     verdict,
     runs,
     latestWorkId: latestWork.id,
@@ -123,7 +134,10 @@ export function itemView<R extends Omit<RunView, "summary">>(runs: R[], job: Job
 
 type ListedRun = Omit<RunView, "summary">;
 
-function stateOf(runs: ListedRun[], latestWork: ListedRun, verdict: Verdict, withChanges: ListedRun | null): ItemState {
+/** Triggers that repeat the job's own work; a webhook's or a watch's run is about its own report. */
+const RECURRING: readonly Run["trigger"][] = ["schedule", "manual"];
+
+function stateOf(runs: ListedRun[], latestWork: ListedRun, verdict: Verdict, withChanges: ListedRun | null, superseded: boolean): ItemState {
   if (runs.some((run) => run.status === "awaiting_approval")) return "approval";
   if (runs.some(isOpen)) return "running";
   // A promotion canceled before it started leaves the item on staging.
@@ -137,7 +151,7 @@ function stateOf(runs: ListedRun[], latestWork: ListedRun, verdict: Verdict, wit
   if (RELEASE_MODES.includes(latestWork.mode) && latestWork.status !== "canceled") return "failed";
   if (withChanges?.merged) return "merged";
   if (latestWork.closedAt !== null) return "closed";
-  if (latestWork.status === "failed" || latestWork.status === "timed_out") return "failed";
+  if (latestWork.status === "failed" || latestWork.status === "timed_out") return superseded ? "closed" : "failed";
   if (latestWork.status === "canceled") return "closed";
   if (verdict === "needs_decision") return "decision";
   if (verdict === "cant_reproduce" || verdict === "duplicate" || verdict === "not_actionable") return "closed";

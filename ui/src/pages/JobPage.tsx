@@ -383,7 +383,7 @@ function JobEditor({ job, onSaved }: { job: Job | null; onSaved: (job: Job) => v
                 )}
               </Field>
               )}
-              <Field label="Timeout (minutes)" error={fields.timeoutMinutes}>
+              <Field label="Timeout (minutes)" error={fields.timeoutMinutes} hint="Counts time the Mac is awake: a run that sleeps with it isn't cut short.">
                 {(p) => (
                   <input
                     {...p}

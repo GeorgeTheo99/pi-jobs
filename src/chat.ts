@@ -6,6 +6,7 @@ import path from "node:path";
 import { MAX_ACTIONS, actionHelp, planAction } from "./actions.ts";
 import { agentCommand, buildArgv, piModelOf, supportsSessions, withSession } from "./agents.ts";
 import { PiModels, type PiModelList } from "./models.ts";
+import { awakeTimeout } from "./awake.ts";
 import { runInGroup, signalGroup, terminate, withoutSessionEnv, type ProcessHandle } from "./process.ts";
 import { PI_NEW_SESSION } from "./prompt.ts";
 import type { Chat, ChatAction, ChatTurn, Job, Run, Store } from "./store.ts";
@@ -292,7 +293,7 @@ export class ChatRunner extends EventEmitter<{ finished: [ChatTurn] }> {
   }
 
   private async execute(chat: Chat, turn: ChatTurn, active: ActiveTurn): Promise<void> {
-    const timer = setTimeout(() => this.stop(active, "timed_out"), this.turnTimeoutMs);
+    const timer = awakeTimeout(() => this.stop(active, "timed_out"), this.turnTimeoutMs);
     try {
       const cwd = this.chatDir(chat.id);
       mkdirSync(cwd, { recursive: true });
@@ -332,7 +333,7 @@ export class ChatRunner extends EventEmitter<{ finished: [ChatTurn] }> {
     } catch (error) {
       this.finish(turn.id, { status: "failed", error: (error as Error).message.split("\n")[0] ?? "The agent couldn't start" });
     } finally {
-      clearTimeout(timer);
+      timer.clear();
     }
   }
 

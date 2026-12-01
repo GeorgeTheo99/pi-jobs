@@ -601,10 +601,24 @@ test("promotions through the API: a staged item waits for the owner, who promote
   await waitForFinish(app.runner, promotion.json.id);
 });
 
+test("a job's failed runs leave the Inbox once a later run of it succeeds", async (t) => {
+  const app = await startApp(t);
+  const flag = path.join(app.root, "works");
+  const job = (await app.call("POST", "/api/jobs", { name: "Sync", kind: "command", command: `test -f ${flag}`, repoPath: app.root, retries: 0 })).json;
+  const failed = await waitForFinish(app.runner, (await app.call("POST", `/api/jobs/${job.id}/run`, {})).json.id);
+  assert.equal(failed.status, "failed");
+  assert.deepEqual((await app.call("GET", "/api/items?waiting=1")).json.map((item: { state: string }) => item.state), ["failed"]);
+  writeFileSync(flag, "");
+  await waitForFinish(app.runner, (await app.call("POST", `/api/jobs/${job.id}/run`, {})).json.id);
+  assert.equal((await app.call("GET", "/api/items?waiting=1")).json.length, 0);
+  assert.equal((await app.call("GET", `/api/runs/${failed.id}/item`)).json.state, "closed");
+});
+
 test("notification settings: older clients keep them; the test needs a saved command", async (t) => {
   const app = await startApp(t);
+  const settings = (await app.call("PUT", "/api/settings", { ...(await app.call("GET", "/api/settings")).json, notifyCommand: "" })).json;
+  assert.equal(settings.notifyCommand, null, "an empty command turns notifications off");
   assert.equal((await app.call("POST", "/api/settings/notify-test", {})).status, 409);
-  const settings = (await app.call("GET", "/api/settings")).json;
   const saved = await app.call("PUT", "/api/settings", { ...settings, notifyCommand: " true ", publicUrl: "https://host.example/pi-jobs/" });
   assert.deepEqual([saved.json.notifyCommand, saved.json.publicUrl], ["true", "https://host.example/pi-jobs"]);
   const { notifyCommand: _n, publicUrl: _p, ...older } = saved.json;

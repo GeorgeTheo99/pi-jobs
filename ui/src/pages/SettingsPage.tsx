@@ -231,8 +231,9 @@ function SettingsForm({ initial }: { initial: Settings }) {
         <fieldset className="grid gap-4">
           <legend className="section-label mb-3">Notifications</legend>
           <p className="-mt-1 text-[13px] text-fog">
-            A command pi-jobs runs when something needs you: a run to approve, work to review or decide on, a failure, a release that went
-            out or failed, a watch that stopped working. It gets <code className="font-mono text-bone">PI_JOBS_EVENT</code>,{" "}
+            A command pi-jobs runs when something needs you: a run to approve, work to review or decide on, a failure (a job that keeps
+            failing on its schedule says so at the first failure, then once a day, and when it works again), a release that went out or
+            failed, a watch that stopped working. It gets <code className="font-mono text-bone">PI_JOBS_EVENT</code>,{" "}
             <code className="font-mono text-bone">PI_JOBS_TITLE</code>, <code className="font-mono text-bone">PI_JOBS_MESSAGE</code> and{" "}
             <code className="font-mono text-bone">PI_JOBS_URL</code>, so any service works, for example{" "}
             <code className="font-mono text-bone">{'curl -fsS -H "Title: $PI_JOBS_TITLE" -H "Click: $PI_JOBS_URL" -d "$PI_JOBS_MESSAGE" ntfy.sh/your-topic'}</code>.
@@ -250,6 +251,13 @@ function SettingsForm({ initial }: { initial: Settings }) {
               />
             )}
           </Field>
+          {settings.desktopNotifyCommand && settings.notifyCommand !== settings.desktopNotifyCommand && (
+            <div>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => update({ notifyCommand: settings.desktopNotifyCommand })}>
+                Use desktop notifications on this Mac
+              </button>
+            </div>
+          )}
           <Field label="Address of this UI" error={fields.publicUrl} hint="For links in notifications, as you open it from your phone. Empty: the server's local address.">
             {(p) => (
               <input

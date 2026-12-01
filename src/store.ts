@@ -220,13 +220,26 @@ export interface Settings {
 
 export const MAX_CONCURRENT = 10;
 
+/** A Notification Center banner on macOS, with the event's title and message passed as arguments, never as script text. */
+export const DESKTOP_NOTIFY_COMMAND = `/usr/bin/osascript -e 'on run {t, m}' -e 'display notification m with title "pi-jobs" subtitle t' -e 'end run' -- "$PI_JOBS_TITLE" "$PI_JOBS_MESSAGE"`;
+
 export const DEFAULT_SETTINGS: Settings = {
   defaultAgent: "pi",
   agents: Object.fromEntries(BUILTIN_AGENT_IDS.map((id) => [id, { command: AGENT_PRESETS[id].command }])),
   maxConcurrent: 2,
-  notifyCommand: null,
+  // A failure nobody hears about repeats for days: on a Mac, say so on the desktop until the owner picks something else.
+  notifyCommand: process.platform === "darwin" ? DESKTOP_NOTIFY_COMMAND : null,
   publicUrl: null,
 };
+
+/** How a job's scheduled runs went just before one of them: the failures in a row, oldest first by time. */
+export interface Streak {
+  /** Scheduled runs in a row that failed (after their retries) before this one. */
+  failed: number;
+  /** When the first and the newest of them finished; null when none failed. */
+  since: string | null;
+  last: string | null;
+}
 
 const SCHEMA = `
 -- AUTOINCREMENT: run ids name log files and branches, so they must never be reused.
@@ -893,6 +906,43 @@ export class Store {
     return this.getRun(id)!;
   }
 
+  /**
+   * The failures in a row among the job's scheduled runs before `run`'s item, each item counted by its
+   * last attempt; null for a run the schedule didn't start, which stands alone.
+   */
+  scheduleStreak(run: Run): Streak | null {
+    if (run.trigger !== "schedule") return null;
+    const rows = this.db
+      .prepare(
+        `SELECT status, finished_at FROM runs
+         WHERE id IN (SELECT MAX(id) FROM runs WHERE job_id = ? AND trigger = 'schedule' AND item_id < ? GROUP BY item_id)
+         ORDER BY id DESC LIMIT 500`,
+      )
+      .all(run.jobId, run.itemId) as { status: RunStatus; finished_at: string | null }[];
+    const streak: Streak = { failed: 0, since: null, last: null };
+    for (const row of rows) {
+      if (row.status === "succeeded") break;
+      // Canceled and unfinished runs say nothing about whether the job works.
+      if (row.status !== "failed" && row.status !== "timed_out") continue;
+      streak.failed += 1;
+      streak.since = row.finished_at;
+      streak.last ??= row.finished_at;
+    }
+    return streak;
+  }
+
+  /** Each job's newest item whose own run (from the schedule or Run now, not a follow-up) succeeded, by job id. */
+  succeededItems(): Map<number, number> {
+    const rows = this.db
+      .prepare(
+        `SELECT job_id, MAX(item_id) AS item FROM runs
+         WHERE status = 'succeeded' AND trigger IN ('schedule', 'manual') AND follow_up_of IS NULL AND mode IN ('change', 'command')
+         GROUP BY job_id`,
+      )
+      .all() as { job_id: number; item: number }[];
+    return new Map(rows.map((row) => [Number(row.job_id), Number(row.item)]));
+  }
+
   /** Finished runs from before summaries were saved. */
   runsWithoutSummary(): number[] {
     const placeholders = ACTIVE_STATUSES.map(() => "?").join(", ");
@@ -982,7 +1032,8 @@ export class Store {
       defaultAgent: typeof saved.defaultAgent === "string" && agentCommand(agents, saved.defaultAgent) !== null ? saved.defaultAgent : DEFAULT_SETTINGS.defaultAgent,
       agents,
       maxConcurrent: saved.maxConcurrent ?? DEFAULT_SETTINGS.maxConcurrent,
-      notifyCommand: saved.notifyCommand ?? null,
+      // Saved before notifications existed: the default. Saved empty: none.
+      notifyCommand: saved.notifyCommand === undefined ? DEFAULT_SETTINGS.notifyCommand : saved.notifyCommand,
       publicUrl: saved.publicUrl ?? null,
     };
   }

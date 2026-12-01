@@ -7,14 +7,14 @@ import { Notifier, finishedNotification } from "./notify.ts";
 import { summarizePayload } from "./report.ts";
 import { Runner } from "./runner.ts";
 import { Scheduler } from "./scheduler.ts";
-import { Store } from "./store.ts";
+import { RELEASE_MODES, Store } from "./store.ts";
 
 const config = loadConfig();
 const store = new Store(path.join(config.stateDir, "pi-jobs.db"));
 const runner = new Runner({ store, stateDir: config.stateDir });
 const notifier = new Notifier(store, config);
 runner.on("finished", (run, { retrying }) => {
-  const notification = finishedNotification(run, store.getJob(run.jobId), retrying);
+  const notification = finishedNotification(run, store.getJob(run.jobId), retrying, store.scheduleStreak(run));
   if (notification) void notifier.send(notification);
 });
 runner.on("awaiting", (runs) => {
@@ -48,9 +48,14 @@ runner.on("watchFailed", (job, error) => {
 
 const interrupted = store.failInterruptedRuns();
 if (interrupted.length > 0) console.warn(`Marked ${interrupted.length} interrupted run(s) as failed`);
-for (const run of interrupted) runner.retry(run);
+for (const run of interrupted) {
+  const retrying = runner.retry(run) !== null;
+  // A run cut off with no retry to come failed like any other: the owner hears of it.
+  const notification = RELEASE_MODES.includes(run.mode) ? null : finishedNotification(run, store.getJob(run.jobId), retrying, store.scheduleStreak(run));
+  if (notification) void notifier.send(notification);
+}
 // A release the stop cut off needs the owner: it may have gone out.
-for (const run of interrupted.filter((r) => r.mode === "release" || r.mode === "ship")) {
+for (const run of interrupted.filter((r) => RELEASE_MODES.includes(r.mode))) {
   const what = run.stage === "production" ? "promotion" : run.stage === "staging" ? "staging release" : "release";
   void notifier.send({ event: "release_failed", title: `${what[0]!.toUpperCase()}${what.slice(1)} interrupted: ${store.getJob(run.jobId)?.name ?? `job #${run.jobId}`}`, message: `The server stopped during the ${what}. Check whether it went out before trying again.`, path: `/runs/${run.id}`, jobId: run.jobId, runId: run.id });
 }

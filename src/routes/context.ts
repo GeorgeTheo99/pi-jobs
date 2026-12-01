@@ -8,7 +8,7 @@ import { HttpError } from "../http.ts";
 import type { Runner } from "../runner.ts";
 import type { Scheduler } from "../scheduler.ts";
 import { scanCheckouts, type Checkout } from "../repos.ts";
-import type { ApiToken, Job, Run, Settings, Store } from "../store.ts";
+import { DESKTOP_NOTIFY_COMMAND, type ApiToken, type Job, type Run, type Settings, type Store } from "../store.ts";
 
 export type Handler = (req: IncomingMessage, params: string[], url: URL) => Promise<unknown>;
 export type Route = [method: string, pattern: RegExp, handler: Handler];
@@ -64,6 +64,7 @@ export function createContext(base: Pick<AppContext, "config" | "store" | "runne
     },
     settingsView: async (settings) => ({
       ...settings,
+      desktopNotifyCommand: process.platform === "darwin" ? DESKTOP_NOTIFY_COMMAND : null,
       agentInfo: await Promise.all(
         Object.entries(settings.agents).map(async ([id, { command }]) => {
           let executable: string | null = null;

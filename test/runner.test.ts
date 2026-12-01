@@ -255,6 +255,23 @@ test("cancel kills children that ignore SIGTERM", async (t) => {
   assert.equal(alive(pid), false);
 });
 
+test("what a stopped command started gets the grace period to clean up, though the command itself died at once", async (t) => {
+  const ctx = setup();
+  t.after(ctx.cleanup);
+  const ready = path.join(ctx.root, "ready");
+  const released = path.join(ctx.root, "released");
+  // Like a backup under caffeinate: the command dies on SIGTERM; the tool it started needs a moment to release its lock.
+  const command = `(trap 'sleep 0.2; echo released > ${released}; exit 0' TERM; echo ready > ${ready}; while :; do sleep 0.05; done) & wait`;
+  const job = ctx.store.createJob(ctx.jobInput({ kind: "command", command, repoPath: ctx.root, baseRef: "", prompt: "" }), null);
+  const result = ctx.runner.trigger(job, "manual");
+  assert.ok("run" in result);
+  await waitForFile(ready);
+  await ctx.runner.shutdown();
+  assert.equal(existsSync(released), true, "it was killed before it could clean up");
+  const run = ctx.store.getRun(result.run.id)!;
+  assert.deepEqual([run.status, run.error], ["failed", "The server stopped while this run was in progress"]);
+});
+
 test("a missing agent executable fails the run without crashing", async (t) => {
   const ctx = setup();
   t.after(ctx.cleanup);
@@ -334,6 +351,8 @@ test("a rejected push fails the run and keeps the worktree", async (t) => {
   const hook = path.join(origin, "hooks", "pre-receive");
   writeFileSync(hook, "#!/bin/sh\necho 'rejected by policy' >&2\nexit 1\n");
   chmodSync(hook, 0o755);
+  // A machine-wide core.hooksPath (a company's hooks, say) would run instead of this repository's.
+  git(origin, "config", "core.hooksPath", path.join(origin, "hooks"));
   ctx.useFakeAgent("edit");
   const job = ctx.store.createJob(ctx.jobInput({ pushBranch: true }), null);
   const result = ctx.runner.trigger(job, "manual");

@@ -7,6 +7,7 @@ import { agentCommand, buildArgv, piModelOf, supportsSessions, withSession } fro
 import { RepoState } from "./changes.ts";
 import { PiModels } from "./models.ts";
 import { NETWORK_TIMEOUT_MS, REMOTE, baseBranch, git, isFetchableBranch, resolvesToCommit } from "./git.ts";
+import { awakeTimeout } from "./awake.ts";
 import { runInGroup, terminate, withoutSessionEnv, type ProcessHandle } from "./process.ts";
 import { agentOutput, buildPrompt, releaseOutcome, stillToShip, type PreviousRun } from "./prompt.ts";
 import { autoReleaseBlocker, promotableStage } from "./items.ts";
@@ -522,9 +523,11 @@ export class Runner extends EventEmitter<RunnerEvents> {
       this.finish(run.id, { status: "failed", error: "Job was deleted" });
       return;
     }
-    const deadline = Date.now() + job.timeoutMinutes * 60_000;
-    const timer = setTimeout(() => {
-      this.note(run.id, `Timed out after ${job.timeoutMinutes} min; stopping`);
+    const started = Date.now();
+    // The limit is on time awake: a run that sleeps with the Mac hasn't used its time.
+    const timer = awakeTimeout(() => {
+      const clock = Math.round((Date.now() - started) / 60_000);
+      this.note(run.id, `Timed out after ${job.timeoutMinutes} min${clock > job.timeoutMinutes ? ` awake (${clock} min on the clock)` : ""}; stopping`);
       active.stop("timed_out");
     }, job.timeoutMinutes * 60_000);
 
@@ -533,11 +536,11 @@ export class Runner extends EventEmitter<RunnerEvents> {
     let baseCommit: string | null = null;
     try {
       if (run.mode === "command") {
-        await this.executeCommand(job, run, active, deadline);
+        await this.executeCommand(job, run, active);
         return;
       }
       if (run.mode === "ship") {
-        await this.executeReleaseScript(job, run, active, deadline);
+        await this.executeReleaseScript(job, run, active);
         return;
       }
       const ask = run.mode === "ask";
@@ -578,7 +581,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
         const prompt = buildPrompt(job, run, branch, baseCommit, previous, { baseLabel: base.label, resumed: session.resumed });
         const argv = withSession(buildArgv(command, prompt), session.id);
         this.note(run.id, `Starting ${run.agent}: ${command}${session.id ? ` (${session.resumed ? "resuming" : "new"} session ${session.id})` : ""}`);
-        exitCode = await this.runProcess(run.id, active, argv, worktree, deadline, release ? releaseEnv(job, run, baseCommit, head?.branch ?? null) : {});
+        exitCode = await this.runProcess(run.id, active, argv, worktree, release ? releaseEnv(job, run, baseCommit, head?.branch ?? null) : {});
         this.store.updateRun(run.id, { exitCode });
         this.note(run.id, `Agent exited with ${exitCode === null ? "a signal" : `code ${exitCode}`}`);
       }
@@ -608,7 +611,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
         const changed = (await git(worktree, ["status", "--porcelain"])) !== "" || (await git(worktree, ["rev-parse", "HEAD"])) !== baseCommit;
         if (changed) {
           this.note(run.id, `Running check: ${job.checkCommand}`);
-          const checkCode = await this.runProcess(run.id, active, ["/bin/sh", "-c", job.checkCommand], worktree, deadline);
+          const checkCode = await this.runProcess(run.id, active, ["/bin/sh", "-c", job.checkCommand], worktree);
           checkStatus = checkCode === 0 ? "passed" : "failed";
           this.note(run.id, `Check ${checkStatus}${checkCode === null ? "" : ` (code ${checkCode})`}`);
         } else {
@@ -631,7 +634,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
           (production && headCommit !== baseCommit ? "The promotion added commits that staging didn't verify" : null) ??
           (staging ? null : await this.releasedCheck(job, run.id, baseCommit, production));
         if (!releaseError) {
-          const verified = await this.verify(job, run, active, trusted!, deadline, releaseEnv(job, run, production ? baseCommit : headCommit, branch));
+          const verified = await this.verify(job, run, active, trusted!, releaseEnv(job, run, production ? baseCommit : headCommit, branch));
           releaseError = verified.error;
           leftToShip = [...new Set([...stillToShip(this.readSummary(run.id)), ...verified.stillToShip])];
         }
@@ -713,7 +716,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
         active.stopReason !== "canceled" && run.mode !== "release" && !(error instanceof AgentMissingError),
       );
     } finally {
-      clearTimeout(timer);
+      timer.clear();
     }
   }
 
@@ -721,7 +724,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
    * A release by script: the job's ship command in a temporary checkout of the item's newest result, with
    * what it releases in PI_JOBS_RELEASE_* (and the older PI_JOBS_SHIP_*) variables. It keeps nothing and is never retried by itself.
    */
-  private async executeReleaseScript(job: Job, run: Run, active: ActiveRun, deadline: number): Promise<void> {
+  private async executeReleaseScript(job: Job, run: Run, active: ActiveRun): Promise<void> {
     let worktree: string | null = null;
     try {
       const previous = run.followUpOf === null ? null : this.store.getRun(run.followUpOf);
@@ -739,13 +742,13 @@ export class Runner extends EventEmitter<RunnerEvents> {
       let exitCode: number | null = null;
       if (!active.stopReason) {
         this.note(run.id, `Starting release script: ${command}`);
-        exitCode = await this.runProcess(run.id, active, ["/bin/sh", "-c", command], dir, deadline, releaseEnv(job, run, head.commit, head.branch));
+        exitCode = await this.runProcess(run.id, active, ["/bin/sh", "-c", command], dir, releaseEnv(job, run, head.commit, head.branch));
         this.store.updateRun(run.id, { exitCode });
         this.note(run.id, `Release script exited with ${exitCode === null ? "a signal" : `code ${exitCode}`}`);
       }
       // What the script released: the commit it left checked out, which a rebase or version bump moves.
       const released = exitCode === 0 ? await git(dir, ["rev-parse", "HEAD"]) : head.commit;
-      const verified = exitCode === 0 ? await this.verify(job, run, active, trusted, deadline, releaseEnv(job, run, released, head.branch)) : null;
+      const verified = exitCode === 0 ? await this.verify(job, run, active, trusted, releaseEnv(job, run, released, head.branch)) : null;
       const verifyError = verified?.error ?? null;
       const leftToShip = verified ? [...new Set([...stillToShip(this.readSummary(run.id)), ...verified.stillToShip])] : [];
       await this.removeWorktree(job, dir);
@@ -770,7 +773,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
    * A command job's run: its shell command in the job's directory, as is (no checkout, branch or
    * commit), with the payload in PI_JOBS_PAYLOAD. A failure or timeout is retried like an agent's.
    */
-  private async executeCommand(job: Job, run: Run, active: ActiveRun, deadline: number): Promise<void> {
+  private async executeCommand(job: Job, run: Run, active: ActiveRun): Promise<void> {
     let exitCode: number | null = null;
     if (!job.command) throw new Error("This job has no command");
     if (!existsSync(job.repoPath)) throw new Error(`The directory ${job.repoPath} doesn't exist`);
@@ -785,7 +788,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
         env.PI_JOBS_PAYLOAD_FILE = file;
       }
       // The directory is shared, unlike a worktree: never sweep processes by working directory.
-      exitCode = await this.runProcess(run.id, active, ["/bin/sh", "-c", job.command], job.repoPath, deadline, env, { sweepCwd: false });
+      exitCode = await this.runProcess(run.id, active, ["/bin/sh", "-c", job.command], job.repoPath, env, { sweepCwd: false });
       this.store.updateRun(run.id, { exitCode });
       this.note(run.id, `Command exited with ${exitCode === null ? "a signal" : `code ${exitCode}`}`);
     }
@@ -877,7 +880,6 @@ export class Runner extends EventEmitter<RunnerEvents> {
     run: Run,
     active: ActiveRun,
     trusted: string,
-    deadline: number,
     env: Record<string, string>,
   ): Promise<{ error: string | null; stillToShip: string[] }> {
     const command = run.stage === "production" ? job.promoteVerifyCommand : job.verifyCommand;
@@ -891,7 +893,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     const from = statSync(this.logPath(run.id)).size;
     let code: number | null;
     try {
-      code = await this.runProcess(run.id, active, ["/bin/sh", "-c", command], dir, deadline, env);
+      code = await this.runProcess(run.id, active, ["/bin/sh", "-c", command], dir, env);
     } finally {
       await this.removeWorktree(job, dir).catch(() => undefined);
     }
@@ -1078,7 +1080,6 @@ export class Runner extends EventEmitter<RunnerEvents> {
     active: ActiveRun,
     argv: string[],
     cwd: string,
-    deadline: number,
     extraEnv: Record<string, string> = {},
     { sweepCwd = true } = {},
   ): Promise<number | null> {
@@ -1092,7 +1093,8 @@ export class Runner extends EventEmitter<RunnerEvents> {
       token: active.token,
       sweepCwd,
       onSpawn: () => {
-        if (Date.now() >= deadline) active.stop("timed_out");
+        // Stopped while nothing of the run was running (during a git step, say): this must stop too.
+        if (active.stopReason) terminate(active, this.killGraceMs);
       },
       onExit: () => closeSync(fd),
     });
