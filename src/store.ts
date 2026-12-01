@@ -160,6 +160,8 @@ export interface Chat {
   /** The job or item (any of its runs) the chat started from, for context; null for a general chat. */
   jobId: number | null;
   runId: number | null;
+  /** About the Inbox: the agent sees everything waiting for the owner. */
+  inbox: boolean;
   agent: AgentId;
   /** The agent session every turn continues; null for agents without sessions. */
   sessionId: string | null;
@@ -358,6 +360,7 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ["jobs", "promote_verify_command", "TEXT"],
   ["runs", "stage", "TEXT"],
   ["runs", "still_to_ship", "TEXT"],
+  ["chats", "inbox", "INTEGER NOT NULL DEFAULT 0"],
 ];
 
 type Row = Record<string, SQLInputValue>;
@@ -446,6 +449,7 @@ function toChat(row: Row): Chat {
     title: String(row.title),
     jobId: row.job_id == null ? null : Number(row.job_id),
     runId: row.run_id == null ? null : Number(row.run_id),
+    inbox: Boolean(row.inbox),
     agent: row.agent as AgentId,
     sessionId: (row.session_id as string | null) ?? null,
     createdAt: String(row.created_at),
@@ -539,11 +543,11 @@ export class Store {
     }
   }
 
-  createChat(input: { title: string; jobId: number | null; runId: number | null; agent: AgentId; sessionId: string | null }): Chat {
+  createChat(input: { title: string; jobId: number | null; runId: number | null; inbox?: boolean; agent: AgentId; sessionId: string | null }): Chat {
     const ts = now();
     const result = this.db
-      .prepare("INSERT INTO chats (title, job_id, run_id, agent, session_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .run(input.title, input.jobId, input.runId, input.agent, input.sessionId, ts, ts);
+      .prepare("INSERT INTO chats (title, job_id, run_id, inbox, agent, session_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(input.title, input.jobId, input.runId, input.inbox ? 1 : 0, input.agent, input.sessionId, ts, ts);
     return this.getChat(Number(result.lastInsertRowid))!;
   }
 

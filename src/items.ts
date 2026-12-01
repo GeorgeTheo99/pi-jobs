@@ -1,4 +1,5 @@
-import { ACTIVE_STATUSES, RELEASE_MODES, type Job, type Run } from "./store.ts";
+import type { RepoState } from "./changes.ts";
+import { ACTIVE_STATUSES, RELEASE_MODES, type Job, type Run, type Store } from "./store.ts";
 import { RELEASABLE_VERDICTS, explicitVerdict, parseVerdict, summaryHeadline, summaryVerdict, type Verdict } from "./report.ts";
 
 /**
@@ -68,6 +69,8 @@ export function promotableStage<R extends Pick<Run, "mode" | "stage" | "status">
   return null;
 }
 
+export type ListedRun = Omit<RunView, "summary">;
+
 export interface ItemView<R extends Omit<RunView, "summary">> {
   /** The id of its first run. */
   id: number;
@@ -132,8 +135,6 @@ export function itemView<R extends Omit<RunView, "summary">>(runs: R[], job: Job
   };
 }
 
-type ListedRun = Omit<RunView, "summary">;
-
 /** Triggers that repeat the job's own work; a webhook's or a watch's run is about its own report. */
 const RECURRING: readonly Run["trigger"][] = ["schedule", "manual"];
 
@@ -157,4 +158,33 @@ function stateOf(runs: ListedRun[], latestWork: ListedRun, verdict: Verdict, wit
   if (verdict === "cant_reproduce" || verdict === "duplicate" || verdict === "not_actionable") return "closed";
   if (withChanges) return "review";
   return "closed";
+}
+
+/** The newest 500 items (one job's, or every job's), newest activity first, as lists show them: without reports. */
+export async function listItems(store: Store, repos: Pick<RepoState, "mergedRuns">, jobId?: number): Promise<ItemView<ListedRun>[]> {
+  const ids = store.itemIds({ jobId, limit: 500 });
+  const runs = store.runsOfItems(ids);
+  const merged = await repos.mergedRuns(runs);
+  const byItem = new Map<number, ListedRun[]>();
+  for (const run of runs) byItem.set(run.itemId, [...(byItem.get(run.itemId) ?? []), listRunView(run, merged.has(run.id))]);
+  const succeeded = store.succeededItems();
+  return ids.flatMap((id) => {
+    const itemRuns = byItem.get(id);
+    return itemRuns ? [itemView(itemRuns, store.getJob(itemRuns[0]!.jobId), succeeded.get(itemRuns[0]!.jobId) ?? null)] : [];
+  });
+}
+
+/** Items closed or reopened in one request, or one chat action, at most. */
+export const MAX_BULK_ITEMS = 200;
+
+/**
+ * The run that closing an item acts on (its newest work, as on the item's page), from its runs, oldest
+ * first; or why the item can't be closed in bulk: it is still going, or it ended with a release, whose
+ * outcome closing wouldn't settle.
+ */
+export function closableWork<R extends Pick<Run, "mode" | "status">>(runs: R[]): { work: R } | { reason: string } {
+  if (runs.some(isOpen)) return { reason: "It has a run in progress or waiting for approval" };
+  const work = runs.filter((run) => run.mode !== "ask").at(-1) ?? runs.at(-1)!;
+  if (RELEASE_MODES.includes(work.mode)) return { reason: "It ended with a release: open the item" };
+  return { work };
 }

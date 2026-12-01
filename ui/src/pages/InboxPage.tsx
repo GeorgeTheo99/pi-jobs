@@ -1,15 +1,20 @@
-import { Inbox, RefreshCw } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { Inbox, MessagesSquare, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { ItemList, WaitingCard } from "@/components/Items";
+import { InboxChat } from "@/components/InboxChat";
+import { FailingCard, ItemList, WaitingCard, type Selection } from "@/components/Items";
 import { ErrorNote, PageHeader, Skeleton } from "@/components/ui";
-import { api, isReleaseMode, type Job } from "@/lib/api";
+import { api, type Job } from "@/lib/api";
 import { relativeTime } from "@/lib/format";
-import { WAITING_STATES, type Item, type ItemState } from "@/lib/items";
+import { foldPastFailures, groupWaiting, isGroup, itemsOfRuns, sortWaiting, suggestedQuestions } from "@/lib/inbox";
+import { WAITING_STATES, canClose, type Item, type ItemState } from "@/lib/items";
+import { useInboxChat } from "@/lib/useInboxChat";
 import { useItems } from "@/lib/useItems";
 import { useNow } from "@/lib/usePoll";
 
 const RECENT_LIMIT = 20;
+/** How long Undo is offered after a bulk close: later, the items may have moved on. */
+const UNDO_MS = 30_000;
 
 export function InboxPage() {
   const { items, jobs, jobList, error, refresh } = useItems();
@@ -18,6 +23,13 @@ export function InboxPage() {
   const [checkError, setCheckError] = useState<Error | null>(null);
   const [showAll, setShowAll] = useState(false);
   const [bulkError, setBulkError] = useState<Error | null>(null);
+  const [ticked, setTicked] = useState<ReadonlySet<number>>(new Set());
+  const [closing, setClosing] = useState(false);
+  // The runs last closed here, so one click reopens them.
+  const [closedRuns, setClosedRuns] = useState<number[] | null>(null);
+  // The runs the chat card under the pointer names.
+  const [pointedRuns, setPointedRuns] = useState<number[] | null>(null);
+  const chat = useInboxChat();
   const now = useNow(30_000);
 
   const watchJobs = jobList?.filter((job) => job.watchCommand && job.enabled) ?? [];
@@ -49,13 +61,69 @@ export function InboxPage() {
   };
 
   const pick = (states: readonly ItemState[]) => items?.filter((item) => states.includes(item.state)) ?? [];
-  // Failures first (a half-done release most of all), then approvals, decisions, reviews and promotions; oldest first within each.
-  const order: ItemState[] = ["failed", "approval", "decision", "review", "staged"];
-  const rank = (item: Item) => (item.state === "failed" && isReleaseMode(item.latestWork.mode) ? -1 : order.indexOf(item.state));
-  const waiting = [...pick(WAITING_STATES)].sort((a, b) => rank(a) - rank(b) || a.latest.id - b.latest.id);
+  const waiting = useMemo(() => sortWaiting(items?.filter((item) => WAITING_STATES.includes(item.state)) ?? []), [items]);
   const approvals = waiting.filter((item) => item.state === "approval");
+  const closable = waiting.filter(canClose);
+  const selected = useMemo(() => new Set(closable.filter((item) => ticked.has(item.id)).map((item) => item.id)), [closable, ticked]);
+  // A tick goes with its item when it stops waiting, so one that waits again later comes back unticked.
+  if (selected.size !== ticked.size) setTicked(selected);
+  const pointed = useMemo(() => (pointedRuns && items ? itemsOfRuns(items, pointedRuns) : new Set<number>()), [items, pointedRuns]);
+  const selection: Selection = {
+    selected,
+    pointed,
+    select: (which, on) =>
+      setTicked((current) => {
+        const next = new Set(current);
+        for (const item of which) {
+          if (on) next.add(item.id);
+          else next.delete(item.id);
+        }
+        return next;
+      }),
+  };
   const running = pick(["running"]);
-  const recent = pick(["released", "partial", "merged", "closed"]);
+  const recent = foldPastFailures(pick(["released", "partial", "merged", "closed"]));
+  const questions = useMemo(() => suggestedQuestions(waiting), [waiting]);
+  const { setOpen: setChatOpen } = chat;
+  const closeChat = useCallback(() => setChatOpen(false), [setChatOpen]);
+
+  /** Closes these items at once, as Close does for one; Undo reopens them. */
+  const close = async (which: Item[]) => {
+    setBulkError(null);
+    setClosing(true);
+    try {
+      const { changed, skipped } = await api.closeItems(
+        which.map((item) => item.latestWork.id),
+        true,
+      );
+      setClosedRuns(changed.length > 0 ? changed : null);
+      setTicked(new Set());
+      if (skipped.length > 0) setBulkError(new Error(skipped.map((s) => `Run #${s.runId} was left: ${s.reason}`).join("; ")));
+    } catch (err) {
+      setBulkError(err instanceof Error ? err : new Error(String(err)));
+    } finally {
+      setClosing(false);
+      await refresh();
+    }
+  };
+
+  const reopen = async (runIds: number[]) => {
+    setBulkError(null);
+    try {
+      const { skipped } = await api.closeItems(runIds, false);
+      setClosedRuns(null);
+      if (skipped.length > 0) setBulkError(new Error(skipped.map((s) => `Run #${s.runId} stayed closed: ${s.reason}`).join("; ")));
+    } catch (err) {
+      setBulkError(err instanceof Error ? err : new Error(String(err)));
+    }
+    await refresh();
+  };
+
+  useEffect(() => {
+    if (!closedRuns) return;
+    const timer = window.setTimeout(() => setClosedRuns(null), UNDO_MS);
+    return () => window.clearTimeout(timer);
+  }, [closedRuns]);
 
   const bulk = async (action: "approve" | "dismiss") => {
     setBulkError(null);
@@ -88,6 +156,10 @@ export function InboxPage() {
             <Link to="/runs" className="btn btn-ghost">
               All runs
             </Link>
+            <button type="button" className="btn btn-ghost" aria-pressed={chat.open} onClick={() => chat.setOpen(!chat.open)}>
+              <MessagesSquare aria-hidden className="size-3.5" />
+              Ask about it
+            </button>
             {watchJobs.length > 0 && (
               <button type="button" className="btn btn-ghost" disabled={checking} onClick={() => void check()}>
                 <RefreshCw aria-hidden className={`size-3.5 ${checking ? "animate-spin motion-reduce:animate-none" : ""}`} />
@@ -104,6 +176,14 @@ export function InboxPage() {
             {checkNote}
           </p>
         )}
+        {closedRuns && (
+          <p role="status" className="-mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-fog">
+            {closedRuns.length === 1 ? "Closed 1 item. It is under Recent." : `Closed ${closedRuns.length} items. They are under Recent.`}
+            <button type="button" className="font-semibold text-amber hover:underline" onClick={() => void reopen(closedRuns)}>
+              Undo
+            </button>
+          </p>
+        )}
         {items === null ? (
           <Skeleton rows={4} />
         ) : items.length === 0 ? (
@@ -115,31 +195,68 @@ export function InboxPage() {
                 title="Waiting for you"
                 count={waiting.length}
                 aside={
-                  approvals.length > 1 && (
-                    <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
+                    {closable.length > 1 && (
                       <button
                         type="button"
                         className="btn btn-ghost btn-sm"
-                        onClick={() => window.confirm(`Dismiss all ${approvals.length} waiting runs without running them?`) && void bulk("dismiss")}
+                        onClick={() => selection.select(closable, selected.size < closable.length)}
                       >
-                        Dismiss all {approvals.length}
+                        {selected.size < closable.length ? "Select all" : "Select none"}
                       </button>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        onClick={() => window.confirm(`Start all ${approvals.length} waiting runs? Each one starts an agent.`) && void bulk("approve")}
-                      >
-                        Start all {approvals.length}
-                      </button>
-                    </div>
-                  )
+                    )}
+                    {approvals.length > 1 && (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => window.confirm(`Dismiss all ${approvals.length} waiting runs without running them?`) && void bulk("dismiss")}
+                        >
+                          Dismiss all {approvals.length}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => window.confirm(`Start all ${approvals.length} waiting runs? Each one starts an agent.`) && void bulk("approve")}
+                        >
+                          Start all {approvals.length}
+                        </button>
+                      </>
+                    )}
+                  </div>
                 }
               >
                 <ul className="grid gap-3">
-                  {waiting.map((item) => (
-                    <WaitingCard key={item.root.id} item={item} job={jobs.get(item.root.jobId)} onChanged={() => void refresh()} />
-                  ))}
+                  {groupWaiting(waiting).map((entry) =>
+                    isGroup(entry) ? (
+                      <FailingCard key={`failing-${entry.jobId}`} group={entry} job={jobs.get(entry.jobId)} selection={selection} onClose={close} />
+                    ) : (
+                      <WaitingCard
+                        key={entry.root.id}
+                        item={entry}
+                        job={jobs.get(entry.root.jobId)}
+                        selection={selection}
+                        onChanged={() => void refresh()}
+                      />
+                    ),
+                  )}
                 </ul>
+                {selected.size > 0 && (
+                  <div role="region" aria-label="Selected items" className="save-bar flex flex-wrap items-center gap-3">
+                    <span className="mr-auto text-[13px] font-semibold text-bone">{selected.size} selected</span>
+                    <button type="button" className="btn btn-ghost" onClick={() => setTicked(new Set())}>
+                      Clear
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={closing}
+                      onClick={() => void close(closable.filter((item) => selected.has(item.id)))}
+                    >
+                      {closing ? "Closing…" : `Close ${selected.size}`}
+                    </button>
+                  </div>
+                )}
               </Section>
             ) : (
               <p className="-mt-2 text-[14px] text-fog">Nothing needs you right now.</p>
@@ -158,6 +275,7 @@ export function InboxPage() {
           </>
         )}
       </div>
+      {chat.open && <InboxChat chatId={chat.chatId} setChatId={chat.setChatId} questions={questions} onClose={closeChat} onPoint={setPointedRuns} />}
     </>
   );
 }

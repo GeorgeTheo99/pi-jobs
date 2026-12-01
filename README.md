@@ -246,16 +246,18 @@ replaced on staging, or `origin/<base>` moved past it) and `GET /api/runs/<id>/p
 **Chat** manages pi-jobs by asking, from any browser: "set up a nightly job that checks
 model-gateway for new models", "why did run #41 fail?", "pause the triage jobs", "approve what's
 waiting", "switch Claude Code's command to my config directory". **Chat about it** on a job or an
-item starts one with that context.
+item starts one with that context, and **Ask about it** on the Inbox opens one
+[beside the Inbox](#the-inbox).
 
 - **The agent reads, you change.** Each message runs the job agent from Settings once, in the
   chat's own directory, with the current state of pi-jobs (settings, jobs, API token names, recent
-  runs, and the chat's job or item in full) and the paths of run logs. It can read run logs and
+  runs, the chat's job or item in full, and for a chat about the Inbox, up to 100 of the items
+  waiting for you) and the paths of run logs. It can read run logs and
   repositories, and ends its reply with the changes it proposes. Each change is a card; nothing
   happens until you **Apply** it.
 - **Cards are API calls.** Applying a card makes the same request as the matching button, with the
   same validation: create, change, pause or delete a job, Run now, check a watch, send a
-  message on an item, approve, dismiss, cancel, release, promote, close or mark replied, change Settings
+  message on an item, approve, dismiss, cancel, release, promote, close (one item, or many with one card that lists them) or mark replied, change Settings
   (agent commands and added agents too), create or revoke an API token, replace a webhook token. A card says what
   it does and shows the exact old and new value of every field it changes. If its job or the
   settings changed since it was proposed, applying it fails and asks for a fresh proposal.
@@ -273,7 +275,7 @@ item starts one with that context.
   written at a time per chat (at most 4 at once), for up to 15 minutes;
   **Stop** ends one. Pi's `jobs_*` tools aren't loaded in a chat's agent: it proposes, never acts.
 
-The API: `GET`/`POST /api/chats` (`{"message", "jobId"?, "runId"?}`), `GET`/`DELETE
+The API: `GET`/`POST /api/chats` (`{"message", "jobId"?, "runId"?, "inbox"?: true}`), `GET`/`DELETE
 /api/chats/<id>`, `POST /api/chats/<id>/messages` and `/cancel`, `GET
 /api/chats/<id>/turns/<turn>/log`, and `POST /api/chats/<id>/turns/<turn>/actions/<index>` with
 `{"decision": "apply" | "dismiss"}` (the response carries a created token's value, once).
@@ -288,6 +290,31 @@ runs to approve (**Start**, or **Start all** and **Dismiss all**), proposals tha
 staged releases to promote.
 Then **In progress** and **Recent** (released, merged, closed). **Check now** checks every watch at
 once (`POST /api/watches/check`). The nav badge and the tab title count what is waiting for you.
+
+When a lot is waiting:
+
+- **A job that keeps failing is one card.** Three or more failures of one job wait as a single
+  card: how many, since when, what most of them say, **See the latest**, and **Close all**. **Show
+  all** lists them. Failed releases stay their own cards: each may be half out.
+- **Select and close.** Every card that can be closed has a tick; **Select all** ticks them all,
+  and **Close N** closes the ticked ones at once (`POST /api/items/closed` with `{"runIds": [...],
+  "value": true|false}`, up to 200 run ids, one per item; it answers `{changed, skipped}`:
+  `skipped` gives the reason for items still going or ended by a release and for runs that don't
+  exist, and items already closed, or open, are in neither). **Undo**, for half a minute, reopens
+  what was just closed. Closing never
+  deletes: the items move to **Recent**, where a job's past failures (closed, or followed by a
+  success, as below) fold into one row.
+- **Ask about it** opens a chat beside the Inbox, where it stays open across reloads; on a narrow
+  screen it opens over the Inbox, and Escape closes it. Either way it continues the same chat. Its
+  agent sees the items waiting for you (the oldest 100 when more are waiting: state, verdict,
+  error, report headline), reads their logs and reports, and proposes what to close, start or
+  follow up, as cards. It starts from questions about what is waiting ("What needs me first
+  among these 57 items?", "Group the 48 failures by cause. Which are still a problem?"). Pointing
+  at a card outlines the items it names, and one **close_items** card closes a whole group: it
+  lists each item it closes (how its work ended, what it concluded, commits on its branch), and is
+  refused if any of them got a new run, or was closed or reopened, since it was proposed. A card
+  that closes only failures is part of **Apply all**; one that would set aside work that
+  succeeded, or commits, is marked **Review carefully**.
 
 A run page shows its whole item as a conversation: what started it, then each of your messages
 and the agent's reply (its report, rendered; older long ones folded). Below that: the **Suggested

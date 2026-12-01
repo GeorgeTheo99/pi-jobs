@@ -243,6 +243,8 @@ export interface Chat {
   title: string;
   jobId: number | null;
   runId: number | null;
+  /** About the Inbox: its agent sees everything waiting for the owner. */
+  inbox: boolean;
   agent: AgentId;
   sessionId: string | null;
   createdAt: string;
@@ -429,8 +431,11 @@ export const api = {
   checkWatches: () => request<{ jobId: number; started: number; error: string | null }[]>("POST", "/api/watches/check"),
   chats: () => request<ChatSummary[]>("GET", "/api/chats"),
   chat: (id: number) => request<ChatWithTurns>("GET", `/api/chats/${id}`),
-  /** Starts a chat, optionally about a job or an item (any of its runs), with its first message. */
-  createChat: (message: string, about: { jobId?: number; runId?: number; agent?: AgentId } = {}) =>
+  /** Closes (or reopens) the items of these runs at once; ones that can't be are skipped with the reason. */
+  closeItems: (runIds: number[], value: boolean) =>
+    request<{ changed: number[]; skipped: { runId: number; reason: string }[] }>("POST", "/api/items/closed", { runIds, value }),
+  /** Starts a chat, optionally about a job, an item (any of its runs) or the Inbox, with its first message. */
+  createChat: (message: string, about: { jobId?: number; runId?: number; inbox?: boolean; agent?: AgentId } = {}) =>
     request<ChatWithTurns>("POST", "/api/chats", { message, ...about }),
   sendChat: (id: number, message: string) => request<ChatWithTurns>("POST", `/api/chats/${id}/messages`, { message }),
   cancelChat: (id: number) => request<ChatWithTurns>("POST", `/api/chats/${id}/cancel`),

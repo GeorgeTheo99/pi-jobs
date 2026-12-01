@@ -15,7 +15,7 @@ async function startApp(t: TestContext) {
   const ctx = setup();
   const config = { ...loadConfig({}), stateDir: path.join(ctx.root, "state"), uiDir: path.join(ctx.root, "no-ui"), repoRoots: [ctx.root] };
   const scheduler = new Scheduler(() => {});
-  const chats = new ChatRunner({ store: ctx.store, stateDir: config.stateDir, killGraceMs: 500 });
+  const chats = new ChatRunner({ store: ctx.store, stateDir: config.stateDir, killGraceMs: 500, repos: ctx.runner.repos });
   const server = createServer(createApp({ config, store: ctx.store, runner: ctx.runner, scheduler, chats }));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;
@@ -612,6 +612,37 @@ test("a job's failed runs leave the Inbox once a later run of it succeeds", asyn
   await waitForFinish(app.runner, (await app.call("POST", `/api/jobs/${job.id}/run`, {})).json.id);
   assert.equal((await app.call("GET", "/api/items?waiting=1")).json.length, 0);
   assert.equal((await app.call("GET", `/api/runs/${failed.id}/item`)).json.state, "closed");
+});
+
+test("items are closed and reopened in bulk; ones still going are skipped with the reason", async (t) => {
+  const app = await startApp(t);
+  const job = (await app.call("POST", "/api/jobs", { name: "Sync", kind: "command", command: "exit 1", repoPath: app.root, retries: 0 })).json;
+  const failed: number[] = [];
+  for (let i = 0; i < 3; i++) failed.push((await waitForFinish(app.runner, (await app.call("POST", `/api/jobs/${job.id}/run`, {})).json.id)).id);
+  app.useFakeAgent("sleep");
+  const slow = (await app.call("POST", "/api/jobs", { name: "Slow", repoPath: app.repo, prompt: "wait" })).json;
+  const going = (await app.call("POST", `/api/jobs/${slow.id}/run`, {})).json;
+  const waiting = async () => (await app.call("GET", "/api/items?waiting=1")).json.length;
+  assert.equal(await waiting(), 3);
+
+  for (const body of [{}, { runIds: [], value: true }, { runIds: ["1"], value: true }, { runIds: [failed[0]] }, { runIds: Array.from({ length: 201 }, (_, i) => i + 1), value: true }]) {
+    assert.equal((await app.call("POST", "/api/items/closed", body)).status, 400, JSON.stringify(body));
+  }
+  const closed = await app.call("POST", "/api/items/closed", { runIds: [failed[0], failed[0], failed[1], going.id, 999], value: true });
+  assert.equal(closed.status, 200, JSON.stringify(closed.json));
+  assert.deepEqual(closed.json.changed, [failed[0], failed[1]]);
+  assert.deepEqual(closed.json.skipped.map((s: { runId: number; reason: string }) => [s.runId, s.reason]), [
+    [going.id, "It has a run in progress or waiting for approval"],
+    [999, "Run not found"],
+  ]);
+  assert.equal(await waiting(), 1);
+  assert.deepEqual((await app.call("POST", "/api/items/closed", { runIds: failed, value: true })).json.changed, [failed[2]], "the ones already closed stay as they are");
+  assert.deepEqual((await app.call("POST", "/api/items/closed", { runIds: failed, value: false })).json.changed, failed);
+  assert.equal(await waiting(), 3);
+
+  const finished = waitForFinish(app.runner, going.id);
+  await app.call("POST", `/api/runs/${going.id}/cancel`, {});
+  await finished;
 });
 
 test("notification settings: older clients keep them; the test needs a saved command", async (t) => {

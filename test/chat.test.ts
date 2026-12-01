@@ -6,11 +6,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test, type TestContext } from "node:test";
 import { createApp } from "../src/app.ts";
-import { ChatRunner, parseReply } from "../src/chat.ts";
+import { ChatRunner, MAX_INBOX_ITEMS, inboxState, parseReply } from "../src/chat.ts";
 import { loadConfig } from "../src/config.ts";
 import { Scheduler } from "../src/scheduler.ts";
 import type { ChatTurn } from "../src/store.ts";
-import { setup } from "./helpers.ts";
+import { setup, waitForFinish } from "./helpers.ts";
 
 const FAKE_CHAT = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "fake-chat-agent.mjs");
 
@@ -18,7 +18,7 @@ async function startApp(t: TestContext, mode = "reply") {
   const ctx = setup();
   const config = { ...loadConfig({}), stateDir: path.join(ctx.root, "state"), uiDir: path.join(ctx.root, "no-ui"), repoRoots: [ctx.root] };
   const scheduler = new Scheduler(() => {});
-  const chats = new ChatRunner({ store: ctx.store, stateDir: config.stateDir, killGraceMs: 500 });
+  const chats = new ChatRunner({ store: ctx.store, stateDir: config.stateDir, killGraceMs: 500, repos: ctx.runner.repos });
   const server = createServer(createApp({ config, store: ctx.store, runner: ctx.runner, scheduler, chats }));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;
@@ -154,6 +154,152 @@ test("a chat replies with action cards; applying one goes through the API and re
   assert.match(second, /applied: Saved job #\d+ "Nightly"/);
   assert.match(second, /failed: Its target changed since this was proposed/);
   assert.match(second, /"schedule": "0 7 \* \* \*"/, "the state is current");
+});
+
+test("a chat about the Inbox sees everything waiting and closes items in bulk with one card", async (t) => {
+  const app = await startApp(t);
+  const job = (await app.call("POST", "/api/jobs", { name: "Sync", kind: "command", command: "echo boom >&2; exit 3", repoPath: app.root, retries: 0 })).json;
+  const failed: number[] = [];
+  for (let i = 0; i < 3; i++) failed.push((await waitForFinish(app.runner, (await app.call("POST", `/api/jobs/${job.id}/run`, {})).json.id)).id);
+  const fine = (await app.call("POST", "/api/jobs", { name: "Fine", kind: "command", command: "true", repoPath: app.root })).json;
+  const ok = await waitForFinish(app.runner, (await app.call("POST", `/api/jobs/${fine.id}/run`, {})).json.id);
+
+  const plain = (await app.call("POST", "/api/chats", { message: "Hello" })).json;
+  await app.replied(plain.turns[0].id);
+  assert.equal(plain.inbox, false);
+  assert.doesNotMatch(readFileSync(path.join(app.chats.chatDir(plain.id), "prompt-1.txt"), "utf8"), /"inbox":/, "only a chat about the Inbox carries it");
+  assert.equal((await app.call("POST", "/api/chats", { message: "Hello", inbox: "yes" })).status, 400);
+  assert.equal((await app.call("POST", "/api/chats", { message: "Hello", inbox: true, jobId: job.id })).status, 400, "about the Inbox or a job, not both");
+
+  const created = await app.call("POST", "/api/chats", {
+    inbox: true,
+    message: actions([
+      { type: "close_items", runIds: [failed[0], failed[1], failed[0]] },
+      { type: "close_items", runIds: [failed[2], 999] },
+      { type: "close_items", runIds: [] },
+      { type: "close_items", runIds: [failed[2]], closed: false },
+    ]),
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.json));
+  assert.equal(created.json.inbox, true);
+  const turn = await app.replied(created.json.turns[0].id);
+  const prompt = readFileSync(path.join(app.chats.chatDir(created.json.id), "prompt-1.txt"), "utf8");
+  assert.match(prompt, /It is about the Inbox, open beside this chat: the items waiting for the owner are in "inbox" below \(the oldest 100 when more are waiting\)/);
+  assert.match(prompt, /Propose one close_items action per group/);
+  const state = JSON.parse(prompt.slice(prompt.indexOf("```json\n") + 8, prompt.lastIndexOf("\n```")));
+  assert.deepEqual([state.inbox.waiting, state.inbox.byState], [3, { failed: 3 }]);
+  assert.deepEqual(state.inbox.items.map((item: { runId: number }) => item.runId), failed, "oldest first, and not the run that succeeded");
+  assert.deepEqual(state.inbox.items[0], {
+    runId: failed[0],
+    jobId: job.id,
+    state: "failed",
+    trigger: "manual",
+    status: "failed",
+    error: "The command exited with code 3",
+    report: "boom",
+    createdAt: app.store.getRun(failed[0]!)!.createdAt,
+  });
+
+  assert.deepEqual(
+    turn.actions.map((a) => [a.status, a.risky, a.error]),
+    [
+      ["proposed", false, null],
+      ["invalid", false, "Run #999 doesn't exist"],
+      ["invalid", false, "runIds must list the runs whose items to close"],
+      ["invalid", false, "These items are already open"],
+    ],
+  );
+  assert.equal(turn.actions[0]!.title, `Close 2 items: 2 of job #${job.id} "Sync"`);
+  assert.equal(turn.actions[0]!.changes[0]!.after, [failed[0], failed[1]].map((id) => `run #${id} · Sync · failed: The command exited with code 3`).join("\n"));
+
+  const url = (turnId: number, index: number) => `/api/chats/${created.json.id}/turns/${turnId}/actions/${index}`;
+  const applied = await app.call("POST", url(turn.id, 0), { decision: "apply" });
+  assert.equal(applied.json.action.result, "Closed 2 items");
+  assert.deepEqual((await app.call("GET", "/api/items?waiting=1")).json.map((item: { id: number }) => item.id), [failed[2]]);
+
+  // An item that got a new run since the proposal isn't closed by a card written before it.
+  const next = await app.call("POST", `/api/chats/${created.json.id}/messages`, {
+    message: actions([{ type: "close_items", runIds: [failed[2], ok.id] }, { type: "close_items", runIds: [failed[0], failed[1]], closed: false }]),
+  });
+  const second = await app.replied(next.json.turns[1].id);
+  assert.equal(second.actions[0]!.title, `Close 2 items: 1 of job #${job.id} "Sync", 1 of job #${fine.id} "Fine"`);
+  assert.equal(second.actions[0]!.changes[0]!.after, `run #${failed[2]} · Sync · failed: The command exited with code 3\nrun #${ok.id} · Fine · succeeded`);
+  assert.deepEqual([turn.actions[0]!.risky, second.actions[0]!.risky, second.actions[1]!.risky], [false, true, false], "closing work that succeeded is read alone; failures and reopening aren't");
+  assert.equal(second.actions[1]!.title, `Reopen 2 items: 2 of job #${job.id} "Sync"`);
+  app.store.updateRun(app.store.createFollowUp(ok, "pi", "Why?", "ask").id, { status: "succeeded" });
+  const stale = await app.call("POST", url(second.id, 0), { decision: "apply" });
+  assert.equal(stale.json.action.status, "failed");
+  assert.match(stale.json.action.error, /changed since this was proposed/);
+  assert.equal(app.store.getRun(failed[2]!)!.closedAt, null, "none of the card's items were closed");
+  assert.equal((await app.call("POST", url(second.id, 1), { decision: "apply" })).json.action.result, "Reopened 2 items");
+  assert.equal((await app.call("GET", "/api/items?waiting=1")).json.length, 3);
+
+  // A card changes only the items it listed: one that was closed then, and reopened since, isn't closed by it.
+  await app.call("POST", `/api/runs/${failed[0]}/closed`, { value: true });
+  const third = await app.replied(
+    (await app.call("POST", `/api/chats/${created.json.id}/messages`, { message: actions([{ type: "close_items", runIds: [failed[0], failed[1]] }]) })).json.turns[2].id,
+  );
+  assert.equal(third.actions[0]!.changes[0]!.after, `run #${failed[1]} · Sync · failed: The command exited with code 3`, "the closed one isn't listed");
+  await app.call("POST", `/api/runs/${failed[0]}/closed`, { value: false });
+  const unlisted = await app.call("POST", url(third.id, 0), { decision: "apply" });
+  assert.match(unlisted.json.action.error, /changed since this was proposed/);
+  assert.deepEqual([app.store.getRun(failed[0]!)!.closedAt, app.store.getRun(failed[1]!)!.closedAt], [null, null]);
+});
+
+test("a close_items card says what each item is, and refuses items still going or ended by a release", async (t) => {
+  const app = await startApp(t);
+  const job = (await app.call("POST", "/api/jobs", { name: "Triage", repoPath: app.repo, prompt: "P", releaseInstructions: "Release it" })).json;
+  const finish = (fields: Parameters<typeof app.store.updateRun>[1]) => app.store.updateRun(app.store.createRun(job.id, "watch", "pi", '{"title": "Fix login"}').id, fields);
+  const review = finish({ status: "succeeded", summary: "Fixed the login redirect.\nVerdict: fixed", commits: 3, headCommit: "a".repeat(40) });
+  const proposal = finish({ status: "succeeded", summary: "Verdict: needs the owner's decision" });
+  const timedOut = finish({ status: "timed_out" });
+  const released = finish({ status: "succeeded", commits: 1, headCommit: "b".repeat(40) });
+  app.store.updateRun(app.store.createRelease(released, "pi", "Release it", "release").id, { status: "failed" });
+  const going = app.store.createRun(job.id, "watch", "pi", null, "awaiting_approval");
+
+  const chat = await app.call("POST", "/api/chats", {
+    inbox: true,
+    message: actions([
+      { type: "close_items", runIds: [review.id, proposal.id, timedOut.id] },
+      { type: "close_items", runIds: [timedOut.id] },
+      { type: "close_items", runIds: [timedOut.id, released.id] },
+      { type: "close_items", runIds: [going.id] },
+      { type: "close_items", runIds: Array.from({ length: 201 }, (_, i) => i + 1) },
+      { type: "close_items", runIds: [timedOut.id], closed: "yes" },
+    ]),
+  });
+  const turn = await app.replied(chat.json.turns[0].id);
+  assert.equal(
+    turn.actions[0]!.changes[0]!.after,
+    [
+      `run #${review.id} · Fix login · succeeded · fixed · 3 commits on its branch`,
+      `run #${proposal.id} · Fix login · succeeded · needs decision`,
+      `run #${timedOut.id} · Fix login · timed out`,
+    ].join("\n"),
+  );
+  assert.deepEqual(
+    turn.actions.map((a) => [a.status, a.risky, a.error]),
+    [
+      ["proposed", true, null],
+      ["proposed", false, null],
+      ["invalid", false, `Run #${released.id}'s item can't be closed here: It ended with a release: open the item`],
+      ["invalid", false, `Run #${going.id}'s item can't be closed here: It has a run in progress or waiting for approval`],
+      ["invalid", false, "At most 200 items at once"],
+      ["invalid", false, "closed must be true or false"],
+    ],
+  );
+  const bulk = await app.call("POST", "/api/items/closed", { runIds: [released.id, timedOut.id], value: true });
+  assert.deepEqual([bulk.json.changed, bulk.json.skipped], [[timedOut.id], [{ runId: released.id, reason: "It ended with a release: open the item" }]]);
+});
+
+test("an inbox chat's agent is given the oldest hundred waiting items, and told when there are more", () => {
+  const waiting = (id: number) => ({ id, jobId: 1, state: "failed", verdict: "unknown", latestWorkId: id, runs: [{ id, itemId: id, trigger: "schedule", status: "failed", payload: null, error: "boom", createdAt: "2026-11-22T00:00:00Z" }] });
+  // Newest first, as the server lists them.
+  const items = Array.from({ length: MAX_INBOX_ITEMS + 5 }, (_, i) => waiting(MAX_INBOX_ITEMS + 5 - i)) as unknown as Parameters<typeof inboxState>[0];
+  const state = inboxState(items);
+  assert.deepEqual([state.waiting, state.byState, state.items.length, state.note], [105, { failed: 105 }, 100, "Only the oldest 100 are listed; ask again after closing some"]);
+  assert.deepEqual([state.items[0]!.runId, state.items.at(-1)!.runId], [1, 100]);
+  assert.equal(inboxState(items.slice(0, 3)).note, undefined);
 });
 
 test("secrets made by an action reach the owner's card only", async (t) => {

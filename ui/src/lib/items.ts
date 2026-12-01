@@ -1,4 +1,4 @@
-import type { ItemData, ItemState, Run, Verdict } from "./api";
+import { isReleaseMode, type ItemData, type ItemState, type Run, type Verdict } from "./api";
 import { summarizePayload } from "./format";
 
 export type { ItemState } from "./api";
@@ -84,4 +84,14 @@ export function itemFields(run: Run): { reference: string | null; kind: string |
 /** The run an item's link opens: the one waiting or running, else the newest finished one. */
 export function itemRun(item: Item): Run {
   return item.runs.find((run) => run.status === "awaiting_approval") ?? item.latest;
+}
+
+/** Close does something for this item: it has finished, and didn't end with a release (whose outcome closing wouldn't settle). */
+export function canClose(item: Item): boolean {
+  return item.state !== "approval" && item.state !== "running" && !isReleaseMode(item.latestWork.mode);
+}
+
+/** A failure that no longer waits: the owner closed it, or a later run of the job's recurring work succeeded. */
+export function isPastFailure(item: Item): boolean {
+  return item.state === "closed" && (item.latestWork.status === "failed" || item.latestWork.status === "timed_out");
 }

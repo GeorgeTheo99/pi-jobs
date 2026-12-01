@@ -18,13 +18,15 @@ export function chatRoutes(ctx: AppContext): Route[] {
         const jobId = body.jobId == null ? null : findJob(String(body.jobId)).id;
         const runId = body.runId == null ? null : (store.getRun(Number(body.runId))?.id ?? null);
         if (body.runId != null && runId === null) throw new HttpError(404, "Run not found");
+        if (body.inbox !== undefined && typeof body.inbox !== "boolean") throw new HttpError(400, "inbox must be true or false");
+        if (body.inbox === true && (jobId !== null || runId !== null)) throw new HttpError(400, "A chat is about the Inbox, a job or an item: send one of them");
         const settings = store.getSettings();
         const agent = body.agent == null ? settings.defaultAgent : body.agent;
         const agentProblem = await agentError(agent, settings, runner.piModels);
         if (agentProblem) throw new HttpError(400, "Fix the highlighted fields", { agent: agentProblem });
         const line = message.split("\n")[0]!.trim();
         const title = line.length > 80 ? `${line.slice(0, 79).trimEnd()}…` : line;
-        const chat = store.createChat({ title, jobId, runId, agent: agent as string, sessionId: randomUUID() });
+        const chat = store.createChat({ title, jobId, runId, inbox: body.inbox === true, agent: agent as string, sessionId: randomUUID() });
         return sendMessage(chat, message);
       },
     ],

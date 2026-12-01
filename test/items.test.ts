@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { autoReleaseBlocker, itemView, runView } from "../src/items.ts";
+import { autoReleaseBlocker, closableWork, itemView, runView } from "../src/items.ts";
 import { parseVerdict } from "../src/report.ts";
 import type { Job, Run } from "../src/store.ts";
 
@@ -76,6 +76,14 @@ test("a failed run of a job's recurring work stops waiting once a later run of t
   assert.equal(stateWhen([failed({ status: "succeeded", mode: "change" }), failed({ id: 5, mode: "change", followUpOf: 4 })], 9), "failed", "the owner asked for that follow-up");
   assert.equal(stateWhen([failed({ mode: "release" })], 9), "failed", "a failed release may be half out");
   assert.equal(stateWhen([failed({ mode: "change", commits: 1, checkStatus: "failed" })], 9), "failed", "it left work on a branch to look at");
+});
+
+test("closing in bulk acts on an item's newest work, and leaves items still going or ended by a release", () => {
+  const closed = closableWork([run({ id: 1, status: "failed" }), run({ id: 2, followUpOf: 1, mode: "ask" })]);
+  assert.equal("work" in closed && closed.work.id, 1, "a question isn't the work");
+  assert.match((closableWork([run({ id: 1 }), run({ id: 2, followUpOf: 1, status: "queued" })]) as { reason: string }).reason, /in progress/);
+  assert.match((closableWork([run({ status: "awaiting_approval" })]) as { reason: string }).reason, /waiting for approval/);
+  assert.match((closableWork([run({ id: 1, commits: 1 }), run({ id: 2, followUpOf: 1, mode: "release", status: "failed" })]) as { reason: string }).reason, /release/);
 });
 
 test("questions don't change an item's verdict or state", () => {
