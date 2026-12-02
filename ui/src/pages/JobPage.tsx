@@ -312,7 +312,7 @@ function JobEditor({ job, onSaved }: { job: Job | null; onSaved: (job: Job) => v
                   </label>
                   <span className="text-[12px] text-fog">
                     {draft.agent === null
-                      ? `Inheriting server default (${agentLabel(defaultAgent ?? "pi")}) — pick any Databricks / Pi alias to override`
+                      ? `Inheriting server default (${agentLabel(defaultAgent ?? "pi")}) — pick any Pi model alias to override`
                       : "Overrides the server default for this job"}
                   </span>
                 </div>

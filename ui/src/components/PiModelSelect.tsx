@@ -1,11 +1,11 @@
 import { usePoll } from "@/lib/usePoll";
 import { api, type PiModel } from "@/lib/api";
 
-const GROUPS: [group: string, label: string][] = [
-  ["cloud", "Databricks & Cloud (model-gateway)"],
+const BASE_GROUPS: [group: string, label: string][] = [
+  ["cloud", "Cloud"],
+  ["local", "Local"],
   ["direct", "Direct subscriptions"],
   ["bridge", "Claude Code bridge"],
-  ["local", "Local"],
 ];
 
 /** Formats the label for what plain `pi` resolves to when no alias is selected. */
@@ -38,10 +38,14 @@ export function PiModelSelect({
   const models = data?.models ?? [];
   const known = value === null || models.some((m) => m.alias === value);
   const selected = value ? models.find((m) => m.alias === value) ?? null : null;
+  const hasDatabricks = models.some((m) => /\bdatabricks\b/i.test(m.name) || (m.model ?? "").startsWith("system.ai."));
+  const baseGroups: [string, string][] = BASE_GROUPS.map(([g, label]) =>
+    g === "cloud" && hasDatabricks ? [g, "Databricks & Cloud"] : [g, label],
+  );
   const groups = [
-    ...GROUPS,
+    ...baseGroups,
     ...[...new Set(models.map((m) => m.group))]
-      .filter((g) => !GROUPS.some(([k]) => k === g))
+      .filter((g) => !baseGroups.some(([k]) => k === g))
       .map((g) => [g, g] as [string, string]),
   ];
   const option = (m: PiModel) => (
