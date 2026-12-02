@@ -195,7 +195,7 @@ test("a chat about the Inbox sees everything waiting and closes items in bulk wi
     state: "failed",
     trigger: "manual",
     status: "failed",
-    error: "The command exited with code 3",
+    error: "The command exited with code 3: boom",
     report: "boom",
     createdAt: app.store.getRun(failed[0]!)!.createdAt,
   });
@@ -210,7 +210,7 @@ test("a chat about the Inbox sees everything waiting and closes items in bulk wi
     ],
   );
   assert.equal(turn.actions[0]!.title, `Close 2 items: 2 of job #${job.id} "Sync"`);
-  assert.equal(turn.actions[0]!.changes[0]!.after, [failed[0], failed[1]].map((id) => `run #${id} · Sync · failed: The command exited with code 3`).join("\n"));
+  assert.equal(turn.actions[0]!.changes[0]!.after, [failed[0], failed[1]].map((id) => `run #${id} · Sync · failed: The command exited with code 3: boom`).join("\n"));
 
   const url = (turnId: number, index: number) => `/api/chats/${created.json.id}/turns/${turnId}/actions/${index}`;
   const applied = await app.call("POST", url(turn.id, 0), { decision: "apply" });
@@ -223,7 +223,7 @@ test("a chat about the Inbox sees everything waiting and closes items in bulk wi
   });
   const second = await app.replied(next.json.turns[1].id);
   assert.equal(second.actions[0]!.title, `Close 2 items: 1 of job #${job.id} "Sync", 1 of job #${fine.id} "Fine"`);
-  assert.equal(second.actions[0]!.changes[0]!.after, `run #${failed[2]} · Sync · failed: The command exited with code 3\nrun #${ok.id} · Fine · succeeded`);
+  assert.equal(second.actions[0]!.changes[0]!.after, `run #${failed[2]} · Sync · failed: The command exited with code 3: boom\nrun #${ok.id} · Fine · succeeded`);
   assert.deepEqual([turn.actions[0]!.risky, second.actions[0]!.risky, second.actions[1]!.risky], [false, true, false], "closing work that succeeded is read alone; failures and reopening aren't");
   assert.equal(second.actions[1]!.title, `Reopen 2 items: 2 of job #${job.id} "Sync"`);
   app.store.updateRun(app.store.createFollowUp(ok, "pi", "Why?", "ask").id, { status: "succeeded" });
@@ -239,7 +239,7 @@ test("a chat about the Inbox sees everything waiting and closes items in bulk wi
   const third = await app.replied(
     (await app.call("POST", `/api/chats/${created.json.id}/messages`, { message: actions([{ type: "close_items", runIds: [failed[0], failed[1]] }]) })).json.turns[2].id,
   );
-  assert.equal(third.actions[0]!.changes[0]!.after, `run #${failed[1]} · Sync · failed: The command exited with code 3`, "the closed one isn't listed");
+  assert.equal(third.actions[0]!.changes[0]!.after, `run #${failed[1]} · Sync · failed: The command exited with code 3: boom`, "the closed one isn't listed");
   await app.call("POST", `/api/runs/${failed[0]}/closed`, { value: false });
   const unlisted = await app.call("POST", url(third.id, 0), { decision: "apply" });
   assert.match(unlisted.json.action.error, /changed since this was proposed/);

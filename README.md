@@ -380,10 +380,8 @@ A job that keeps failing on its schedule doesn't notify at every run: you hear o
 (`failed`), then once a day while it lasts ("Still failing", with how many runs in a row), and when
 a scheduled run succeeds again (`recovered`).
 
-On a Mac, until Settings are first saved, the notify command is one that shows a Notification
-Center banner (`osascript`, the title and message passed as arguments), so failures aren't silent
-before you choose a service. Settings already saved with the field empty stay off. macOS shows the banners as **Script Editor**'s; allow
-them in System Settings, Notifications. Clear the field to turn notifications off; **Use desktop
+On a Mac, until Settings are first saved (or if saved with the older `osascript` default), the notify command shows a Notification
+Center banner using `terminal-notifier` when installed (so clicking the banner opens `PI_JOBS_URL` directly in your browser) and falls back to `osascript` otherwise. Settings already saved with the field empty stay off. Clear the field to turn notifications off; **Use desktop
 notifications on this Mac** in Settings brings the command back. It gets `PI_JOBS_EVENT`, `PI_JOBS_TITLE`,
 `PI_JOBS_MESSAGE`, `PI_JOBS_URL` (built from Settings' **address of this UI**), `PI_JOBS_JOB_ID` and
 `PI_JOBS_RUN_ID`, so any service works:

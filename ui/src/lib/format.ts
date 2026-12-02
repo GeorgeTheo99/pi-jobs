@@ -24,13 +24,73 @@ export function dateTime(iso: string): string {
   });
 }
 
-export function duration(startIso: string | null, endIso: string | null, now = Date.now()): string {
-  if (!startIso) return "—";
-  const seconds = Math.max(0, Math.round(((endIso ? Date.parse(endIso) : now) - Date.parse(startIso)) / 1000));
+export function durationMs(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000));
   if (seconds < 60) return `${seconds}s`;
   const minutes = Math.floor(seconds / 60);
   if (minutes < 60) return `${minutes}m ${seconds % 60}s`;
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+export function duration(startIso: string | null, endIso: string | null, now = Date.now()): string {
+  if (!startIso) return "—";
+  return durationMs((endIso ? Date.parse(endIso) : now) - Date.parse(startIso));
+}
+
+/**
+ * Formats a run's duration, distinguishing awake runtime from wall-clock elapsed time when the
+ * laptop slept during the run (gap > 2 minutes).
+ */
+export function runDuration(
+  run: { startedAt: string | null; finishedAt: string | null; awakeMs?: number | null },
+  now = Date.now(),
+): { text: string; slept: boolean } {
+  if (!run.startedAt) return { text: "—", slept: false };
+  const wallMs = Math.max(0, (run.finishedAt ? Date.parse(run.finishedAt) : now) - Date.parse(run.startedAt));
+  if (run.awakeMs != null && run.finishedAt && wallMs - run.awakeMs > 120_000) {
+    return { text: `${durationMs(run.awakeMs)} awake (${durationMs(wallMs)} elapsed)`, slept: true };
+  }
+  return { text: durationMs(wallMs), slept: false };
+}
+
+/**
+ * Describes why and how long a run was delayed before starting (e.g. while the laptop was asleep).
+ * Returns null if the run started promptly.
+ */
+export function runDelaySummary(
+  run: {
+    trigger: string;
+    status: string;
+    createdAt: string;
+    startedAt: string | null;
+    scheduledFor?: string | null;
+    caughtUp?: boolean;
+    delayedReason?: string | null;
+    waitReason?: string | null;
+  },
+  now = Date.now(),
+): string | null {
+  if (run.waitReason === "sleep_settle") return "Waiting for Mac to stay awake (paused after sleep)";
+  const reference = run.scheduledFor ?? run.createdAt;
+  const end = run.startedAt ? Date.parse(run.startedAt) : run.status === "queued" ? now : null;
+  const delayMs = end !== null ? Math.max(0, end - Date.parse(reference)) : 0;
+  // Report a sleep/catch-up delay when explicitly recorded or when a scheduled run sat queued > 2 min.
+  const sleepHeld = run.delayedReason === "sleep_settle" || (run.trigger === "schedule" && run.startedAt !== null && Date.parse(run.startedAt) - Date.parse(run.createdAt) > 120_000);
+  if (run.caughtUp && run.scheduledFor) {
+    return `Delayed ${durationMs(delayMs)} (scheduled ${dateTime(run.scheduledFor)}, Mac asleep/offline)`;
+  }
+  if (run.caughtUp) {
+    return delayMs > 120_000
+      ? `Caught up after sleep/offline (delayed ${durationMs(delayMs)})`
+      : "Caught up after sleep or downtime";
+  }
+  if (sleepHeld && delayMs > 120_000) {
+    return `Delayed ${durationMs(delayMs)} while Mac was asleep`;
+  }
+  if (run.delayedReason === "sleep_settle") {
+    return "Waited for Mac to stay awake after sleep";
+  }
+  return null;
 }
 
 export function repoName(repoPath: string): string {

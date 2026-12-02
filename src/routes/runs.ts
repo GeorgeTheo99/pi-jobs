@@ -17,7 +17,7 @@ export function runRoutes(ctx: AppContext): Route[] {
         const runs = store.listRuns({ jobId: intParam(url, "jobId"), limit: intParam(url, "limit") });
         const merged = await runner.repos.mergedRuns(runs);
         // Lists carry the first line of each summary, not the whole report.
-        return runs.map((run) => listRunView(run, merged.has(run.id)));
+        return runs.map((run) => listRunView(run, merged.has(run.id), runner.waitReason(run)));
       },
     ],
     [
@@ -28,7 +28,7 @@ export function runRoutes(ctx: AppContext): Route[] {
         // waiting on the owner come too even when they are older than the newest `limit`, so the
         // Inbox never loses one. Both look at the newest 500 items.
         const limit = Math.min(Math.max(intParam(url, "limit") ?? 100, 1), 500);
-        const items = await listItems(store, runner.repos, intParam(url, "jobId"));
+        const items = await listItems(store, runner.repos, intParam(url, "jobId"), (run) => runner.waitReason(run));
         const waiting = (item: (typeof items)[number]) => WAITING_STATES.includes(item.state);
         if (url.searchParams.get("waiting") === "1") return items.filter(waiting);
         return items.filter((item, index) => index < limit || waiting(item));
@@ -41,7 +41,7 @@ export function runRoutes(ctx: AppContext): Route[] {
         const run = store.getRun(Number(id));
         if (!run) throw new HttpError(404, "Run not found");
         const merged = await runner.repos.mergedRuns([run]);
-        return runView(run, merged.has(run.id));
+        return runView(run, merged.has(run.id), runner.waitReason(run));
       },
     ],
     [
@@ -241,7 +241,7 @@ export function runRoutes(ctx: AppContext): Route[] {
     const runs = store.itemRuns(run.itemId);
     const merged = await runner.repos.mergedRuns(runs);
     return itemView(
-      runs.map((r) => runView(r, merged.has(r.id))),
+      runs.map((r) => runView(r, merged.has(r.id), runner.waitReason(r))),
       store.getJob(run.jobId),
       store.succeededItems().get(run.jobId) ?? null,
     );

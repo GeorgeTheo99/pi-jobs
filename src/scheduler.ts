@@ -23,14 +23,14 @@ export const LATE_FIRE_MS = 2 * 60_000;
 
 /**
  * Keeps one in-process cron timer per enabled, scheduled job. A fire that comes late, after the
- * machine slept through its time, reaches `fire` with `missed` set; several fires slept through
- * arrive as one. Fires due while the server was down are found at startup by `missed()`.
+ * machine slept through its time, reaches `fire` with `missed` set and the originally due time;
+ * several fires slept through arrive as one. Fires due while the server was down are found at startup by `missed()`.
  */
 export class Scheduler {
   private readonly timers = new Map<number, { cron: Cron; due: Date | null }>();
-  private readonly fire: (jobId: number, missed: boolean) => void;
+  private readonly fire: (jobId: number, missed: boolean, scheduledFor?: string | null) => void;
 
-  constructor(fire: (jobId: number, missed: boolean) => void) {
+  constructor(fire: (jobId: number, missed: boolean, scheduledFor?: string | null) => void) {
     this.fire = fire;
   }
 
@@ -42,23 +42,29 @@ export class Scheduler {
       { protect: true, catch: (error) => console.error(`Schedule for job ${job.id} failed:`, error) },
       () => {
         const now = new Date();
-        const missed = entry.due !== null && now.getTime() - entry.due.getTime() > LATE_FIRE_MS;
+        const due = entry.due;
+        const missed = due !== null && now.getTime() - due.getTime() > LATE_FIRE_MS;
         entry.due = cron.nextRun(now);
-        this.fire(job.id, missed);
+        this.fire(job.id, missed, due?.toISOString() ?? null);
       },
     );
     const entry = { cron, due: cron.nextRun() };
     this.timers.set(job.id, entry);
   }
 
-  /** Whether a fire of the job's schedule came due since it last fired (or was last saved). */
-  missed(job: Job, now = new Date()): boolean {
-    if (!job.enabled || !job.schedule) return false;
+  /** When a missed fire of the job's schedule was due since it last fired (or was last saved), or null if none was missed. */
+  missedAt(job: Job, now = new Date()): string | null {
+    if (!job.enabled || !job.schedule) return null;
     const since = [job.lastFiredAt, job.updatedAt].filter((t) => t !== null).sort().at(-1)!;
     const cron = new Cron(job.schedule, { paused: true });
     const due = cron.nextRun(new Date(since));
     cron.stop();
-    return due !== null && due <= now;
+    return due !== null && due <= now ? due.toISOString() : null;
+  }
+
+  /** Whether a fire of the job's schedule came due since it last fired (or was last saved). */
+  missed(job: Job, now = new Date()): boolean {
+    return this.missedAt(job, now) !== null;
   }
 
   remove(jobId: number): void {

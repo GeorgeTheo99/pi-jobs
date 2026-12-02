@@ -1,4 +1,4 @@
-import { CalendarClock, Play, Plus, RadioTower, Webhook } from "lucide-react";
+import { AlertTriangle, CalendarClock, Play, Plus, RadioTower, Webhook } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { AgentBadge, ErrorNote, PageHeader, Skeleton, StatusPill, Switch } from "@/components/ui";
@@ -82,9 +82,12 @@ export function JobsPage() {
                     </span>
                   )}
                   {job.watchCommand && (
-                    <span className="inline-flex items-center gap-1 text-fog" title="Watch command on">
-                      <RadioTower aria-hidden className="size-3.5" />
-                      Watch
+                    <span
+                      className={`inline-flex items-center gap-1 ${job.watchError ? "font-semibold text-red" : "text-fog"}`}
+                      title={job.watchError ?? "Watch command on"}
+                    >
+                      {job.watchError ? <AlertTriangle aria-hidden className="size-3.5" /> : <RadioTower aria-hidden className="size-3.5" />}
+                      {job.watchError ? "Watch failing" : "Watch"}
                     </span>
                   )}
                   {job.approveRuns && <span className="text-fog">Approve first</span>}

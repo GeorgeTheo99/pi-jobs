@@ -2,22 +2,25 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { Disclosure } from "@/components/ui";
 import { TRIGGER_LABELS, agentLabel, api, type Job, type Run } from "@/lib/api";
-import { dateTime, duration } from "@/lib/format";
+import { dateTime, runDelaySummary, runDuration } from "@/lib/format";
 import { useNow } from "@/lib/usePoll";
 
 const MAX_LOG_CHARS = 2_000_000;
 
 export function RunDetails({ run, job }: { run: Run; job: Job | null }) {
   const now = useNow(1000);
+  const delay = runDelaySummary(run, now);
+  const dur = runDuration(run, now);
   const rows: [string, ReactNode][] = [
     [
       "Trigger",
       run.followUpOf !== null
         ? `${run.mode === "ask" ? "Question" : run.stage === "production" ? "Promotion" : run.mode === "ship" || run.mode === "release" ? "Release" : "Message"} after #${run.followUpOf}`
-        : TRIGGER_LABELS[run.trigger],
+        : `${TRIGGER_LABELS[run.trigger]}${run.caughtUp ? " (caught up)" : ""}`,
     ],
     ["Agent", run.mode === "ship" ? "None (release script)" : run.mode === "command" ? "None (command job)" : agentLabel(run.agent)],
     ["Started by", run.requestedBy === "autoRelease" ? "Release automatically" : (run.requestedBy ?? (run.followUpOf === null && run.trigger !== "manual" ? `Its ${TRIGGER_LABELS[run.trigger].toLowerCase()}` : "—"))],
+    ...(run.scheduledFor ? [["Scheduled for", dateTime(run.scheduledFor)] as [string, ReactNode]] : []),
     ["Created", dateTime(run.createdAt)],
     [
       "Started",
@@ -25,11 +28,14 @@ export function RunDetails({ run, job }: { run: Run; job: Job | null }) {
         ? dateTime(run.startedAt)
         : run.status === "awaiting_approval"
           ? "Waiting for approval"
-          : run.status === "queued" && run.notBefore && Date.parse(run.notBefore) > now
-            ? `Retry at ${dateTime(run.notBefore)}`
-            : "Not started",
+          : run.waitReason === "sleep_settle"
+            ? "Waiting for Mac to stay awake (1 min after sleep)"
+            : run.status === "queued" && run.notBefore && Date.parse(run.notBefore) > now
+              ? `Retry at ${dateTime(run.notBefore)}`
+              : "Not started",
     ],
-    ["Duration", duration(run.startedAt, run.finishedAt, now)],
+    ...(delay ? [["Delay", <span key="delay" className="text-amber">{delay}</span>] as [string, ReactNode]] : []),
+    ["Duration", dur.slept ? <span key="dur" className="text-amber">{dur.text}</span> : dur.text],
     ["Exit code", run.exitCode ?? "—"],
     ["Check", run.checkStatus ? (run.checkStatus === "passed" ? "Passed" : "Failed") : "—"],
   ];

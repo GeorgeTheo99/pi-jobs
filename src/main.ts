@@ -67,11 +67,11 @@ runner.backfillSummaries();
 const cutOff = store.failInterruptedTurns();
 if (cutOff.length > 0) console.warn(`Marked ${cutOff.length} interrupted chat repl${cutOff.length === 1 ? "y" : "ies"} as failed`);
 
-const fireSchedule = (jobId: number, missed: boolean) => {
+const fireSchedule = (jobId: number, missed: boolean, scheduledFor?: string | null) => {
   const job = store.getJob(jobId);
   if (!job) return;
   try {
-    const result = runner.fireSchedule(job, missed);
+    const result = runner.fireSchedule(job, missed, scheduledFor ?? null);
     if ("skipped" in result) console.log(`Skipped scheduled run of "${job.name}": ${result.skipped}`);
     else if ("watch" in result) {
       void result.watch.then(({ runs, error }) => {
@@ -86,7 +86,8 @@ const fireSchedule = (jobId: number, missed: boolean) => {
 const scheduler = new Scheduler(fireSchedule);
 for (const job of store.listJobs()) {
   scheduler.sync(job);
-  if (scheduler.missed(job)) fireSchedule(job.id, true);
+  const missedAt = scheduler.missedAt(job);
+  if (missedAt) fireSchedule(job.id, true, missedAt);
 }
 runner.pump();
 

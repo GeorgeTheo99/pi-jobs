@@ -10,19 +10,33 @@ const SLICE_MS = 5_000;
  * slice at a time; timers stand still during sleep (or fire once, overdue, on waking), so however
  * long a sleep lasts it uses up one slice at most.
  */
-export function awakeTimeout(onDue: () => void, ms: number, sliceMs = SLICE_MS): { clear(): void } {
+export function awakeTimeout(onDue: () => void, ms: number, sliceMs = SLICE_MS): { clear(): void; elapsedAwakeMs(): number } {
   let left = ms;
+  let spent = 0;
+  let sliceStart = Date.now();
+  let cleared = false;
   let timer: NodeJS.Timeout;
   const arm = () => {
     const slice = Math.min(left, sliceMs);
+    sliceStart = Date.now();
     timer = setTimeout(() => {
+      spent += slice;
       left -= slice;
       if (left > 0) arm();
       else onDue();
     }, slice);
   };
   arm();
-  return { clear: () => clearTimeout(timer) };
+  return {
+    clear: () => {
+      if (!cleared) {
+        cleared = true;
+        spent += Math.min(Math.max(0, Date.now() - sliceStart), sliceMs);
+      }
+      clearTimeout(timer);
+    },
+    elapsedAwakeMs: () => (cleared ? spent : spent + Math.min(Math.max(0, Date.now() - sliceStart), sliceMs)),
+  };
 }
 
 export interface WakefulnessOptions {

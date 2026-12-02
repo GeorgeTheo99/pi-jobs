@@ -1,4 +1,4 @@
-import { Inbox, MessagesSquare, RefreshCw } from "lucide-react";
+import { AlertTriangle, Inbox, MessagesSquare, Moon, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { InboxChat } from "@/components/InboxChat";
@@ -10,7 +10,7 @@ import { foldPastFailures, groupWaiting, isGroup, itemsOfRuns, sortWaiting, sugg
 import { WAITING_STATES, canClose, type Item, type ItemState } from "@/lib/items";
 import { useInboxChat } from "@/lib/useInboxChat";
 import { useItems } from "@/lib/useItems";
-import { useNow } from "@/lib/usePoll";
+import { useNow, usePoll } from "@/lib/usePoll";
 
 const RECENT_LIMIT = 20;
 /** How long Undo is offered after a bulk close: later, the items may have moved on. */
@@ -31,8 +31,11 @@ export function InboxPage() {
   const [pointedRuns, setPointedRuns] = useState<number[] | null>(null);
   const chat = useInboxChat();
   const now = useNow(30_000);
+  const health = usePoll(api.health, (latest) => (latest && (latest.settlesInMs ?? 0) > 0 ? 5000 : 30_000));
+  const settlesInSec = Math.ceil((health.data?.settlesInMs ?? 0) / 1000);
 
   const watchJobs = jobList?.filter((job) => job.watchCommand && job.enabled) ?? [];
+  const brokenWatches = watchJobs.filter((job) => job.watchError);
   const lastCheck = watchJobs
     .map((job) => job.watchCheckedAt)
     .filter((at): at is string => at !== null)
@@ -171,6 +174,32 @@ export function InboxPage() {
       />
       <div className="grid gap-8">
         <ErrorNote error={checkError ?? bulkError ?? error} />
+        {settlesInSec > 0 && (
+          <div role="status" className="flex items-center gap-2.5 rounded-[10px] border border-amber/40 bg-amber/10 px-3.5 py-2.5 text-[13px] text-amber">
+            <Moon aria-hidden className="size-4 shrink-0" />
+            <span>
+              Your Mac just woke from sleep — scheduled runs and watches wait about {settlesInSec}s to make sure it stays awake before starting.
+            </span>
+          </div>
+        )}
+        {brokenWatches.length > 0 && (
+          <section aria-label="Watch errors" className="grid gap-2 rounded-[10px] border border-red/40 bg-red/10 px-3.5 py-2.5 text-[13px]">
+            <p className="flex items-center gap-2 font-semibold text-red">
+              <AlertTriangle aria-hidden className="size-4 shrink-0" />
+              {brokenWatches.length === 1 ? "A watch stopped working" : `${brokenWatches.length} watches stopped working`}
+            </p>
+            <ul className="grid gap-1">
+              {brokenWatches.map((job) => (
+                <li key={job.id} className="truncate text-bone">
+                  <Link to={`/jobs/${job.id}`} className="font-semibold underline hover:text-amber">
+                    {job.name}
+                  </Link>
+                  <span className="text-fog">: {job.watchError}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
         {checkNote && (
           <p role="status" className="-mt-4 text-[13px] text-fog">
             {checkNote}

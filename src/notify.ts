@@ -3,7 +3,7 @@ import { awakeTimeout } from "./awake.ts";
 import type { Config } from "./config.ts";
 import { withoutSessionEnv, signalGroup } from "./process.ts";
 import { autoReleaseBlocker } from "./items.ts";
-import { parseVerdict, summaryHeadline } from "./report.ts";
+import { extractFailureReason, parseVerdict, summaryHeadline } from "./report.ts";
 import type { Job, Run, Store, Streak } from "./store.ts";
 
 const NOTIFY_TIMEOUT_MS = 30_000;
@@ -58,9 +58,10 @@ export function finishedNotification(run: Run, job: Job | null, retrying: boolea
   }
   const failedBefore = streak?.failed ?? 0;
   if (run.status !== "succeeded") {
-    if (failedBefore === 0) return { ...base, event: "failed", title: `Failed: ${name}`, message: short(run.error ?? headline) };
+    const why = run.error ?? extractFailureReason(run.summary) ?? headline;
+    if (failedBefore === 0) return { ...base, event: "failed", title: `Failed: ${name}`, message: short(why) };
     if (!newDayOfFailures(streak!, run)) return null;
-    return { ...base, event: "failed", title: `Still failing: ${name}`, message: short(`${failedBefore + 1} scheduled runs in a row have failed. ${run.error ?? headline}`.trim()) };
+    return { ...base, event: "failed", title: `Still failing: ${name}`, message: short(`${failedBefore + 1} scheduled runs in a row have failed. ${why}`.trim()) };
   }
   const recovered: Notification | null =
     failedBefore > 0 ? { ...base, event: "recovered", title: `Working again: ${name}`, message: `Run #${run.id} succeeded after ${failedBefore} failed scheduled run${failedBefore === 1 ? "" : "s"}.` } : null;

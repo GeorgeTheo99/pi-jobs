@@ -82,6 +82,7 @@ function serve(wide: boolean, stored: Record<string, string> = {}) {
       const body = init.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
       const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
       if (init.method !== "GET") state.posts.push({ path: pathname, body });
+      if (pathname === "/api/health") return json({ ok: true, apiVersion: 1, version: "0.12.0", settlesInMs: 0 });
       if (pathname === "/api/jobs") return json(jobs);
       if (pathname === "/api/items") return json(searchParams.get("waiting") ? state.items.filter((i) => i.state !== "closed") : state.items);
       if (pathname === "/api/items/closed") {

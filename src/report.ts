@@ -93,3 +93,85 @@ export function explicitVerdict(summary: string | null | undefined): Verdict | n
 
 /** Verdicts that mean the item's changes are the work it asked for, so it can be released without the owner. */
 export const RELEASABLE_VERDICTS: readonly Verdict[] = ["implemented", "fixed"];
+
+const ERROR_LINE =
+  /(?:^|\b)(?:[A-Z][A-Za-z0-9_]*(?:Error|Exception)|ERROR|FATAL|CRITICAL|PANIC|Failed|Error)\s*[:(]\s*\S|\b(?:permission denied|command not found|not authenticated|connection refused|timed out|no such file|already locked|token .*expired|blocked by .*ACL)\b/i;
+
+/**
+ * Extracts the most informative error line from a failed command or script's output, so Inbox cards,
+ * notifications and run headers say *why* it failed instead of only "exited with code 1".
+ * Returns null when no meaningful diagnostic line can be found.
+ */
+export function extractFailureReason(output: string | null | undefined, maxLen = 280): string | null {
+  if (!output) return null;
+  const clip = (s: string) => {
+    const clean = s.replace(/\s+/g, " ").trim();
+    if (!clean) return null;
+    return clean.length > maxLen ? `${clean.slice(0, maxLen - 1)}…` : clean;
+  };
+  const lines = output.split("\n").map((l) => l.trim()).filter(Boolean);
+  if (lines.length === 0) return null;
+
+  // 1. Look for a trailing JSON block with a "failures" or "error" field (common for sync scripts).
+  const jsonStart = output.lastIndexOf("\n{");
+  const candidateJson = jsonStart >= 0 ? output.slice(jsonStart + 1).trim() : output.trim().startsWith("{") ? output.trim() : null;
+  if (candidateJson && candidateJson.endsWith("}")) {
+    try {
+      const parsed = JSON.parse(candidateJson) as Record<string, unknown>;
+      if (typeof parsed.error === "string" && parsed.error.trim()) return clip(parsed.error);
+      if (Array.isArray(parsed.failures) && parsed.failures.length > 0) {
+        const first = parsed.failures[0];
+        if (typeof first === "string" && first.trim()) return clip(first);
+        if (Array.isArray(first) && first.length >= 2) return clip(`${String(first[0])}: ${String(first[1])}`);
+        if (first && typeof first === "object") {
+          const rec = first as Record<string, unknown>;
+          const msg = rec.error ?? rec.message ?? rec.reason;
+          if (typeof msg === "string" && msg.trim()) return clip(rec.name ? `${String(rec.name)}: ${msg}` : msg);
+        }
+      }
+    } catch {
+      // Not valid JSON; fall through to line matching.
+    }
+  }
+
+  // 2. Scan backwards for an explicit error/exception line (ignoring JSON punctuation or bare tracebacks).
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]!;
+    if (/^[{}\[\],"]+$/.test(line) || /^Traceback\b/i.test(line)) continue;
+    if (ERROR_LINE.test(line)) {
+      // Strip leading timestamp like "2026-11-30 15:11:23 " and JSON string quotes if present.
+      const stripped = line.replace(/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\s+/, "").replace(/^"(.*)",?$/, "$1");
+      return clip(stripped);
+    }
+  }
+
+  // 3. Fall back to the last non-JSON-punctuation line when short/readable.
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]!;
+    if (/^[{}\[\],"]+$/.test(line) || /^"[a-zA-Z0-9_]+":\s*/.test(line)) continue;
+    return clip(line);
+  }
+  return null;
+}
+
+/**
+ * Extracts a copyable remediation shell command from failure output or a JSON payload (e.g.
+ * `"fix": "databricks auth login -p ..."` or `"run: sf org login web --instance-url ..."`).
+ */
+export function extractFixCommand(text: string | null | undefined, payload?: string | null): string | null {
+  if (payload) {
+    try {
+      const parsed = JSON.parse(payload) as Record<string, unknown>;
+      if (typeof parsed.fix === "string" && parsed.fix.trim()) return parsed.fix.trim();
+    } catch {
+      // Ignore non-JSON payload.
+    }
+  }
+  if (!text) return null;
+  // Match explicit `run: <cmd>` or `run `<cmd>`` hints in errors/reports.
+  const runMatch = /\brun:\s*`?([a-zA-Z0-9_./-][^\n`"]{3,200})`?/i.exec(text);
+  if (runMatch?.[1]) return runMatch[1].trim().replace(/[.,;)]+$/, "");
+  const verdictRun = /\bVerdict:[^\n]*?\brun\s+((?:databricks|sf|gh|git|restic|npm|uv|brew)\s+[^\n`"]{3,180})/i.exec(text);
+  if (verdictRun?.[1]) return verdictRun[1].trim().replace(/[.,;)]+$/, "");
+  return null;
+}

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { autoReleaseBlocker, closableWork, itemView, runView } from "../src/items.ts";
-import { parseVerdict } from "../src/report.ts";
+import { parseVerdict, extractFailureReason, extractFixCommand } from "../src/report.ts";
 import type { Job, Run } from "../src/store.ts";
 
 const run = (overrides: Partial<Run> & { merged?: boolean }): ReturnType<typeof runView> => {
@@ -36,6 +36,11 @@ const run = (overrides: Partial<Run> & { merged?: boolean }): ReturnType<typeof 
       checkStatus: null,
       pushedTo: null,
       stillToShip: null,
+      scheduledFor: null,
+      caughtUp: false,
+      delayedReason: null,
+      awakeMs: null,
+      autoReleaseNote: null,
       error: null,
       createdAt: "2026-11-22T00:00:00Z",
       startedAt: null,
@@ -173,4 +178,21 @@ test("automatic releases go by the check, the verify command and the report's Ve
   assert.equal(autoReleaseBlocker({ checkCommand: null, verifyCommand: "true" }, { checkStatus: null, summary: "Verdict: fixed" }), "its check didn't pass");
   assert.equal(autoReleaseBlocker({ ...job, verifyCommand: null }, { checkStatus: "passed", summary: "Verdict: fixed" }), "the job has no verify command");
   assert.equal(autoReleaseBlocker(job, { checkStatus: "passed", summary: "Verdict: wasn't fixed" }), "its report's verdict is needs decision");
+});
+
+test("extractFailureReason and extractFixCommand surface real causes and copyable fixes", () => {
+  const sfJson = `  [account_mapping] 39 accounts\n{\n  "results": {},\n  "failures": [["salesforce", "RuntimeError: Salesforce not authenticated — run: sf org login web --instance-url https://databricks.my.salesforce.com"]]\n}`;
+  assert.match(extractFailureReason(sfJson) ?? "", /salesforce: RuntimeError: Salesforce not authenticated/);
+  assert.equal(extractFixCommand(sfJson), "sf org login web --instance-url https://databricks.my.salesforce.com");
+
+  const resticLog = `2026-11-30 15:00:00 run start\n2026-11-30 15:11:23 ERROR: restic forget failed (11): repository is already locked\nlock was created at 2026-11-27`;
+  assert.equal(extractFailureReason(resticLog), "ERROR: restic forget failed (11): repository is already locked");
+
+  const payloadFix = JSON.stringify({ title: "Databricks login expired", fix: "databricks auth login -p gcp-fe-shared" });
+  assert.equal(extractFixCommand("Verdict: needs your decision", payloadFix), "databricks auth login -p gcp-fe-shared");
+
+  // runView upgrades legacy generic command exit error to the extracted failureSummary.
+  const view = run({ mode: "command", status: "failed", error: "The command exited with code 1", summary: sfJson });
+  assert.match(view.failureSummary ?? "", /salesforce: RuntimeError: Salesforce not authenticated/);
+  assert.equal(view.fixCommand, "sf org login web --instance-url https://databricks.my.salesforce.com");
 });

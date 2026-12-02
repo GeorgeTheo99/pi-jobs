@@ -84,6 +84,8 @@ export const TRIGGER_LABELS: Record<Trigger, string> = {
   watch: "Watch",
 };
 
+export type WaitReason = "sleep_settle" | "retry_backoff" | "slot";
+
 export interface Run {
   id: number;
   jobId: number;
@@ -119,6 +121,12 @@ export interface Run {
   verdict?: Verdict;
   /** The run's commits are in its job's base branch. Absent on runs returned by actions. */
   merged?: boolean;
+  /** Extracted root-cause line for failed runs (even when error is generic). */
+  failureSummary?: string | null;
+  /** Copyable shell command to fix the failure/auth issue, if detected. */
+  fixCommand?: string | null;
+  /** Why a currently queued run has not started yet. */
+  waitReason?: WaitReason | null;
   repliedAt: string | null;
   closedAt: string | null;
   branch: string | null;
@@ -131,6 +139,16 @@ export interface Run {
   pushedTo: string | null;
   /** What a release left for later (its "Still to ship:" lines, one a line); null when nothing. */
   stillToShip: string | null;
+  /** When a scheduled run was originally due before a sleep/downtime delay. */
+  scheduledFor?: string | null;
+  /** True when a scheduled run caught up after sleep or downtime. */
+  caughtUp?: boolean;
+  /** Why a run waited before starting (e.g. "sleep_settle"). */
+  delayedReason?: string | null;
+  /** Milliseconds spent running while awake (vs wall-clock duration). */
+  awakeMs?: number | null;
+  /** Why autoRelease did not run automatically. */
+  autoReleaseNote?: string | null;
   error: string | null;
   createdAt: string;
   startedAt: string | null;
@@ -379,7 +397,15 @@ export interface ApiToken {
   lastUsedAt: string | null;
 }
 
+export interface HealthInfo {
+  ok: boolean;
+  apiVersion: number;
+  version: string;
+  settlesInMs?: number;
+}
+
 export const api = {
+  health: () => request<HealthInfo>("GET", "/api/health"),
   /** Checks a token without storing it. */
   session: (token?: string) => request<{ token: ApiToken }>("GET", "/api/session", undefined, token ?? tokenStore.get()),
   tokens: () => request<ApiToken[]>("GET", "/api/tokens"),

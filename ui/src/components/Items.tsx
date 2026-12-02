@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { ErrorNote } from "@/components/ui";
 import { agentLabel, api, isReleaseMode, type Job } from "@/lib/api";
-import { relativeTime, repoName } from "@/lib/format";
+import { relativeTime, repoName, runDelaySummary } from "@/lib/format";
 import { commonFailure, failureText, isGroup, type ItemGroup } from "@/lib/inbox";
 import { ITEM_STATE_LABELS, canClose, isPastFailure, itemFields, itemRun, itemTitle, type Item, type ItemState } from "@/lib/items";
 import { VERDICT_LABELS } from "@/lib/report";
@@ -52,12 +52,19 @@ export function ItemPill({ item }: { item: Item }) {
 function ItemMeta({ item, job, now }: { item: Item; job: Job | undefined; now: number }) {
   const { reference } = itemFields(item.root);
   const changes = item.withChanges?.commits ?? 0;
+  const delay = runDelaySummary(item.latest, now);
   return (
     <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-fog">
       {reference && <span className="chip chip-mono">{reference}</span>}
       <span className="truncate">{job?.name ?? "Deleted job"}</span>
       <span aria-hidden>·</span>
       <span>{relativeTime(item.latest.createdAt, now)}</span>
+      {delay && (
+        <>
+          <span aria-hidden>·</span>
+          <span className="text-amber">{delay}</span>
+        </>
+      )}
       {item.runs.length > 1 && (
         <>
           <span aria-hidden>·</span>

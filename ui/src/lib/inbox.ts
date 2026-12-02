@@ -53,7 +53,8 @@ export function foldPastFailures(recent: Item[]): (Item | ItemGroup)[] {
 }
 
 /** What went wrong for an item that failed, as its card says it. */
-export const failureText = (item: Item): string | null => item.latestWork.error ?? item.latest.summaryHeadline ?? null;
+export const failureText = (item: Item): string | null =>
+  item.latestWork.failureSummary ?? item.latestWork.error ?? (item.latestWork.status === "timed_out" ? "Timed out" : item.latest.summaryHeadline ?? null);
 
 /** What most of a group's failures say went wrong, and how many say it; null when they say nothing. */
 export function commonFailure(items: Item[]): { text: string; count: number } | null {

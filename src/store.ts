@@ -140,6 +140,16 @@ export interface Run {
   pushedTo: string | null;
   /** What a release left for later, by its report's or verify command's "Still to ship:" lines; null when nothing. */
   stillToShip: string | null;
+  /** When a scheduled run was originally due to fire (before a sleep/downtime delay); null for non-scheduled runs. */
+  scheduledFor: string | null;
+  /** True when a scheduled run caught up after the Mac was asleep or the server was down. */
+  caughtUp: boolean;
+  /** Why a run waited before starting (e.g. "sleep_settle" when held until the Mac stayed awake after sleep). */
+  delayedReason: string | null;
+  /** How many milliseconds the run spent running while the Mac was awake (null for legacy runs). */
+  awakeMs: number | null;
+  /** Why autoRelease did not run automatically after this run succeeded with changes; null otherwise. */
+  autoReleaseNote: string | null;
   error: string | null;
   createdAt: string;
   startedAt: string | null;
@@ -222,8 +232,15 @@ export interface Settings {
 
 export const MAX_CONCURRENT = 10;
 
-/** A Notification Center banner on macOS, with the event's title and message passed as arguments, never as script text. */
-export const DESKTOP_NOTIFY_COMMAND = `/usr/bin/osascript -e 'on run {t, m}' -e 'display notification m with title "pi-jobs" subtitle t' -e 'end run' -- "$PI_JOBS_TITLE" "$PI_JOBS_MESSAGE"`;
+/** The older macOS desktop notify command (osascript only; clicking it opens Script Editor, not pi-jobs). */
+export const LEGACY_DESKTOP_NOTIFY_COMMAND = `/usr/bin/osascript -e 'on run {t, m}' -e 'display notification m with title "pi-jobs" subtitle t' -e 'end run' -- "$PI_JOBS_TITLE" "$PI_JOBS_MESSAGE"`;
+
+/**
+ * A Notification Center banner on macOS. Prefers terminal-notifier when installed so clicking the
+ * banner opens PI_JOBS_URL in the browser (the osascript fallback opens Script Editor instead);
+ * message goes on stdin so leading brackets don't need escaping, and arguments are never script text.
+ */
+export const DESKTOP_NOTIFY_COMMAND = `if command -v terminal-notifier >/dev/null 2>&1; then printf '%s' "\${PI_JOBS_MESSAGE:-\$PI_JOBS_TITLE}" | terminal-notifier -title "pi-jobs" -subtitle "$PI_JOBS_TITLE" \${PI_JOBS_URL:+-open "$PI_JOBS_URL"} -group "pi-jobs-\${PI_JOBS_RUN_ID:-\${PI_JOBS_JOB_ID:-test}}"; else ${LEGACY_DESKTOP_NOTIFY_COMMAND}; fi`;
 
 export const DEFAULT_SETTINGS: Settings = {
   defaultAgent: "pi",
@@ -361,6 +378,11 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ["runs", "stage", "TEXT"],
   ["runs", "still_to_ship", "TEXT"],
   ["chats", "inbox", "INTEGER NOT NULL DEFAULT 0"],
+  ["runs", "scheduled_for", "TEXT"],
+  ["runs", "caught_up", "INTEGER NOT NULL DEFAULT 0"],
+  ["runs", "delayed_reason", "TEXT"],
+  ["runs", "awake_ms", "INTEGER"],
+  ["runs", "auto_release_note", "TEXT"],
 ];
 
 type Row = Record<string, SQLInputValue>;
@@ -383,6 +405,11 @@ const RUN_COLUMNS: Record<keyof RunPatch, string> = {
   checkStatus: "check_status",
   pushedTo: "pushed_to",
   stillToShip: "still_to_ship",
+  scheduledFor: "scheduled_for",
+  caughtUp: "caught_up",
+  delayedReason: "delayed_reason",
+  awakeMs: "awake_ms",
+  autoReleaseNote: "auto_release_note",
   error: "error",
   startedAt: "started_at",
   finishedAt: "finished_at",
@@ -504,6 +531,11 @@ function toRun(row: Row): Run {
     checkStatus: row.check_status as Run["checkStatus"],
     pushedTo: (row.pushed_to as string | null) ?? null,
     stillToShip: (row.still_to_ship as string | null) ?? null,
+    scheduledFor: (row.scheduled_for as string | null) ?? null,
+    caughtUp: row.caught_up === 1,
+    delayedReason: (row.delayed_reason as string | null) ?? null,
+    awakeMs: num(row.awake_ms),
+    autoReleaseNote: (row.auto_release_note as string | null) ?? null,
     error: row.error as string | null,
     createdAt: String(row.created_at),
     startedAt: row.started_at as string | null,
@@ -760,10 +792,13 @@ export class Store {
     payload: string | null,
     status: "queued" | "awaiting_approval" = "queued",
     mode: "change" | "command" = "change",
+    schedule?: { scheduledFor?: string | null; caughtUp?: boolean },
   ): Run {
     const result = this.db
-      .prepare("INSERT INTO runs (job_id, trigger, status, agent, payload, mode, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .run(jobId, trigger, status, agent, payload, mode, now());
+      .prepare(
+        "INSERT INTO runs (job_id, trigger, status, agent, payload, mode, scheduled_for, caught_up, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(jobId, trigger, status, agent, payload, mode, schedule?.scheduledFor ?? null, schedule?.caughtUp ? 1 : 0, now());
     const id = Number(result.lastInsertRowid);
     this.db.prepare("UPDATE runs SET item_id = id WHERE id = ?").run(id);
     return this.getRun(id)!;
@@ -1039,8 +1074,14 @@ export class Store {
       defaultAgent: typeof saved.defaultAgent === "string" && agentCommand(agents, saved.defaultAgent) !== null ? saved.defaultAgent : DEFAULT_SETTINGS.defaultAgent,
       agents,
       maxConcurrent: saved.maxConcurrent ?? DEFAULT_SETTINGS.maxConcurrent,
-      // Saved before notifications existed: the default. Saved empty: none.
-      notifyCommand: saved.notifyCommand === undefined ? DEFAULT_SETTINGS.notifyCommand : saved.notifyCommand,
+      // Saved before notifications existed: the default. Saved with the old osascript default: upgrade
+      // to the clickable desktop command so banners open pi-jobs instead of Script Editor. Saved empty: none.
+      notifyCommand:
+        saved.notifyCommand === undefined
+          ? DEFAULT_SETTINGS.notifyCommand
+          : process.platform === "darwin" && saved.notifyCommand === LEGACY_DESKTOP_NOTIFY_COMMAND
+            ? DESKTOP_NOTIFY_COMMAND
+            : saved.notifyCommand,
       publicUrl: saved.publicUrl ?? null,
     };
   }

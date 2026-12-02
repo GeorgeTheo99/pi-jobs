@@ -1018,7 +1018,7 @@ test("ship runs the job's ship command on the item's result; it is never retried
   assert.equal(queued.itemId, changed.itemId);
   const failed = await waitForFinish(ctx.runner, queued.id);
   assert.equal(failed.status, "failed");
-  assert.equal(failed.error, "The release script exited with code 3");
+  assert.equal(failed.error, "The release script exited with code 3: acceptance failed: upgrade broke");
   assert.equal(failed.worktree, null, "its checkout is discarded");
   assert.equal(failed.commits, 0);
   assert.match(failed.summary ?? "", /release step done\nacceptance failed: upgrade broke/);
@@ -1034,7 +1034,7 @@ test("ship runs the job's ship command on the item's result; it is never retried
   assert.equal(fix.baseCommit, changed.headCommit, "it builds on the shipped result");
   const prompt = git(ctx.repo, "show", `${fix.branch}:agent-output.txt`);
   assert.match(prompt, /^Fix what broke the release/);
-  assert.match(prompt, new RegExp(`Run #${failed.id} released this item with the job's release script, and it failed \\(The release script exited with code 3\\)`));
+  assert.match(prompt, new RegExp(`Run #${failed.id} released this item with the job's release script, and it failed \\(The release script exited with code 3: acceptance failed: upgrade broke\\)`));
   assert.match(prompt, /release script printed \(the end\):\n```\nrelease step done\nacceptance failed: upgrade broke\n```/);
   assert.match(prompt, /The job's instructions:\n```\nDo the thing/, "the ship command isn't passed off as instructions");
 

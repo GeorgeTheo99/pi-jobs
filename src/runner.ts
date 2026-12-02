@@ -11,7 +11,7 @@ import { Wakefulness, awakeTimeout } from "./awake.ts";
 import { runInGroup, terminate, withoutSessionEnv, type ProcessHandle } from "./process.ts";
 import { agentOutput, buildPrompt, releaseOutcome, stillToShip, type PreviousRun } from "./prompt.ts";
 import { autoReleaseBlocker, promotableStage } from "./items.ts";
-import { explicitVerdict } from "./report.ts";
+import { explicitVerdict, extractFailureReason } from "./report.ts";
 import { ACTIVE_STATUSES, INTERRUPTED, RELEASE_MODES, WAITING_STATUSES, type Job, type Run, type RunMode, type RunStatus, type Store, type Trigger } from "./store.ts";
 import { parseWatchOutput, runWatchCommand, type WatchResult } from "./watch.ts";
 
@@ -128,7 +128,12 @@ export class Runner extends EventEmitter<RunnerEvents> {
   }
 
   /** Queues a run. `pump: false` leaves starting it to the caller, e.g. after its transaction commits. */
-  trigger(job: Job, trigger: Trigger, payload: string | null = null, { pump = true, announce = true } = {}): TriggerResult {
+  trigger(
+    job: Job,
+    trigger: Trigger,
+    payload: string | null = null,
+    { pump = true, announce = true, scheduledFor = null, caughtUp = false }: { pump?: boolean; announce?: boolean; scheduledFor?: string | null; caughtUp?: boolean } = {},
+  ): TriggerResult {
     if (trigger === "schedule" && this.store.countRuns(job.id, ACTIVE_STATUSES) > 0) {
       return { skipped: "a run of this job is already queued or running" };
     }
@@ -139,8 +144,21 @@ export class Runner extends EventEmitter<RunnerEvents> {
     // A command run has no agent; "command" stands in, so the run's record says what ran it.
     const agent = command ? "command" : (job.agent ?? this.store.getSettings().defaultAgent);
     const approval = job.approveRuns && trigger !== "manual";
-    const run = this.store.createRun(job.id, trigger, agent, payload, approval ? "awaiting_approval" : "queued", command ? "command" : "change");
-    this.note(run.id, `${approval ? "Waiting for approval" : "Queued"} (trigger: ${trigger}, ${command ? "command job" : `agent: ${agent}`})`);
+    const run = this.store.createRun(
+      job.id,
+      trigger,
+      agent,
+      payload,
+      approval ? "awaiting_approval" : "queued",
+      command ? "command" : "change",
+      { scheduledFor, caughtUp },
+    );
+    const delayTag = caughtUp
+      ? scheduledFor
+        ? `, caught up from ${scheduledFor}`
+        : ", caught up after sleep or downtime"
+      : "";
+    this.note(run.id, `${approval ? "Waiting for approval" : "Queued"} (trigger: ${trigger}, ${command ? "command job" : `agent: ${agent}`}${delayTag})`);
     if (approval && announce) this.emit("awaiting", [run]);
     if (pump) this.pump();
     return { run: this.store.getRun(run.id)! };
@@ -151,7 +169,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
    * job catches up. A job with a watch command checks it instead of starting a run; like a run, the
    * check waits until the machine is awake to stay (the job may have changed by then).
    */
-  fireSchedule(job: Job, missed: boolean): FireResult {
+  fireSchedule(job: Job, missed: boolean, scheduledFor: string | null = null): FireResult {
     this.store.markFired(job.id);
     if (missed && !job.catchUp) return { skipped: "its time was missed and catch-up is off" };
     if (job.watchCommand) {
@@ -166,7 +184,20 @@ export class Runner extends EventEmitter<RunnerEvents> {
         }),
       };
     }
-    return this.trigger(job, "schedule");
+    return this.trigger(job, "schedule", null, { scheduledFor, caughtUp: missed });
+  }
+
+  /** How long the runner is currently holding scheduled/watch runs to let the Mac stay awake after sleep (0 when awake). */
+  settlesInMs(): number {
+    return this.wakefulness.settlesIn();
+  }
+
+  /** Why a currently queued run has not started yet, or null if it is not queued. */
+  waitReason(run: Pick<Run, "id" | "status" | "trigger" | "notBefore" | "delayedReason">): "sleep_settle" | "retry_backoff" | "slot" | null {
+    if (run.status !== "queued") return null;
+    if (run.notBefore && Date.parse(run.notBefore) > Date.now()) return "retry_backoff";
+    if (run.trigger !== "manual" && (this.held.has(run.id) || this.wakefulness.settlesIn() > 0)) return "sleep_settle";
+    return "slot";
   }
 
   /**
@@ -485,6 +516,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       if (settlesIn > 0 && run.trigger !== "manual") {
         if (!this.held.has(run.id)) {
           this.held.add(run.id);
+          if (run.delayedReason !== "sleep_settle") this.store.updateRun(run.id, { delayedReason: "sleep_settle" });
           this.note(run.id, `Waiting to start until the Mac has stayed awake for ${Math.round(this.wakefulness.settleMs / 1000)} s: it just woke, and asleep it wakes for seconds at a time`);
         }
         continue;
@@ -557,22 +589,29 @@ export class Runner extends EventEmitter<RunnerEvents> {
     }
     const started = Date.now();
     // The limit is on time awake: a run that sleeps with the Mac hasn't used its time.
+    let timeoutError: string | null = null;
     const timer = awakeTimeout(() => {
       const clock = Math.round((Date.now() - started) / 60_000);
-      this.note(run.id, `Timed out after ${job.timeoutMinutes} min${clock > job.timeoutMinutes ? ` awake (${clock} min on the clock)` : ""}; stopping`);
+      timeoutError = `Timed out after ${job.timeoutMinutes} min${clock > job.timeoutMinutes ? ` awake (${clock} min on the clock)` : ""}`;
+      this.note(run.id, `${timeoutError}; stopping`);
       active.stop("timed_out");
     }, job.timeoutMinutes * 60_000);
+
+    const finishWithAwake = (patch: Parameters<Store["updateRun"]>[1], retryable = false) => {
+      timer.clear();
+      return this.finish(run.id, { ...patch, awakeMs: Math.round(timer.elapsedAwakeMs()) }, retryable);
+    };
 
     let worktree: string | null = null;
     let branch: string | null = null;
     let baseCommit: string | null = null;
     try {
       if (run.mode === "command") {
-        await this.executeCommand(job, run, active);
+        await this.executeCommand(job, run, active, () => timeoutError, () => Math.round(timer.elapsedAwakeMs()));
         return;
       }
       if (run.mode === "ship") {
-        await this.executeReleaseScript(job, run, active);
+        await this.executeReleaseScript(job, run, active, () => timeoutError, () => Math.round(timer.elapsedAwakeMs()));
         return;
       }
       const ask = run.mode === "ask";
@@ -622,14 +661,13 @@ export class Runner extends EventEmitter<RunnerEvents> {
         await this.removeWorktree(job, worktree);
         const status: RunStatus = runStatus(active.stopReason, exitCode === 0);
         this.note(run.id, "Removed the checkout; a question keeps no changes");
-        this.finish(
-          run.id,
+        finishWithAwake(
           {
             status,
             worktree: null,
             headCommit: baseCommit,
             commits: 0,
-            error: active.stopReason === "interrupted" ? INTERRUPTED : null,
+            error: active.stopReason === "interrupted" ? INTERRUPTED : active.stopReason === "timed_out" ? timeoutError : null,
           },
           status === "timed_out" || (status === "failed" && active.stopReason !== "canceled"),
         );
@@ -714,10 +752,16 @@ export class Runner extends EventEmitter<RunnerEvents> {
       // The owner's message goes to the agent as is, and the agent decides whether it asks or asks for changes.
       // A follow-up that changed nothing and gave no verdict answered a question: it is kept as one, so the
       // item's state and verdict stay what its work concluded.
-      const answered = run.mode === "change" && run.followUpOf !== null && status === "succeeded" && commits === 0 && explicitVerdict(this.readSummary(run.id)) === null;
+      const summaryText = this.readSummary(run.id);
+      const answered = run.mode === "change" && run.followUpOf !== null && status === "succeeded" && commits === 0 && explicitVerdict(summaryText) === null;
       if (answered) this.note(run.id, "It changed nothing: kept as an answer");
-      const finished = this.finish(
-        run.id,
+      const agentFailure =
+        status === "failed" && !pushError && !releaseError
+          ? checkStatus === "failed"
+            ? `The check command failed${extractFailureReason(summaryText) ? `: ${extractFailureReason(summaryText)}` : ""}`
+            : extractFailureReason(summaryText) ?? (exitCode !== null && exitCode !== 0 ? `The agent exited with code ${exitCode}` : null)
+          : null;
+      const finished = finishWithAwake(
         {
           status,
           branch,
@@ -727,7 +771,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
           checkStatus,
           pushedTo,
           stillToShip: status === "succeeded" && leftToShip.length > 0 ? leftToShip.join("\n") : null,
-          error: active.stopReason === "interrupted" ? INTERRUPTED : (pushError ?? releaseError),
+          error: active.stopReason === "interrupted" ? INTERRUPTED : (pushError ?? releaseError ?? (status === "timed_out" ? timeoutError : agentFailure)),
           ...(answered && { mode: "ask" as const }),
         },
         retryable,
@@ -742,8 +786,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
         await this.removeWorktree(job, worktree).catch(() => undefined);
         worktree = null;
       }
-      this.finish(
-        run.id,
+      finishWithAwake(
         { status: "failed", error: message.split("\n")[0] ?? message, branch, worktree, baseCommit },
         active.stopReason !== "canceled" && run.mode !== "release" && !(error instanceof AgentMissingError),
       );
@@ -756,7 +799,13 @@ export class Runner extends EventEmitter<RunnerEvents> {
    * A release by script: the job's ship command in a temporary checkout of the item's newest result, with
    * what it releases in PI_JOBS_RELEASE_* (and the older PI_JOBS_SHIP_*) variables. It keeps nothing and is never retried by itself.
    */
-  private async executeReleaseScript(job: Job, run: Run, active: ActiveRun): Promise<void> {
+  private async executeReleaseScript(
+    job: Job,
+    run: Run,
+    active: ActiveRun,
+    getTimeoutError: () => string | null,
+    getAwakeMs: () => number,
+  ): Promise<void> {
     let worktree: string | null = null;
     try {
       const previous = run.followUpOf === null ? null : this.store.getRun(run.followUpOf);
@@ -782,22 +831,29 @@ export class Runner extends EventEmitter<RunnerEvents> {
       const released = exitCode === 0 ? await git(dir, ["rev-parse", "HEAD"]) : head.commit;
       const verified = exitCode === 0 ? await this.verify(job, run, active, trusted, releaseEnv(job, run, released, head.branch)) : null;
       const verifyError = verified?.error ?? null;
-      const leftToShip = verified ? [...new Set([...stillToShip(this.readSummary(run.id)), ...verified.stillToShip])] : [];
+      const summaryText = this.readSummary(run.id);
+      const leftToShip = verified ? [...new Set([...stillToShip(summaryText), ...verified.stillToShip])] : [];
       await this.removeWorktree(job, dir);
       worktree = null;
       const status: RunStatus = runStatus(active.stopReason, exitCode === 0 && !verifyError);
+      const scriptReason = extractFailureReason(summaryText);
       const error =
         active.stopReason === "interrupted"
           ? INTERRUPTED
-          : status !== "failed"
-            ? null
-            : (verifyError ?? `The release script exited with ${exitCode === null ? "a signal" : `code ${exitCode}`}`);
-      this.finish(run.id, { status, worktree: null, error, stillToShip: status === "succeeded" && leftToShip.length > 0 ? leftToShip.join("\n") : null });
+          : status === "timed_out"
+            ? getTimeoutError()
+            : status !== "failed"
+              ? null
+              : (verifyError ??
+                (scriptReason
+                  ? `The release script exited with ${exitCode === null ? "a signal" : `code ${exitCode}`}: ${scriptReason}`
+                  : `The release script exited with ${exitCode === null ? "a signal" : `code ${exitCode}`}`));
+      this.finish(run.id, { status, worktree: null, error, awakeMs: getAwakeMs(), stillToShip: status === "succeeded" && leftToShip.length > 0 ? leftToShip.join("\n") : null });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.note(run.id, `Error: ${message}`);
       if (worktree) await this.removeWorktree(job, worktree).catch(() => undefined);
-      this.finish(run.id, { status: "failed", worktree: null, error: message.split("\n")[0] ?? message });
+      this.finish(run.id, { status: "failed", worktree: null, awakeMs: getAwakeMs(), error: message.split("\n")[0] ?? message });
     }
   }
 
@@ -805,7 +861,13 @@ export class Runner extends EventEmitter<RunnerEvents> {
    * A command job's run: its shell command in the job's directory, as is (no checkout, branch or
    * commit), with the payload in PI_JOBS_PAYLOAD. A failure or timeout is retried like an agent's.
    */
-  private async executeCommand(job: Job, run: Run, active: ActiveRun): Promise<void> {
+  private async executeCommand(
+    job: Job,
+    run: Run,
+    active: ActiveRun,
+    getTimeoutError: () => string | null,
+    getAwakeMs: () => number,
+  ): Promise<void> {
     let exitCode: number | null = null;
     if (!job.command) throw new Error("This job has no command");
     if (!existsSync(job.repoPath)) throw new Error(`The directory ${job.repoPath} doesn't exist`);
@@ -825,13 +887,18 @@ export class Runner extends EventEmitter<RunnerEvents> {
       this.note(run.id, `Command exited with ${exitCode === null ? "a signal" : `code ${exitCode}`}`);
     }
     const status = runStatus(active.stopReason, exitCode === 0);
+    const reason = status === "failed" ? extractFailureReason(this.readSummary(run.id)) : null;
     const error =
       active.stopReason === "interrupted"
         ? INTERRUPTED
-        : status === "failed"
-          ? `The command exited with ${exitCode === null ? "a signal" : `code ${exitCode}`}`
-          : null;
-    this.finish(run.id, { status, error }, status === "timed_out" || (status === "failed" && active.stopReason !== "canceled"));
+        : status === "timed_out"
+          ? getTimeoutError()
+          : status === "failed"
+            ? reason
+              ? `The command exited with ${exitCode === null ? "a signal" : `code ${exitCode}`}: ${reason}`
+              : `The command exited with ${exitCode === null ? "a signal" : `code ${exitCode}`}`
+            : null;
+    this.finish(run.id, { status, error, awakeMs: getAwakeMs() }, status === "timed_out" || (status === "failed" && active.stopReason !== "canceled"));
   }
 
   /**
@@ -953,6 +1020,8 @@ export class Runner extends EventEmitter<RunnerEvents> {
     if (!job.autoRelease || !job.enabled || (!job.releaseInstructions && !job.shipCommand)) return;
     const blocker = autoReleaseBlocker(job, run);
     if (blocker) {
+      const note = `Not released automatically: ${blocker}`;
+      this.store.updateRun(run.id, { autoReleaseNote: note });
       this.note(run.id, `Not releasing automatically: ${blocker}; release it by hand if it's ready`);
       return;
     }
@@ -961,6 +1030,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       this.note(run.id, `Releasing automatically: run #${release.id}`);
     } catch (error) {
       const message = (error as Error).message;
+      this.store.updateRun(run.id, { autoReleaseNote: `Could not release automatically: ${message}` });
       this.note(run.id, `Could not release automatically: ${message}`);
       this.emit("autoReleaseFailed", run, message);
     }

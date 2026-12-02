@@ -5,7 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { loadConfig } from "../src/config.ts";
 import { Notifier, finishedNotification } from "../src/notify.ts";
-import { DESKTOP_NOTIFY_COMMAND, Store, type Job, type Run, type Streak } from "../src/store.ts";
+import { DESKTOP_NOTIFY_COMMAND, LEGACY_DESKTOP_NOTIFY_COMMAND, Store, type Job, type Run, type Streak } from "../src/store.ts";
 
 const run = (overrides: Partial<Run>): Run =>
   ({ id: 3, jobId: 1, mode: "change", status: "succeeded", commits: 0, checkStatus: null, summary: null, error: null, ...overrides }) as Run;
@@ -69,6 +69,12 @@ test("new installs on a Mac notify on the desktop until the owner chooses otherw
   assert.equal(store.getSettings().notifyCommand, expected, "settings saved before notifications existed");
   store.saveSettings({ ...store.getSettings(), notifyCommand: null });
   assert.equal(store.getSettings().notifyCommand, null, "the owner turned them off");
+  if (process.platform === "darwin") {
+    store.db.prepare("INSERT INTO settings (key, value) VALUES ('settings', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(
+      JSON.stringify({ ...store.getSettings(), notifyCommand: LEGACY_DESKTOP_NOTIFY_COMMAND }),
+    );
+    assert.equal(store.getSettings().notifyCommand, DESKTOP_NOTIFY_COMMAND, "the old osascript default upgrades to the clickable command");
+  }
 });
 
 test("the notify command gets the event in its environment; failures are reported, not thrown", async (t) => {
