@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { test } from "node:test";
 import { PiModels } from "../src/models.ts";
 
 const LISTED = JSON.stringify({
   version: 1,
   models: [
-    { alias: "gpt", aliases: [], name: "gpt-5.4", group: "cloud", default: false },
-    { alias: "glm53flashfw", aliases: ["glm53flash"], name: "glm-5.3-flash-fw", group: "cloud", default: false },
-    { alias: "openai", aliases: [], name: "gpt-6-astra", group: "direct", default: true },
+    { alias: "gpt", aliases: [], name: "gpt-5.4", group: "cloud", provider: "model-gateway", model: "system.ai.gpt-5-4", gateway: true, default: false },
+    { alias: "glm53flashfw", aliases: ["glm53flash"], name: "glm-5.3-flash-fw", group: "cloud", provider: "model-gateway", model: "system.ai.glm-5-3-flash", gateway: true, default: false },
+    { alias: "openai", aliases: [], name: "gpt-6-astra", group: "direct", provider: "openai", model: "gpt-6-astra", gateway: false, default: true },
   ],
 });
 
@@ -55,6 +58,37 @@ test("stock Pi is never asked to list models (it would take them as a prompt)", 
   assert.match(list.error ?? "", /no model launcher/);
   assert.deepEqual(fake.calls, [["pi", "models", "--help"]]);
   assert.match((await models.unavailable("gpt")) ?? "", /can't be listed/);
+});
+
+test("reads plain Pi's saved profile default from settings.json when pi models marks none as default", async (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "pi-jobs-models-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const agentDir = path.join(dir, ".pi", "agent");
+  mkdirSync(agentDir, { recursive: true });
+  writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify({ defaultProvider: "openai-codex", defaultModel: "gpt-6-astra" }));
+  const listed = JSON.stringify({
+    version: 1,
+    models: [
+      { alias: "opus55", aliases: [], name: "Claude Opus 5.5 via Databricks", group: "cloud", provider: "model-gateway", model: "system.ai.claude-opus-5-5", gateway: true, default: false },
+      { alias: "openai", aliases: [], name: "gpt-6-astra · ChatGPT subscription", group: "direct", provider: "openai", model: "gpt-6-astra", gateway: false, default: false },
+    ],
+  });
+  const models = new PiModels({
+    env: { HOME: dir },
+    piCommand: () => "pi -p {prompt}",
+    exec: async (argv) => {
+      const args = argv.slice(1).join(" ");
+      if (args === "models --help") return { code: 0, stdout: "Usage: pi models --json\n" };
+      if (args === "models --json") return { code: 0, stdout: listed };
+      return { code: 1, stdout: "" };
+    },
+  });
+  const list = await models.list();
+  assert.equal(list.error, null);
+  assert.deepEqual(list.defaultModel, { provider: "openai-codex", model: "gpt-6-astra", alias: "openai" });
+  assert.equal(list.models[0]!.provider, "model-gateway");
+  assert.equal(list.models[0]!.model, "system.ai.claude-opus-5-5");
+  assert.equal(list.models[0]!.gateway, true);
 });
 
 test("bad output and bad commands are errors, not models", async () => {

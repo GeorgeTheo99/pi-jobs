@@ -322,12 +322,23 @@ export interface PiModel {
   name: string;
   /** "local", "cloud", "direct", or "bridge" for the Claude bridge. */
   group: string;
+  provider?: string | null;
+  model?: string | null;
+  gateway?: boolean;
   /** The model plain Pi uses. */
   default: boolean;
 }
 
+export interface PiDefaultInfo {
+  provider: string | null;
+  model: string | null;
+  alias: string | null;
+}
+
 export interface PiModelList {
   models: PiModel[];
+  /** What plain Pi uses when no alias is selected, read from Pi's profile settings. */
+  defaultModel?: PiDefaultInfo | null;
   /** Why there is no list (Pi without pi-shared's launcher, say); plain Pi still runs. */
   error: string | null;
 }

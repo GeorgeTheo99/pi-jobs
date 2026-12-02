@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import { readFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { commandProgram, splitCommand } from "./agents.ts";
 
@@ -10,12 +12,27 @@ export interface PiModel {
   name: string;
   /** "local", "cloud" or "direct" from `pi models`; "bridge" for `pi claude`. */
   group: string;
+  /** Provider name from `pi models --json` (e.g. "model-gateway", "openai", "anthropic"); null when unavailable. */
+  provider: string | null;
+  /** Underlying model id (e.g. "system.ai.claude-opus-5-5"); null when unavailable. */
+  model: string | null;
+  /** True when routed via model-gateway (e.g. Databricks FMAPI / Unity Gateway). */
+  gateway: boolean;
   /** The model plain `pi` uses. */
   default: boolean;
 }
 
+/** What plain `pi` (without an alias) resolves to from Pi's profile settings, when readable. */
+export interface PiDefaultInfo {
+  provider: string | null;
+  model: string | null;
+  alias: string | null;
+}
+
 export interface PiModelList {
   models: PiModel[];
+  /** What plain `pi` uses when no alias is selected, read from Pi's default profile settings. */
+  defaultModel: PiDefaultInfo | null;
   /** Why there is no list: Pi without pi-shared's launcher, say. Plain `pi` still runs. */
   error: string | null;
 }
@@ -33,6 +50,33 @@ const exec: Exec = (argv, env) =>
     });
     child.stdin?.end();
   });
+
+/**
+ * Reads plain `pi`'s saved default provider/model from its profile settings.json (respecting
+ * PI_CODING_AGENT_DIR or ~/.pi/agent), and maps it to a known alias if one matches.
+ */
+function readPlainPiDefault(env: NodeJS.ProcessEnv, models: PiModel[]): PiDefaultInfo | null {
+  const fromList = models.find((m) => m.default);
+  if (fromList) return { provider: fromList.provider, model: fromList.model, alias: fromList.alias };
+  const home = env.HOME || os.homedir();
+  const profileDir = env.PI_CODING_AGENT_DIR || path.join(home, ".pi", "agent");
+  try {
+    const raw = readFileSync(path.join(profileDir, "settings.json"), "utf8");
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const provider = typeof parsed.defaultProvider === "string" && parsed.defaultProvider ? parsed.defaultProvider : null;
+    const model = typeof parsed.defaultModel === "string" && parsed.defaultModel ? parsed.defaultModel : null;
+    if (!provider && !model) return null;
+    // Match against known aliases (including openai-codex -> openai direct subscription).
+    const matched = models.find(
+      (m) =>
+        (m.model && model && m.model === model && (m.provider === provider || (provider === "openai-codex" && m.provider === "openai"))) ||
+        (m.alias === provider && m.model === model),
+    );
+    return { provider, model, alias: matched?.alias ?? null };
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Pi's model aliases, read live from the launcher on this server, so jobs and chats can pick any of
@@ -71,16 +115,16 @@ export class PiModels {
       // The program and anything before it (`env VAR=value …`), without the pi agent's own options.
       pi = args.slice(0, args.indexOf(commandProgram(args)) + 1);
     } catch (error) {
-      return { models: [], error: `the pi agent's command is invalid: ${error instanceof Error ? error.message : String(error)}` };
+      return { models: [], defaultModel: null, error: `the pi agent's command is invalid: ${error instanceof Error ? error.message : String(error)}` };
     }
     // Only Pi's own launcher has models: another program (`node x.mjs …`) must never get "models" as an argument.
-    if (pi.length === 0 || path.basename(pi.at(-1)!) !== "pi") return { models: [], error: "the pi agent's command doesn't run pi" };
+    if (pi.length === 0 || path.basename(pi.at(-1)!) !== "pi") return { models: [], defaultModel: null, error: "the pi agent's command doesn't run pi" };
     const help = await this.run([...pi, "models", "--help"], this.env);
     if (help.code !== 0 || !help.stdout.includes("Usage: pi models") || !help.stdout.includes("--json")) {
-      return { models: [], error: "this Pi has no model launcher (pi-shared's pi models)" };
+      return { models: [], defaultModel: null, error: "this Pi has no model launcher (pi-shared's pi models)" };
     }
     const listed = await this.run([...pi, "models", "--json"], this.env);
-    if (listed.code !== 0) return { models: [], error: `pi models --json exited with code ${listed.code}` };
+    if (listed.code !== 0) return { models: [], defaultModel: null, error: `pi models --json exited with code ${listed.code}` };
     let models: PiModel[];
     try {
       const parsed = JSON.parse(listed.stdout) as { version?: unknown; models?: unknown };
@@ -92,17 +136,21 @@ export class PiModels {
               aliases: Array.isArray(entry.aliases) ? entry.aliases.filter((a): a is string => typeof a === "string") : [],
               name: typeof entry.name === "string" ? entry.name : entry.alias,
               group: typeof entry.group === "string" ? entry.group : "other",
+              provider: typeof entry.provider === "string" ? entry.provider : null,
+              model: typeof entry.model === "string" ? entry.model : null,
+              gateway: entry.gateway === true,
               default: entry.default === true,
             }]
           : [],
       );
     } catch (error) {
-      return { models: [], error: `pi models --json: ${error instanceof Error ? error.message : String(error)}` };
+      return { models: [], defaultModel: null, error: `pi models --json: ${error instanceof Error ? error.message : String(error)}` };
     }
     // The Claude bridge is a launcher shortcut `pi models` doesn't list; `--version` checks it offline.
     if (!models.some((m) => m.alias === "claude") && (await this.run([...pi, "claude", "--version"], this.env)).code === 0) {
-      models.push({ alias: "claude", aliases: [], name: "Claude Code bridge", group: "bridge", default: false });
+      models.push({ alias: "claude", aliases: [], name: "Claude Code bridge", group: "bridge", provider: "claude-bridge", model: null, gateway: false, default: false });
     }
-    return { models, error: null };
+    const defaultModel = readPlainPiDefault(this.env, models);
+    return { models, defaultModel, error: null };
   }
 }

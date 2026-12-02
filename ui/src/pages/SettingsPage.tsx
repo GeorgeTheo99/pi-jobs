@@ -117,13 +117,19 @@ function SettingsForm({ initial }: { initial: Settings }) {
             })}
           </div>
           {settingsAgentOf(settings.defaultAgent) === "pi" && (
-            <label className="flex flex-wrap items-center gap-2 text-[12px] text-fog">
-              Pi model
+            <div className="grid gap-1.5 rounded-[12px] border border-steel/40 bg-inkwell/40 p-4">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <label htmlFor="default-pi-model" className="text-[13px] font-semibold text-bone">
+                  Default Pi model
+                </label>
+                <span className="text-[12px] text-fog">Applies to every job that uses the default agent</span>
+              </div>
               <PiModelSelect
+                id="default-pi-model"
                 value={piModelOf(settings.defaultAgent)}
                 onChange={(alias) => update({ defaultAgent: alias ? `pi:${alias}` : "pi" })}
               />
-            </label>
+            </div>
           )}
         </fieldset>
 

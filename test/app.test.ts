@@ -708,7 +708,10 @@ test("Pi's model aliases are listed live and accepted as \"pi:<alias>\" for jobs
 
   const listed = await app.call("GET", "/api/pi-models");
   assert.equal(listed.status, 200);
-  assert.deepEqual(listed.json, { models: [{ alias: "fast", aliases: [], name: "fast-model", group: "cloud", default: false }], error: null });
+  assert.equal(listed.json.error, null);
+  assert.deepEqual(listed.json.models, [
+    { alias: "fast", aliases: [], name: "fast-model", group: "cloud", provider: null, model: null, gateway: false, default: false },
+  ]);
 
   const job = await app.call("POST", "/api/jobs", { name: "j", repoPath: app.repo, baseRef: "main", prompt: "p", agent: "pi:fast" });
   assert.equal(job.status, 201, JSON.stringify(job.json));
