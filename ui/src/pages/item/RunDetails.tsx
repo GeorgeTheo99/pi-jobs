@@ -45,7 +45,7 @@ export function RunDetails({ run, job }: { run: Run; job: Job | null }) {
     rows.push(["Directory", <span key="dir" className="font-mono text-[12px]">{job.repoPath}</span>]);
     rows.push(["Command", <span key="cmd" className="font-mono text-[12px]">{job.command}</span>]);
   } else if (job) rows.push(["Repository", <span key="repo" className="font-mono text-[12px]">{job.repoPath}</span>]);
-  if (run.worktree) rows.push(["Worktree (kept)", <span key="wt" className="font-mono text-[12px]">{run.worktree}</span>]);
+  if (run.worktree) rows.push([run.status === "running" ? "Worktree" : "Worktree (kept)", <span key="wt" className="font-mono text-[12px]">{run.worktree}</span>]);
   return (
     <Disclosure title="Run details">
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-5 gap-y-1.5 px-4 py-3 text-[13px]">

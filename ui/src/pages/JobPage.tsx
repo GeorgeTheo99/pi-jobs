@@ -565,7 +565,7 @@ function JobItems({ job }: { job: Job }) {
     job.watchCommand && job.watchCheckedAt ? `checked ${relativeTime(job.watchCheckedAt, now)}` : null,
     job.webhookToken ? "Webhook on" : null,
     job.approveRuns ? "Runs wait for approval" : null,
-    job.kind === "command" ? `Command in ${job.repoPath}` : `${agentLabel(job.effectiveAgent)} on ${job.baseRef}`,
+    job.kind === "command" ? `Command in ${job.repoPath}` : `${agentLabel(job.effectiveAgent)} on ${job.repoPath} from ${job.baseRef}`,
   ].filter(Boolean);
   return (
     <section className="grid gap-3">
