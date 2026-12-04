@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { cronError, nextRuns } from "../scheduler.ts";
-import { resolveCheckout } from "../repos.ts";
+import { listDirectory, listRepos, resolveCheckout } from "../repos.ts";
 import { HttpError, readJson } from "../http.ts";
 import { TOKEN_PATTERN, TOKEN_RULE } from "../store.ts";
 import { agentError, validateSettings } from "../validate.ts";
@@ -43,6 +43,30 @@ export function adminRoutes(ctx: AppContext): Route[] {
       async (_req, [id]) => {
         if (!store.deleteToken(Number(id))) throw new HttpError(404, "Token not found");
         return { ok: true };
+      },
+    ],
+    [
+      "GET",
+      /^\/api\/repos$/,
+      async () => {
+        const jobPaths = store.listJobs().map((j) => j.repoPath);
+        return { repos: await listRepos(config.repoRoots, jobPaths), roots: config.repoRoots };
+      },
+    ],
+    [
+      "GET",
+      /^\/api\/dirs$/,
+      async (_req, _params, url) => {
+        const target = url.searchParams.get("path");
+        try {
+          return await listDirectory(target, config.repoRoots);
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code;
+          if (code === "ENOENT") throw new HttpError(404, "Directory not found");
+          if (code === "ENOTDIR") throw new HttpError(400, "Path is not a directory");
+          if (code === "EACCES") throw new HttpError(403, "Permission denied");
+          throw error;
+        }
       },
     ],
     [

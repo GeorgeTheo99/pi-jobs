@@ -1,7 +1,8 @@
 import { CalendarClock, Inbox, MessagesSquare, Settings } from "lucide-react";
 import { useEffect } from "react";
-import { NavLink, Outlet } from "react-router-dom";
+import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { api } from "@/lib/api";
+import { setLastChatId, useLastChatId } from "@/lib/chatState";
 import { usePoll, useRefreshOnChange } from "@/lib/usePoll";
 
 const NAV = [
@@ -42,6 +43,17 @@ function Badge({ count }: { count: number }) {
 
 export function Layout() {
   const waiting = useWaitingCount();
+  const lastChatId = useLastChatId();
+  const { pathname } = useLocation();
+  const inChats = pathname === "/chats" || pathname.startsWith("/chats/");
+
+  const navProps = (to: string, end: boolean) => {
+    if (to !== "/chats") return { target: to, end, onClick: undefined };
+    // Leaving Chat and coming back returns to the chat you were in; tapping Chat again while in one opens the list.
+    if (!inChats && lastChatId !== null) return { target: `/chats/${lastChatId}`, end: false, onClick: undefined };
+    return { target: "/chats", end: false, onClick: () => setLastChatId(null) };
+  };
+
   return (
     <div className="min-h-dvh md:grid md:grid-cols-[220px_1fr]">
       <aside className="sticky top-0 hidden h-dvh self-start border-r border-steel/30 bg-inkwell/70 md:block">
@@ -50,22 +62,27 @@ export function Layout() {
             <Brand />
           </div>
           <nav aria-label="Main" className="flex flex-col gap-1">
-            {NAV.map(({ to, label, icon: Icon, end, badge }) => (
-              <NavLink
-                key={to}
-                to={to}
-                end={end}
-                className={({ isActive }) =>
-                  `flex min-h-10 items-center gap-2.5 rounded-[10px] px-3 text-[13px] font-semibold transition-colors duration-150 ${
-                    isActive ? "bg-channel text-bone" : "text-fog hover:bg-channel/60 hover:text-bone"
-                  }`
-                }
-              >
-                <Icon aria-hidden className="size-4" />
-                {label}
-                {badge && <Badge count={waiting} />}
-              </NavLink>
-            ))}
+            {NAV.map(({ to, label, icon: Icon, end, badge }) => {
+              const { target, end: linkEnd, onClick } = navProps(to, end);
+              return (
+                <NavLink
+                  key={to}
+                  to={target}
+                  end={linkEnd}
+                  onClick={onClick}
+                  className={({ isActive }) => {
+                    const active = to === "/chats" ? inChats : isActive;
+                    return `flex min-h-10 items-center gap-2.5 rounded-[10px] px-3 text-[13px] font-semibold transition-colors duration-150 ${
+                      active ? "bg-channel text-bone" : "text-fog hover:bg-channel/60 hover:text-bone"
+                    }`;
+                  }}
+                >
+                  <Icon aria-hidden className="size-4" />
+                  {label}
+                  {badge && <Badge count={waiting} />}
+                </NavLink>
+              );
+            })}
           </nav>
         </div>
       </aside>
@@ -82,26 +99,31 @@ export function Layout() {
         aria-label="Main"
         className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-4 border-t border-steel/40 bg-abyss/95 pb-[var(--safe-bottom)] backdrop-blur md:hidden"
       >
-        {NAV.map(({ to, label, icon: Icon, end, badge }) => (
-          <NavLink
-            key={to}
-            to={to}
-            end={end}
-            className={({ isActive }) =>
-              `relative flex h-14 flex-col items-center justify-center gap-0.5 text-[11px] font-semibold ${isActive ? "text-amber" : "text-fog"}`
-            }
-          >
-            <span className="relative">
-              <Icon aria-hidden className="size-5" />
-              {badge && waiting > 0 && (
-                <span className="absolute -top-1.5 -right-2.5 min-w-4 rounded-full bg-amber px-1 text-center text-[10px] leading-4 font-bold text-midnight">
-                  {waiting}
-                </span>
-              )}
-            </span>
-            {label}
-          </NavLink>
-        ))}
+        {NAV.map(({ to, label, icon: Icon, end, badge }) => {
+          const { target, end: linkEnd, onClick } = navProps(to, end);
+          return (
+            <NavLink
+              key={to}
+              to={target}
+              end={linkEnd}
+              onClick={onClick}
+              className={({ isActive }) => {
+                const active = to === "/chats" ? inChats : isActive;
+                return `relative flex h-14 flex-col items-center justify-center gap-0.5 text-[11px] font-semibold ${active ? "text-amber" : "text-fog"}`;
+              }}
+            >
+              <span className="relative">
+                <Icon aria-hidden className="size-5" />
+                {badge && waiting > 0 && (
+                  <span className="absolute -top-1.5 -right-2.5 min-w-4 rounded-full bg-amber px-1 text-center text-[10px] leading-4 font-bold text-midnight">
+                    {waiting}
+                  </span>
+                )}
+              </span>
+              {label}
+            </NavLink>
+          );
+        })}
       </nav>
     </div>
   );

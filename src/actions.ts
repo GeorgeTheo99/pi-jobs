@@ -477,8 +477,23 @@ export function actionHelp(): string {
 export function planAction(proposal: unknown, store: Store): ChatAction {
   const record = proposal && typeof proposal === "object" && !Array.isArray(proposal) ? (proposal as Record<string, unknown>) : null;
   const type = typeof record?.type === "string" ? record.type : "";
-  const { type: _type, ...args } = record ?? {};
-  const base: ChatAction = { type, args, title: type || "Unreadable action", changes: [], risky: false, basis: null, status: "proposed", result: null, error: null };
+  const { type: _type, summary: rawSummary, ...args } = record ?? {};
+  const summary =
+    typeof rawSummary === "string" && rawSummary.trim()
+      ? rawSummary.trim().replace(/\s+/g, " ").slice(0, 240)
+      : undefined;
+  const base: ChatAction = {
+    type,
+    args,
+    title: type || "Unreadable action",
+    ...(summary ? { summary } : {}),
+    changes: [],
+    risky: false,
+    basis: null,
+    status: "proposed",
+    result: null,
+    error: null,
+  };
   const definition = DEFINITIONS[ALIASES[type] ?? type];
   if (!definition) return { ...base, status: "invalid", error: `Unknown action type ${JSON.stringify(type)}` };
   try {

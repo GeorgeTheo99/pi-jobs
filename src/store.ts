@@ -177,6 +177,8 @@ export interface ChatAction {
   args: Record<string, unknown>;
   /** What it does, in a sentence. */
   title: string;
+  /** Optional plain-English summary written by the agent for the owner. */
+  summary?: string;
   /** Exact before/after values for the fields it changes, shown on its card. */
   changes: { field: string; before: unknown; after: unknown }[];
   /** Shown in full and applied one at a time, never with Apply all. */

@@ -1,14 +1,29 @@
-import { CheckCheck, MessagesSquare, Send, Square, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { ArrowLeft, CheckCheck, MessagesSquare, Plus, Send, Square, Trash2 } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ActionCard } from "@/components/ActionCard";
 import { Markdown } from "@/components/Markdown";
 import { ErrorNote, PageHeader, Skeleton } from "@/components/ui";
-import { agentLabel, api, type ChatAction, type ChatTurn, type ChatWithTurns } from "@/lib/api";
+import { ApiError, agentLabel, api, type ChatAction, type ChatTurn, type ChatWithTurns } from "@/lib/api";
+import {
+  chatDraftKey,
+  clearCachedChat,
+  getCachedChat,
+  getCachedChats,
+  getChatDraft,
+  getChatScroll,
+  newChatDraftKey,
+  setCachedChat,
+  setCachedChats,
+  setChatDraft,
+  setChatScroll,
+  setLastChatId,
+} from "@/lib/chatState";
 import { duration, relativeTime } from "@/lib/format";
 import { useNow, usePoll, useRefreshOnChange } from "@/lib/usePoll";
 
 const MAX_LOG_CHARS = 200_000;
+const ACTIONS_FENCE_START = /^```pi-jobs-actions\b/m;
 
 /** What a chat is about, as a link: a job or an item. */
 function About({ jobId, runId }: { jobId: number | null; runId: number | null }) {
@@ -27,21 +42,29 @@ function About({ jobId, runId }: { jobId: number | null; runId: number | null })
   return null;
 }
 
-/** The message box: Enter with ⌘ or Ctrl sends. */
+/** The message box: Enter with ⌘ or Ctrl sends. Preserves unsent drafts when leaving and coming back. */
 function Composer({
+  draftKey,
   busy,
   placeholder,
   onSend,
   autoFocus = false,
 }: {
+  draftKey: string;
   busy: boolean;
   placeholder: string;
   onSend: (message: string) => Promise<void>;
   autoFocus?: boolean;
 }) {
-  const [text, setText] = useState("");
+  const [text, setText] = useState(() => getChatDraft(draftKey));
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const updateText = (next: string) => {
+    setText(next);
+    setChatDraft(draftKey, next);
+  };
+
   const send = async () => {
     const message = text.trim();
     if (!message || sending || busy) return;
@@ -49,7 +72,7 @@ function Composer({
     setError(null);
     try {
       await onSend(message);
-      setText("");
+      updateText("");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -64,9 +87,9 @@ function Composer({
       <textarea
         id="chat-message"
         autoFocus={autoFocus}
-        className="field min-h-[96px] resize-y leading-relaxed"
+        className="field min-h-[88px] resize-y leading-relaxed"
         value={text}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => updateText(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
             e.preventDefault();
@@ -80,7 +103,7 @@ function Composer({
         <p className="max-w-[56ch] text-[12px] leading-snug text-fog">
           {busy
             ? "The agent is replying. You can send the next message when it finishes."
-            : "The agent reads anything and proposes changes; nothing changes until you apply a card."}
+            : "The agent proposes changes as cards; nothing runs until you click Apply."}
         </p>
         <button type="button" className="btn btn-primary" disabled={sending || busy || !text.trim()} onClick={() => void send()}>
           <Send aria-hidden className="size-3.5" />
@@ -96,13 +119,25 @@ export function ChatsPage() {
   const [params] = useSearchParams();
   const jobId = params.get("jobId") ? Number(params.get("jobId")) : undefined;
   const runId = params.get("runId") ? Number(params.get("runId")) : undefined;
-  const { data: chats, error, refresh } = usePoll(api.chats, (latest) => (latest?.some((c) => c.busy) ? 3000 : 10_000));
+  const {
+    data: chats,
+    error,
+    refresh,
+  } = usePoll(api.chats, (latest) => (latest?.some((c) => c.busy) ? 3000 : 10_000), [], {
+    initialData: getCachedChats,
+    onData: setCachedChats,
+  });
   const { data: settings } = usePoll(api.settings, null);
   const { data: piModels } = usePoll(api.piModels, null);
   const [agent, setAgent] = useState<string>("");
   useRefreshOnChange(refresh);
   const navigate = useNavigate();
   const now = useNow();
+
+  useEffect(() => {
+    if (jobId === undefined && runId === undefined) setLastChatId(null);
+  }, [jobId, runId]);
+
   const placeholder =
     runId !== undefined
       ? "Ask about this item, or say what to do with it…"
@@ -141,17 +176,21 @@ export function ChatsPage() {
             )}
           </div>
           <Composer
+            key={newChatDraftKey(jobId, runId)}
+            draftKey={newChatDraftKey(jobId, runId)}
             busy={false}
             autoFocus
             placeholder={placeholder}
             onSend={async (message) => {
               const chat = await api.createChat(message, { jobId, runId, ...(agent ? { agent } : {}) });
+              setCachedChat(chat);
+              setLastChatId(chat.id);
               navigate(`/chats/${chat.id}`);
             }}
           />
         </div>
         <section aria-label="Chats" className="grid gap-2">
-          <h2 className="section-label">Chats</h2>
+          <h2 className="section-label">Recent chats</h2>
           <ErrorNote error={error} />
           {!chats ? (
             <Skeleton rows={3} />
@@ -165,11 +204,11 @@ export function ChatsPage() {
                   <li key={chat.id}>
                     <Link
                       to={`/chats/${chat.id}`}
-                      className="grid gap-1 rounded-[10px] border border-steel/30 bg-inkwell/40 px-4 py-3 hover:border-steel/60"
+                      className="grid gap-1 rounded-[10px] border border-steel/30 bg-inkwell/40 px-4 py-3 transition-colors duration-150 hover:border-steel/60 hover:bg-inkwell/60"
                     >
                       <span className="flex items-center gap-2 text-[14px] font-semibold text-bone">
-                        <MessagesSquare aria-hidden className="size-3.5 text-fog" />
-                        {chat.title}
+                        <MessagesSquare aria-hidden className="size-3.5 shrink-0 text-fog" />
+                        <span className="truncate">{chat.title}</span>
                       </span>
                       <span className="text-[12px] text-fog">
                         {relativeTime(chat.updatedAt, now)}
@@ -190,6 +229,13 @@ export function ChatsPage() {
   );
 }
 
+/** Hides an in-progress pi-jobs-actions JSON block from live streaming output so raw JSON doesn't flash by. */
+function cleanLiveText(raw: string): { body: string; preparingActions: boolean } {
+  const match = ACTIONS_FENCE_START.exec(raw);
+  if (!match) return { body: raw.trimEnd(), preparingActions: false };
+  return { body: raw.slice(0, match.index).trimEnd(), preparingActions: true };
+}
+
 /** A reply being written: the agent's output so far. */
 function LiveLog({ chatId, turnId }: { chatId: number; turnId: number }) {
   const [text, setText] = useState("");
@@ -198,6 +244,7 @@ function LiveLog({ chatId, turnId }: { chatId: number; turnId: number }) {
   useEffect(() => {
     let stopped = false;
     let timer: number | undefined;
+    offsetRef.current = 0;
     const tick = async () => {
       let done = false;
       try {
@@ -217,14 +264,20 @@ function LiveLog({ chatId, turnId }: { chatId: number; turnId: number }) {
       window.clearTimeout(timer);
     };
   }, [chatId, turnId]);
+  const { body, preparingActions } = cleanLiveText(text);
   useEffect(() => {
     if (boxRef.current) boxRef.current.scrollTop = boxRef.current.scrollHeight;
-  }, [text]);
-  if (!text) return null;
+  }, [body]);
+  if (!body && !preparingActions) return null;
   return (
-    <pre ref={boxRef} className="log-view max-h-60 overflow-auto px-3 py-2 text-[12px] whitespace-pre-wrap break-words text-fog">
-      {text}
-    </pre>
+    <div className="grid gap-1.5">
+      {body && (
+        <pre ref={boxRef} className="log-view max-h-60 overflow-auto rounded-[10px] border border-steel/25 px-3 py-2 text-[12px] whitespace-pre-wrap break-words text-fog">
+          {body}
+        </pre>
+      )}
+      {preparingActions && <p className="text-[12px] text-fog">Preparing proposed changes…</p>}
+    </div>
   );
 }
 
@@ -241,8 +294,9 @@ function Turn({
   deciding: string | null;
   onDecide: (turn: ChatTurn, indexes: number[], decision: "apply" | "dismiss") => void;
 }) {
-  const now = useNow(1000);
   const running = turn.status === "running";
+  // Only tick every second while the turn is actively running.
+  const now = useNow(running ? 1000 : 30_000);
   const plain = turn.actions
     .map((action, index) => [action, index] as [ChatAction, number])
     .filter(([a]) => a.status === "proposed" && !a.risky);
@@ -324,6 +378,10 @@ export function ChatPage() {
     () => api.chat(chatId),
     (latest) => (latest?.busy ? 2000 : 15_000),
     [chatId],
+    {
+      initialData: () => getCachedChat(chatId),
+      onData: setCachedChat,
+    },
   );
   const [actionError, setActionError] = useState<string | null>(null);
   const [deciding, setDeciding] = useState<string | null>(null);
@@ -331,14 +389,66 @@ export function ChatPage() {
   const [secrets, setSecrets] = useState<Record<string, string>>({});
   const navigate = useNavigate();
   const endRef = useRef<HTMLDivElement>(null);
-  const turnCount = chat?.turns.length ?? 0;
+  const restoredForRef = useRef<number | null>(null);
+  const scrollToEndRef = useRef(false);
+  const hasChat = chat !== null && chat.id === chatId;
+  const turnCount = hasChat ? chat.turns.length : 0;
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ block: "end" });
-  }, [turnCount]);
+    if (Number.isInteger(chatId) && chatId > 0) setLastChatId(chatId);
+  }, [chatId]);
 
-  if (error && !chat) return <ErrorNote error={error} />;
-  if (!chat) return <Skeleton rows={4} />;
+  useEffect(() => {
+    if (error instanceof ApiError && error.status === 404) clearCachedChat(chatId);
+  }, [chatId, error]);
+
+  // Restore saved scroll position once the chat content is mounted, before paint, without jumping to the bottom.
+  useLayoutEffect(() => {
+    if (!hasChat || restoredForRef.current === chatId) return;
+    restoredForRef.current = chatId;
+    const saved = getChatScroll(chatId);
+    window.scrollTo?.({ top: saved ?? 0, behavior: "instant" });
+  }, [chatId, hasChat]);
+
+  // Record scroll position while reading so leaving and coming back returns to the exact spot.
+  useEffect(() => {
+    if (!hasChat) return;
+    const onScroll = () => {
+      if (restoredForRef.current === chatId) setChatScroll(chatId, window.scrollY);
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      if (restoredForRef.current === chatId) setChatScroll(chatId, window.scrollY);
+      window.removeEventListener("scroll", onScroll);
+    };
+  }, [chatId, hasChat]);
+
+  // Only scroll to the end when the owner just sent a new message in this chat.
+  useEffect(() => {
+    if (!scrollToEndRef.current || !hasChat) return;
+    scrollToEndRef.current = false;
+    endRef.current?.scrollIntoView?.({ behavior: "smooth", block: "end" });
+  }, [hasChat, turnCount]);
+
+  if (error && !hasChat) {
+    return (
+      <div className="grid max-w-[880px] gap-4">
+        <ErrorNote error={error} />
+        <div>
+          <Link to="/chats" onClick={() => setLastChatId(null)} className="btn btn-ghost">
+            <ArrowLeft aria-hidden className="size-3.5" />
+            All chats
+          </Link>
+        </div>
+      </div>
+    );
+  }
+  if (!hasChat) return <Skeleton rows={4} />;
+
+  const updateChat = (next: ChatWithTurns) => {
+    setCachedChat(next);
+    setData(next);
+  };
 
   const decide = async (turn: ChatTurn, indexes: number[], decision: "apply" | "dismiss") => {
     setActionError(null);
@@ -351,20 +461,22 @@ export function ChatPage() {
             ...current,
             [`${turn.id}:${index}`]: secret,
           }));
-        setData(
-          (current) =>
-            current && {
-              ...current,
-              turns: current.turns.map((t) =>
-                t.id === turn.id
-                  ? {
-                      ...t,
-                      actions: t.actions.map((a, i) => (i === index ? action : a)),
-                    }
-                  : t,
-              ),
-            },
-        );
+        setData((current) => {
+          if (!current) return current;
+          const updated: ChatWithTurns = {
+            ...current,
+            turns: current.turns.map((t) =>
+              t.id === turn.id
+                ? {
+                    ...t,
+                    actions: t.actions.map((a, i) => (i === index ? action : a)),
+                  }
+                : t,
+            ),
+          };
+          setCachedChat(updated);
+          return updated;
+        });
         if (action.status === "failed") break;
       }
     } catch (err) {
@@ -378,11 +490,19 @@ export function ChatPage() {
   return (
     <article className="grid max-w-[880px] gap-7">
       <header className="grid gap-3">
-        <div className="flex flex-wrap items-center gap-2 text-[13px] text-fog">
-          <Link to="/chats" className="hover:text-bone">
-            ← Chats
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[13px] text-fog">
+          <div className="flex flex-wrap items-center gap-2">
+            <Link to="/chats" onClick={() => setLastChatId(null)} className="inline-flex items-center gap-1 hover:text-bone">
+              <ArrowLeft aria-hidden className="size-3.5" />
+              All chats
+            </Link>
+            <About jobId={chat.jobId} runId={chat.runId} />
+            <span className="chip">{agentLabel(chat.agent)}</span>
+          </div>
+          <Link to="/chats" onClick={() => setLastChatId(null)} className="btn btn-ghost btn-sm">
+            <Plus aria-hidden className="size-3.5" />
+            New chat
           </Link>
-          <About jobId={chat.jobId} runId={chat.runId} />
         </div>
         <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
           <h1 className="run-title min-w-0 flex-1 break-words">{chat.title}</h1>
@@ -402,7 +522,10 @@ export function ChatPage() {
               onClick={() => {
                 if (!window.confirm("Delete this chat? Changes you applied stay.")) return;
                 void api.deleteChat(chat.id).then(
-                  () => navigate("/chats"),
+                  () => {
+                    clearCachedChat(chat.id);
+                    navigate("/chats");
+                  },
                   (err: Error) => setActionError(err.message),
                 );
               }}
@@ -420,10 +543,13 @@ export function ChatPage() {
         ))}
       </section>
       <Composer
+        key={chatDraftKey(chat.id)}
+        draftKey={chatDraftKey(chat.id)}
         busy={chat.busy}
         placeholder="Reply, ask a follow-up, or ask for a change…"
         onSend={async (message) => {
-          setData(await api.sendChat(chat.id, message));
+          scrollToEndRef.current = true;
+          updateChat(await api.sendChat(chat.id, message));
         }}
       />
       <div ref={endRef} />

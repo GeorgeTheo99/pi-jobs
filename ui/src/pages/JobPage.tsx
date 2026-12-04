@@ -2,6 +2,7 @@ import { MessagesSquare, Play, RadioTower, RefreshCw, Trash2 } from "lucide-reac
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ItemList } from "@/components/Items";
+import { PathPicker } from "@/components/PathPicker";
 import { PiModelSelect } from "@/components/PiModelSelect";
 import { CopyButton, ErrorNote, Field, PageHeader, Skeleton, Switch } from "@/components/ui";
 import {
@@ -203,16 +204,14 @@ function JobEditor({ job, onSaved }: { job: Job | null; onSaved: (job: Job) => v
             </Field>
             {isCommand ? (
               <>
-                <Field label="Directory" error={fields.repoPath} hint="Absolute path the command runs in. It doesn't need to be a git repository.">
+                <Field label="Directory" error={fields.repoPath} hint="Directory the command runs in. It doesn't need to be a git repository.">
                   {(p) => (
-                    <input
+                    <PathPicker
                       {...p}
-                      className="field font-mono text-[13px]"
+                      mode="directory"
                       value={draft.repoPath}
-                      onChange={(e) => set("repoPath", e.target.value)}
+                      onChange={(value) => set("repoPath", value)}
                       placeholder="/Users/me/local_code/backups"
-                      spellCheck={false}
-                      autoCapitalize="off"
                     />
                   )}
                 </Field>
@@ -241,17 +240,15 @@ function JobEditor({ job, onSaved }: { job: Job | null; onSaved: (job: Job) => v
               </>
             ) : (
               <>
-            <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_180px]">
-              <Field label="Repository" error={fields.repoPath} hint="Absolute path to a local git checkout.">
+            <div className="grid items-start gap-4 sm:grid-cols-[minmax(0,1fr)_180px]">
+              <Field label="Repository" error={fields.repoPath} hint="Local git repository this job works on.">
                 {(p) => (
-                  <input
+                  <PathPicker
                     {...p}
-                    className="field font-mono text-[13px]"
+                    mode="repo"
                     value={draft.repoPath}
-                    onChange={(e) => set("repoPath", e.target.value)}
+                    onChange={(value) => set("repoPath", value)}
                     placeholder="/Users/me/local_code/model-gateway"
-                    spellCheck={false}
-                    autoCapitalize="off"
                   />
                 )}
               </Field>

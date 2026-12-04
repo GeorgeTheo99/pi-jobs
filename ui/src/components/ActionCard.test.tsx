@@ -15,11 +15,12 @@ const action = (overrides: Partial<ChatAction>): ChatAction => ({
   ...overrides,
 });
 
-test("a proposed risky change shows its exact before and after, and applies or dismisses on a click", () => {
+test("a proposed risky short change shows humanized label, before and after inline, and applies or dismisses", () => {
   const onDecide = vi.fn();
   render(<ActionCard action={action({})} busy={false} onDecide={onDecide} />);
   expect(screen.getByText("Review carefully")).toBeTruthy();
-  expect(screen.getByText("checkCommand")).toBeTruthy();
+  expect(screen.getByText('Change job #3 "Nightly": Check command')).toBeTruthy();
+  expect(screen.getByText("Check command")).toBeTruthy();
   expect(screen.getByText("(none)")).toBeTruthy();
   expect(screen.getByText("npm test")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Apply" }));
@@ -42,15 +43,111 @@ test("a decided action shows its outcome and a new token once, without buttons",
   expect(screen.queryByRole("button", { name: "Apply" })).toBeNull();
 });
 
-test("a new job's fields show without a before", () => {
+test("a new job's fields render with human-readable labels and values, with long code collapsed by default", () => {
+  const script = ["cd ~/srv/app", "python3 - <<'PY'", "print('hello')", "PY"].join("\n");
   render(
     <ActionCard
-      action={action({ type: "create_job", title: 'Create job "Docs"', risky: false, changes: [{ field: "name", before: null, after: "Docs" }, { field: "pushBranch", before: null, after: false }] })}
+      action={action({
+        type: "create_job",
+        title: 'Create job "Docs"',
+        summary: "Checks for doc drift every morning.",
+        risky: false,
+        changes: [
+          { field: "name", before: null, after: "Docs" },
+          { field: "schedule", before: null, after: "0 9 * * *" },
+          { field: "pushBranch", before: null, after: false },
+          { field: "watchCommand", before: null, after: script },
+        ],
+      })}
       busy={false}
       onDecide={() => {}}
     />,
   );
+  expect(screen.getByText("Checks for doc drift every morning.")).toBeTruthy();
+  expect(screen.getByText("Daily 9:00 (0 9 * * *)")).toBeTruthy();
+  expect(screen.getByText("Off")).toBeTruthy();
   expect(screen.queryByText("(none)")).toBeNull();
-  expect(screen.getByText("false")).toBeTruthy();
-  expect(screen.queryByText("Review carefully")).toBeNull();
+  expect(screen.queryByText(/print\('hello'\)/)).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: /Watch command/ }));
+  expect(screen.getByText(/print\('hello'\)/)).toBeTruthy();
+});
+
+test("updating a long script collapses to diff stats and lets the owner inspect diff or full code", () => {
+  const before = ["line 1", "line 2", "line 3", "line 4", "line 5", "old_call()"].join("\n");
+  const after = ["line 1", "line 2", "line 3", "line 4", "line 5", "new_call()", "extra_step()"].join("\n");
+  render(
+    <ActionCard
+      action={action({
+        title: 'Change job #12 "Gateway": watchCommand',
+        changes: [{ field: "watchCommand", before, after }],
+      })}
+      busy={false}
+      onDecide={() => {}}
+    />,
+  );
+
+  expect(screen.getByText('Change job #12 "Gateway": Watch command')).toBeTruthy();
+  expect(screen.getByText("+2")).toBeTruthy();
+  expect(screen.getByText("−1")).toBeTruthy();
+  // Code is collapsed by default.
+  expect(screen.queryByText(/new_call/)).toBeNull();
+
+  // Expanding shows the diff by default, omitting distant unchanged lines.
+  fireEvent.click(screen.getByRole("button", { name: /Watch command/ }));
+  expect(screen.getByText(/old_call\(\)/)).toBeTruthy();
+  expect(screen.getByText(/new_call\(\)/)).toBeTruthy();
+  expect(screen.getByText(/unchanged line/)).toBeTruthy();
+
+  // Switching to Full code shows the complete updated script.
+  fireEvent.click(screen.getByRole("button", { name: "Full code" }));
+  expect(screen.getByText(/line 1/)).toBeTruthy();
+  expect(screen.getByText(/extra_step\(\)/)).toBeTruthy();
+});
+
+test("a long follow-up message shows a readable preview and expands on click", () => {
+  const longMessage =
+    "The retirement of qwen3.8-max-fw left its replacement off: Qwen4 Max is not in GET /models, so nothing replaced it. Turn the replacement on now following steps 2 to 5, wait for each route test, undo if none passed, and report the new shortcut and undo instructions cleanly.";
+  render(
+    <ActionCard
+      action={action({
+        type: "follow_up",
+        title: `Message run #45 of job #12 "Gateway"'s item`,
+        risky: false,
+        changes: [{ field: "instructions", before: null, after: longMessage }],
+      })}
+      busy={false}
+      onDecide={() => {}}
+    />,
+  );
+
+  expect(screen.getByText('Message run #45 · job #12 "Gateway"')).toBeTruthy();
+  expect(screen.queryByText(/undo instructions cleanly/)).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "Show full message" }));
+  expect(screen.getByText(longMessage)).toBeTruthy();
+});
+
+test("an applied card keeps its details tucked behind a Details toggle", () => {
+  render(
+    <ActionCard
+      action={action({
+        type: "follow_up",
+        title: `Message run #45 of job #12 "Gateway"'s item`,
+        risky: false,
+        status: "applied",
+        result: "Started run #48",
+        changes: [{ field: "instructions", before: null, after: "Enable Qwen4 Max." }],
+      })}
+      busy={false}
+      onDecide={() => {}}
+    />,
+  );
+
+  expect(screen.getByText("Applied")).toBeTruthy();
+  expect(screen.getByText("Started run #48")).toBeTruthy();
+  expect(screen.queryByText("Enable Qwen4 Max.")).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "Details" }));
+  expect(screen.getByText("Enable Qwen4 Max.")).toBeTruthy();
 });

@@ -214,6 +214,8 @@ export interface ChatAction {
   type: string;
   args: Record<string, unknown>;
   title: string;
+  /** Optional plain-English summary written by the agent for the owner. */
+  summary?: string;
   /** Exact before/after values of what it changes. */
   changes: { field: string; before: unknown; after: unknown }[];
   /** Shown in full and applied one at a time, never with Apply all. */
@@ -321,6 +323,30 @@ export interface SchedulePreview {
   valid: boolean;
   error: string | null;
   next: string[];
+}
+
+export interface RepoOption {
+  path: string;
+  label: string;
+}
+
+export interface RepoList {
+  repos: RepoOption[];
+  roots: string[];
+}
+
+export interface DirectoryEntry {
+  name: string;
+  path: string;
+  isGit: boolean;
+}
+
+export interface DirectoryListing {
+  path: string;
+  parent: string | null;
+  isGit: boolean;
+  roots: { label: string; path: string }[];
+  entries: DirectoryEntry[];
 }
 
 export class ApiError extends Error {
@@ -445,6 +471,9 @@ export const api = {
   testNotification: () => request<{ ok: boolean; error: string | null }>("POST", "/api/settings/notify-test"),
   schedulePreview: (expression: string) =>
     request<SchedulePreview>("GET", `/api/schedule-preview?expression=${encodeURIComponent(expression)}`),
+  repos: () => request<RepoList>("GET", "/api/repos"),
+  dirs: (dirPath?: string) =>
+    request<DirectoryListing>("GET", dirPath ? `/api/dirs?path=${encodeURIComponent(dirPath)}` : "/api/dirs"),
 };
 
 export const isActive = (status: RunStatus) =>

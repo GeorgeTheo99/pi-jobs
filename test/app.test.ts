@@ -687,3 +687,18 @@ test("Pi's model aliases are listed live and accepted as \"pi:<alias>\" for jobs
   assert.equal(badChat.status, 400);
   assert.match(badChat.json.fields.agent, /no model alias "gone"/);
 });
+
+test("GET /api/repos and GET /api/dirs list repositories and directories for the UI picker", async (t) => {
+  const app = await startApp(t);
+  const repos = await app.call("GET", "/api/repos");
+  assert.equal(repos.status, 200);
+  assert.ok(repos.json.repos.some((r: { path: string }) => r.path === app.repo));
+
+  const dirs = await app.call("GET", `/api/dirs?path=${encodeURIComponent(app.root)}`);
+  assert.equal(dirs.status, 200);
+  assert.equal(dirs.json.path, app.root);
+  assert.ok(dirs.json.entries.some((e: { path: string; isGit: boolean }) => e.path === app.repo && e.isGit));
+
+  const missing = await app.call("GET", `/api/dirs?path=${encodeURIComponent(path.join(app.root, "nope"))}`);
+  assert.equal(missing.status, 404);
+});

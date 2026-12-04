@@ -93,7 +93,7 @@ test("a chat replies with action cards; applying one goes through the API and re
   const created = await app.call("POST", "/api/chats", {
     jobId: job.id,
     message: actions([
-      { type: "update_job", jobId: job.id, changes: { schedule: "0 7 * * *" } },
+      { type: "update_job", jobId: job.id, summary: "Run every morning at 7:00.", changes: { schedule: "0 7 * * *" } },
       { type: "update_job", jobId: job.id, changes: { checkCommand: "npm test" } },
       { type: "launch_rockets" },
       { type: "run_job", jobId: 99 },
@@ -119,6 +119,9 @@ test("a chat replies with action cards; applying one goes through the API and re
   );
   assert.deepEqual(turn.actions[0]!.changes, [{ field: "schedule", before: "", after: "0 7 * * *" }]);
   assert.equal(turn.actions[0]!.title, `Change job #${job.id} "Nightly": schedule`);
+  assert.equal(turn.actions[0]!.summary, "Run every morning at 7:00.");
+  assert.equal("summary" in turn.actions[0]!.args, false);
+  assert.equal(turn.actions[1]!.summary, undefined);
 
   const prompt = readFileSync(path.join(app.chats.chatDir(created.json.id), "prompt-1.txt"), "utf8");
   assert.match(prompt, /^ACTIONS:/);

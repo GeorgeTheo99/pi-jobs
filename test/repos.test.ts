@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { test } from "node:test";
-import { remoteKeys, resolveCheckout } from "../src/repos.ts";
+import { listDirectory, listRepos, remoteKeys, resolveCheckout } from "../src/repos.ts";
 
 const HOME = "/Users/server";
 
@@ -62,4 +65,49 @@ test("the same path on different hosts is not the same repository", () => {
   assert.deepEqual(resolveCheckout(homeBare, ["git@github.com:alice/tools"]), { status: "none" });
   const srv = [{ path: "/x/r", remotes: ["ssh://git@b.example/srv/r"] }];
   assert.deepEqual(resolveCheckout(srv, ["ssh://git@a.example/srv/r"]), { status: "none" });
+});
+
+test("listRepos discovers top-level and nested git repos plus extra job paths", async (t) => {
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "pi-jobs-repos-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const root = path.join(tmp, "code");
+  const outside = path.join(tmp, "external-repo");
+  mkdirSync(path.join(root, "alpha", ".git"), { recursive: true });
+  mkdirSync(path.join(root, "group", "nested", ".git"), { recursive: true });
+  mkdirSync(path.join(root, "plain-dir"), { recursive: true });
+  mkdirSync(path.join(root, ".hidden", ".git"), { recursive: true });
+  mkdirSync(path.join(outside, ".git"), { recursive: true });
+
+  const repos = await listRepos([root], [outside]);
+  assert.deepEqual(
+    repos.map((r) => [r.label, r.path]),
+    [
+      ["alpha", path.join(root, "alpha")],
+      ["external-repo", outside],
+      ["group/nested", path.join(root, "group", "nested")],
+    ],
+  );
+});
+
+test("listDirectory lists subdirectories with git flags and root shortcuts", async (t) => {
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "pi-jobs-dirs-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const root = path.join(tmp, "code");
+  mkdirSync(path.join(root, "my-repo", ".git"), { recursive: true });
+  mkdirSync(path.join(root, "scripts"), { recursive: true });
+  mkdirSync(path.join(root, ".secret"), { recursive: true });
+  writeFileSync(path.join(root, "notes.txt"), "hi");
+
+  const listing = await listDirectory(null, [root], tmp);
+  assert.equal(listing.path, root);
+  assert.equal(listing.parent, tmp);
+  assert.equal(listing.isGit, false);
+  assert.deepEqual(listing.roots, [
+    { label: "~/code", path: root },
+    { label: "~", path: tmp },
+  ]);
+  assert.deepEqual(listing.entries, [
+    { name: "my-repo", path: path.join(root, "my-repo"), isGit: true },
+    { name: "scripts", path: path.join(root, "scripts"), isGit: false },
+  ]);
 });

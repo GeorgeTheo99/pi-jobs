@@ -14,6 +14,26 @@ export interface Checkout {
   remotes: string[];
 }
 
+export interface RepoOption {
+  path: string;
+  /** Display label relative to its root (e.g. "model-gateway" or "LanguageLearning/GreekFlow"). */
+  label: string;
+}
+
+export interface DirectoryEntry {
+  name: string;
+  path: string;
+  isGit: boolean;
+}
+
+export interface DirectoryListing {
+  path: string;
+  parent: string | null;
+  isGit: boolean;
+  roots: { label: string; path: string }[];
+  entries: DirectoryEntry[];
+}
+
 export type Resolution =
   | { status: "found"; path: string }
   | { status: "none" }
@@ -69,6 +89,116 @@ export function remoteKeys(url: string, side: "caller" | "server", home = os.hom
     keys.push(local(urlPath.replace(/^\/~(?=\/|$)/, "~")));
   }
   return keys;
+}
+
+const SKIP_DIRS = new Set(["node_modules", "dist", "build", "target", ".git"]);
+
+async function hasGitDir(dir: string): Promise<boolean> {
+  try {
+    await stat(path.join(dir, ".git"));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Git repositories under each root (up to `maxDepth` levels deep, so grouped folders like
+ * `LanguageLearning/GreekFlow` are found), plus any extra paths already used by jobs.
+ */
+export async function listRepos(roots: string[], extraPaths: string[] = [], maxDepth = 2): Promise<RepoOption[]> {
+  const seen = new Set<string>();
+  const repos: RepoOption[] = [];
+
+  const walk = async (root: string, dir: string, depth: number): Promise<void> => {
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+      if (entry.name.startsWith(".") || SKIP_DIRS.has(entry.name)) continue;
+      const full = path.join(dir, entry.name);
+      if (seen.has(full)) continue;
+      if (await hasGitDir(full)) {
+        seen.add(full);
+        repos.push({ path: full, label: path.relative(root, full) || path.basename(full) });
+      } else if (depth < maxDepth) {
+        await walk(root, full, depth + 1);
+      }
+    }
+  };
+
+  for (const root of roots) {
+    const resolved = path.resolve(root);
+    await walk(resolved, resolved, 1);
+  }
+
+  for (const raw of extraPaths) {
+    const resolved = path.resolve(raw);
+    if (seen.has(resolved)) continue;
+    if (await hasGitDir(resolved)) {
+      seen.add(resolved);
+      repos.push({ path: resolved, label: path.basename(resolved) || resolved });
+    }
+  }
+
+  return repos.sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }));
+}
+
+/** Subdirectories of `target` (defaulting to the first existing root or home), for the UI's folder browser. */
+export async function listDirectory(target: string | null, roots: string[], home = os.homedir()): Promise<DirectoryListing> {
+  const expand = (value: string) => path.resolve(home, value.replace(/^~(?=$|\/)/, home));
+  const rootShortcuts: { label: string; path: string }[] = [];
+  const seenRoots = new Set<string>();
+  const addRoot = async (candidate: string, label?: string) => {
+    const resolved = expand(candidate);
+    if (seenRoots.has(resolved)) return;
+    try {
+      if ((await stat(resolved)).isDirectory()) {
+        seenRoots.add(resolved);
+        const display = label ?? (resolved === home ? "~" : resolved.startsWith(home + path.sep) ? `~/${resolved.slice(home.length + 1)}` : resolved);
+        rootShortcuts.push({ label: display, path: resolved });
+      }
+    } catch {
+      // Ignore missing root.
+    }
+  };
+  for (const root of roots) await addRoot(root);
+  await addRoot(home, "~");
+
+  const resolvedTarget = target?.trim() ? expand(target.trim()) : (rootShortcuts[0]?.path ?? home);
+  const info = await stat(resolvedTarget);
+  if (!info.isDirectory()) throw Object.assign(new Error("Not a directory"), { code: "ENOTDIR" });
+
+  const dirents = await readdir(resolvedTarget, { withFileTypes: true });
+  const subdirs = dirents
+    .filter((entry) => (entry.isDirectory() || entry.isSymbolicLink()) && !entry.name.startsWith("."))
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+
+  const entries: DirectoryEntry[] = [];
+  for (const entry of subdirs) {
+    const full = path.join(resolvedTarget, entry.name);
+    if (entry.isSymbolicLink()) {
+      try {
+        if (!(await stat(full)).isDirectory()) continue;
+      } catch {
+        continue;
+      }
+    }
+    entries.push({ name: entry.name, path: full, isGit: await hasGitDir(full) });
+  }
+
+  const parentDir = path.dirname(resolvedTarget);
+  return {
+    path: resolvedTarget,
+    parent: parentDir === resolvedTarget ? null : parentDir,
+    isGit: await hasGitDir(resolvedTarget),
+    roots: rootShortcuts,
+    entries,
+  };
 }
 
 /** Git checkouts directly under each root, with their remote URLs. */
