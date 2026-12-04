@@ -46,6 +46,7 @@ const EMPTY_DRAFT: JobDraft = {
   promoteVerifyCommand: "",
   autoRelease: false,
   approveRuns: false,
+  proposeBeforeApproval: false,
   enabled: true,
 };
 
@@ -90,8 +91,8 @@ function JobEditor({ job, onSaved }: { job: Job | null; onSaved: (job: Job) => v
       // no agent, checks or release: drop anything set while the form was in Agent mode.
       const changes: Partial<JobDraft> =
         draft.kind === "command"
-          ? { ...draft, agent: null, baseRef: "", prompt: "", checkCommand: "", watchCommand: "", pushBranch: false, shipCommand: "", releaseInstructions: "", verifyCommand: "", promoteInstructions: "", promoteVerifyCommand: "", autoRelease: false }
-          : { ...draft, command: "" };
+          ? { ...draft, agent: null, baseRef: "", prompt: "", checkCommand: "", watchCommand: "", pushBranch: false, proposeBeforeApproval: false, shipCommand: "", releaseInstructions: "", verifyCommand: "", promoteInstructions: "", promoteVerifyCommand: "", autoRelease: false }
+          : { ...draft, command: "", proposeBeforeApproval: draft.approveRuns && draft.proposeBeforeApproval };
       delete changes.enabled;
       const saved = job ? await api.patchJob(job.id, changes) : await api.createJob({ ...draft, ...changes });
       onSaved(saved);
@@ -379,8 +380,21 @@ function JobEditor({ job, onSaved }: { job: Job | null; onSaved: (job: Job) => v
               label="Approve before running"
               hint={`Runs started by the schedule${isCommand ? " or webhook" : ", webhook or watch"} wait as Needs approval until you approve or dismiss them. Manual runs start right away.`}
               checked={draft.approveRuns}
-              onChange={(v) => set("approveRuns", v)}
+              onChange={(v) => {
+                set("approveRuns", v);
+                if (!v) set("proposeBeforeApproval", false);
+              }}
             />
+            {!isCommand && draft.approveRuns && (
+              <div className="border-l-2 border-steel/40 pl-4">
+                <ToggleRow
+                  label="Propose before approval"
+                  hint="Run the agent read-only first to triage the item and inspect the repo, then show a clear proposal of what clicking Start will do. Nothing is edited, committed or released until you approve."
+                  checked={draft.proposeBeforeApproval}
+                  onChange={(v) => set("proposeBeforeApproval", v)}
+                />
+              </div>
+            )}
           </Section>
 
           <Section title="Limits and checks">
@@ -581,7 +595,7 @@ function JobItems({ job }: { job: Job }) {
     job.schedule ? `${describeSchedule(job.schedule)}${job.nextRunAt ? `, next ${relativeTime(job.nextRunAt, now)}` : ""}` : "No schedule",
     job.watchCommand && job.watchCheckedAt ? `checked ${relativeTime(job.watchCheckedAt, now)}` : null,
     job.webhookToken ? "Webhook on" : null,
-    job.approveRuns ? "Runs wait for approval" : null,
+    job.approveRuns ? (job.proposeBeforeApproval ? "Proposes before approval" : "Runs wait for approval") : null,
     job.kind === "command" ? `Command in ${job.repoPath}` : `${agentLabel(job.effectiveAgent)} on ${job.repoPath} from ${job.baseRef}`,
   ].filter(Boolean);
   return (

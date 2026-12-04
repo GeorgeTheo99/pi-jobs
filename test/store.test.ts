@@ -37,7 +37,7 @@ test("a job's streak of failed scheduled runs counts each run by its last attemp
   const store = new Store(":memory:");
   t.after(() => store.close());
   const input = { name: "j", kind: "command", command: "true", repoPath: "/r", baseRef: "", prompt: "", agent: null, schedule: "0 * * * *", timeoutMinutes: 5,
-    checkCommand: null, pushBranch: false, catchUp: true, retries: 1, watchCommand: null, approveRuns: false, shipCommand: null, releaseInstructions: null,
+    checkCommand: null, pushBranch: false, catchUp: true, retries: 1, watchCommand: null, approveRuns: false, proposeBeforeApproval: false, shipCommand: null, releaseInstructions: null,
     verifyCommand: null, promoteInstructions: null, promoteVerifyCommand: null, autoRelease: false, enabled: true } as const;
   const job = store.createJob(input, null);
   const other = store.createJob(input, null);
@@ -80,7 +80,7 @@ test("runs from before items were stored get their item from the run they retry 
   const first = new Store(file);
   const job = first.createJob(
     { name: "j", kind: "agent", command: null, repoPath: dir, baseRef: "main", prompt: "p", agent: null, schedule: null, timeoutMinutes: 5, checkCommand: null,
-      pushBranch: false, catchUp: true, retries: 0, watchCommand: null, approveRuns: false, shipCommand: null, releaseInstructions: null, verifyCommand: null, promoteInstructions: null, promoteVerifyCommand: null, autoRelease: false, enabled: true },
+      pushBranch: false, catchUp: true, retries: 0, watchCommand: null, approveRuns: false, proposeBeforeApproval: false, shipCommand: null, releaseInstructions: null, verifyCommand: null, promoteInstructions: null, promoteVerifyCommand: null, autoRelease: false, enabled: true },
     null,
   );
   const root = first.createRun(job.id, "watch", "pi", null);

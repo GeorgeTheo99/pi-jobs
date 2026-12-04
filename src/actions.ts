@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { isBuiltinAgent } from "./agents.ts";
 import { MAX_BULK_ITEMS, closableWork, itemHeadCommit, promotableStage } from "./items.ts";
 import { parseVerdict, summarizePayload } from "./report.ts";
-import type { ChatAction, Job, Run, Settings, Store } from "./store.ts";
+import { NON_WORK_MODES, type ChatAction, type Job, type Run, type Settings, type Store } from "./store.ts";
 
 /**
  * What a chat's agent may propose. Each action is one call to pi-jobs' own API, made only when the
@@ -42,6 +42,7 @@ const JOB_FIELDS = [
   "pushBranch",
   "watchCommand",
   "approveRuns",
+  "proposeBeforeApproval",
   "shipCommand",
   "releaseInstructions",
   "verifyCommand",
@@ -130,6 +131,7 @@ export function jobBody(job: Job): Record<JobField, unknown> {
     pushBranch: job.pushBranch,
     watchCommand: job.watchCommand ?? "",
     approveRuns: job.approveRuns,
+    proposeBeforeApproval: job.proposeBeforeApproval,
     shipCommand: job.shipCommand ?? "",
     releaseInstructions: job.releaseInstructions ?? "",
     verifyCommand: job.verifyCommand ?? "",
@@ -442,7 +444,7 @@ const DEFINITIONS: Record<string, Definition> = {
     request(args, store) {
       // Closing acts on the item's newest work, as in the UI.
       const runs = store.itemRuns(findRun(args, store).itemId);
-      const work = runs.filter((r) => r.mode !== "ask").at(-1) ?? runs.at(-1)!;
+      const work = runs.filter((r) => !NON_WORK_MODES.includes(r.mode)).at(-1) ?? runs.at(-1)!;
       return { method: "POST", path: `/api/runs/${work.id}/closed`, body: { value: boolArg(args, "closed", true) } };
     },
     outcome: (_response, args) => ({ text: boolArg(args, "closed", true) ? "Closed the item" : "Reopened the item" }),

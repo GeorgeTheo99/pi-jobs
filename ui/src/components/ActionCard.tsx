@@ -41,6 +41,7 @@ const FIELD_META: Record<string, FieldMeta> = {
   pushBranch: { label: "Push result branch", kind: "scalar" },
   watchCommand: { label: "Watch command", kind: "code", mono: true },
   approveRuns: { label: "Approve before running", kind: "scalar" },
+  proposeBeforeApproval: { label: "Propose before approval", kind: "scalar" },
   shipCommand: { label: "Release script", kind: "code", mono: true },
   releaseInstructions: { label: "Release instructions", kind: "prose" },
   verifyCommand: { label: "Verify command", kind: "code", mono: true },

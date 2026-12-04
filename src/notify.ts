@@ -4,7 +4,7 @@ import type { Config } from "./config.ts";
 import { withoutSessionEnv, signalGroup } from "./process.ts";
 import { autoReleaseBlocker } from "./items.ts";
 import { extractFailureReason, parseVerdict, summaryHeadline } from "./report.ts";
-import type { Job, Run, Store, Streak } from "./store.ts";
+import { NON_WORK_MODES, type Job, type Run, type Store, type Streak } from "./store.ts";
 
 const NOTIFY_TIMEOUT_MS = 30_000;
 
@@ -39,7 +39,7 @@ function newDayOfFailures(streak: Streak, run: Run): boolean {
  * failure and then once a day, not at every run, and says when it works again.
  */
 export function finishedNotification(run: Run, job: Job | null, retrying: boolean, streak: Streak | null = null): Notification | null {
-  if (run.mode === "ask" || retrying || run.status === "canceled") return null;
+  if (NON_WORK_MODES.includes(run.mode) || retrying || run.status === "canceled") return null;
   const name = job?.name ?? `Job #${run.jobId}`;
   const headline = summaryHeadline(run.summary) ?? "";
   const base = { path: `/runs/${run.id}`, jobId: run.jobId, runId: run.id };

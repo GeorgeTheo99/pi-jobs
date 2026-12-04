@@ -68,6 +68,7 @@ export async function validateJob(request: Record<string, unknown>, settings: Se
     for (const key of agentOnly) if (text(key)) fields[key] = "Command jobs don't use this";
     if (body.pushBranch === true) fields.pushBranch = "Command jobs don't use this";
     if (body.autoRelease === true) fields.autoRelease = "Command jobs don't use this";
+    if (body.proposeBeforeApproval === true) fields.proposeBeforeApproval = "Command jobs don't use this";
     if (body.agent != null) fields.agent = "Command jobs don't use an agent";
   }
 
@@ -149,6 +150,7 @@ export async function validateJob(request: Record<string, unknown>, settings: Se
     retries,
     watchCommand,
     approveRuns: body.approveRuns === true,
+    proposeBeforeApproval: !isCommand && body.approveRuns === true && body.proposeBeforeApproval === true,
     shipCommand,
     releaseInstructions,
     verifyCommand,

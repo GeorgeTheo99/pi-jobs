@@ -1,11 +1,11 @@
-import { Check, ChevronDown, ChevronRight, CornerDownRight, LoaderCircle } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, CornerDownRight, LoaderCircle, Sparkles } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { ErrorNote } from "@/components/ui";
 import { agentLabel, api, isReleaseMode, type Job } from "@/lib/api";
 import { relativeTime, repoName, runDelaySummary } from "@/lib/format";
 import { commonFailure, failureText, isGroup, type ItemGroup } from "@/lib/inbox";
-import { ITEM_STATE_LABELS, canClose, isPastFailure, itemFields, itemRun, itemTitle, type Item, type ItemState } from "@/lib/items";
+import { ITEM_STATE_LABELS, canClose, isPastFailure, itemFields, itemRun, itemTitle, latestProposal, type Item, type ItemState } from "@/lib/items";
 import { VERDICT_LABELS } from "@/lib/report";
 import { useNow } from "@/lib/usePoll";
 
@@ -25,6 +25,8 @@ const PILL_CLASSES: Record<ItemState, string> = {
 /** An item's state ("Ready to review", "Released"), with what its report concluded as a chip beside it. */
 export function ItemPill({ item }: { item: Item }) {
   const failedRelease = item.state === "failed" && isReleaseMode(item.latestWork.mode);
+  const proposing =
+    item.state === "running" && item.runs.some((r) => r.mode === "propose" && (r.status === "queued" || r.status === "running"));
   const verdict = (item.state === "review" || item.state === "closed") && item.verdict !== "unknown" ? VERDICT_LABELS[item.verdict] : null;
   return (
     <span className="inline-flex flex-wrap items-center gap-1.5">
@@ -34,7 +36,9 @@ export function ItemPill({ item }: { item: Item }) {
         ) : (
           <span aria-hidden className="size-1.5 rounded-full bg-current" />
         )}
-        {failedRelease
+        {proposing
+          ? "Preparing proposal"
+          : failedRelease
           ? item.latestWork.stage === "production"
             ? "Promote failed"
             : "Release failed"
@@ -159,10 +163,10 @@ function Tick({ checked, partial = false, label, onChange }: { checked: boolean;
 /** A card for an item waiting on the owner, with the decision's buttons on it. */
 export function WaitingCard({ item, job, onChanged, selection }: { item: Item; job: Job | undefined; onChanged: () => void; selection?: Selection }) {
   const now = useNow(30_000);
-  const [busy, setBusy] = useState<"approve" | "dismiss" | "close" | null>(null);
+  const [busy, setBusy] = useState<"approve" | "dismiss" | "close" | "propose" | null>(null);
   const [error, setError] = useState<Error | null>(null);
   const run = itemRun(item);
-  const act = async (kind: "approve" | "dismiss" | "close", action: () => Promise<unknown>) => {
+  const act = async (kind: "approve" | "dismiss" | "close" | "propose", action: () => Promise<unknown>) => {
     setBusy(kind);
     setError(null);
     try {
@@ -178,6 +182,10 @@ export function WaitingCard({ item, job, onChanged, selection }: { item: Item; j
   const paused = job?.enabled === false;
   const failed = item.state === "failed";
   const failedRelease = failed && isReleaseMode(item.latestWork.mode);
+  const proposal = item.state === "approval" ? latestProposal(item) : null;
+  const proposalHeadline = proposal?.status === "succeeded" ? proposal.summaryHeadline : null;
+  const proposalFailed = proposal && (proposal.status === "failed" || proposal.status === "timed_out");
+  const canPropose = item.state === "approval" && run.mode !== "command" && job?.kind !== "command" && !proposalHeadline;
   const detail = failed ? failureText(item) : item.state === "approval" ? null : run.summaryHeadline;
   const title = itemTitle(item, job?.name);
   return (
@@ -196,6 +204,20 @@ export function WaitingCard({ item, job, onChanged, selection }: { item: Item; j
         <span className="line-clamp-3 text-[15px] leading-snug font-semibold text-bone group-hover:text-amber">{title}</span>
         <ItemMeta item={item} job={job} now={now} />
       </Link>
+      {proposalHeadline && (
+        <Link
+          to={`/runs/${run.id}`}
+          className="grid gap-1 rounded-[9px] border border-amber/30 bg-amber/5 px-3 py-2 text-[13px] leading-relaxed text-bone hover:border-amber/50"
+        >
+          <span className="text-[11px] font-bold tracking-wider text-amber uppercase">Agent proposal</span>
+          <span className="line-clamp-3">{proposalHeadline}</span>
+        </Link>
+      )}
+      {proposalFailed && (
+        <p className="text-[12.5px] text-fog">
+          Couldn't prepare a proposal ({proposal.error ?? "failed"}). Open to retry or start anyway.
+        </p>
+      )}
       {detail && <p className={`line-clamp-2 text-[13px] leading-relaxed ${failed ? "text-red" : "text-fog"}`}>{detail}</p>}
       <ErrorNote error={error} />
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -210,12 +232,23 @@ export function WaitingCard({ item, job, onChanged, selection }: { item: Item; j
               ? "The release didn't finish: check what it did before releasing again"
               : WAITING_NOTES[item.state]}
         </span>
-        <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto">
+        <div className="flex w-full flex-wrap justify-end gap-2 sm:w-auto">
           {item.state === "approval" ? (
             <>
               <button type="button" className="btn btn-ghost" disabled={busy !== null} onClick={() => void act("dismiss", () => api.cancelRun(run.id))}>
                 {busy === "dismiss" ? "Dismissing…" : "Dismiss"}
               </button>
+              {canPropose && (
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  disabled={busy !== null}
+                  onClick={() => void act("propose", () => api.proposeRun(run.id))}
+                >
+                  <Sparkles aria-hidden className="size-3.5" />
+                  {busy === "propose" ? "Reviewing…" : "Review first"}
+                </button>
+              )}
               <button
                 type="button"
                 className="btn btn-primary"

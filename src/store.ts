@@ -7,11 +7,15 @@ import { AGENT_ID_PATTERN, AGENT_PRESETS, BUILTIN_AGENT_IDS, agentCommand, type 
 export type Trigger = "manual" | "schedule" | "webhook" | "watch";
 /**
  * A change run may commit to a branch; an ask run only answers, and its checkout is discarded. A
- * release: a "release" run has the agent release the item's result by the job's release instructions,
- * a "ship" run runs the job's release script (shipCommand, no agent) on it. A command run runs a
- * command job's shell command in its directory: no agent, worktree or branch.
+ * propose run reviews an item read-only before approval and writes a proposal of what Start will do;
+ * its checkout is discarded. A release: a "release" run has the agent release the item's result by
+ * the job's release instructions, a "ship" run runs the job's release script (shipCommand, no agent)
+ * on it. A command run runs a command job's shell command in its directory: no agent, worktree or
+ * branch.
  */
-export type RunMode = "change" | "ask" | "ship" | "release" | "command";
+export type RunMode = "change" | "ask" | "propose" | "ship" | "release" | "command";
+/** Read-only auxiliary runs that never produce work commits or change an item's verdict. */
+export const NON_WORK_MODES: readonly RunMode[] = ["ask", "propose"];
 /** Runs that release an item, by its agent or its release script. */
 export const RELEASE_MODES: readonly RunMode[] = ["ship", "release"];
 /**
@@ -58,6 +62,8 @@ export interface JobInput {
   watchCommand: string | null;
   /** Runs started by the schedule, webhook or watch wait for approval; manual runs never do. */
   approveRuns: boolean;
+  /** When approveRuns is on, run the agent read-only first to write a proposal of what Start will do. */
+  proposeBeforeApproval: boolean;
   /**
    * The release script (merge, release, deploy: whatever the repository's own script does), run on
    * an item's result when the owner releases it, or by autoRelease. Exclusive with releaseInstructions.
@@ -157,7 +163,7 @@ export interface Run {
 }
 
 export type RunPatch = Partial<
-  Omit<Run, "id" | "jobId" | "trigger" | "payload" | "attempt" | "retryOf" | "notBefore" | "followUpOf" | "instructions" | "stage" | "itemId" | "createdAt">
+  Omit<Run, "id" | "jobId" | "trigger" | "payload" | "attempt" | "retryOf" | "notBefore" | "followUpOf" | "stage" | "itemId" | "createdAt">
 >;
 
 export const DEFAULT_RETRIES = 2;
@@ -385,6 +391,7 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ["runs", "delayed_reason", "TEXT"],
   ["runs", "awake_ms", "INTEGER"],
   ["runs", "auto_release_note", "TEXT"],
+  ["jobs", "propose_before_approval", "INTEGER NOT NULL DEFAULT 0"],
 ];
 
 type Row = Record<string, SQLInputValue>;
@@ -393,6 +400,7 @@ const RUN_COLUMNS: Record<keyof RunPatch, string> = {
   status: "status",
   mode: "mode",
   agent: "agent",
+  instructions: "instructions",
   requestedBy: "requested_by",
   summary: "summary",
   sessionId: "session_id",
@@ -463,6 +471,7 @@ function toJob(row: Row): Job {
     promoteInstructions: (row.promote_instructions as string | null) ?? null,
     promoteVerifyCommand: (row.promote_verify_command as string | null) ?? null,
     approveRuns: row.approve_runs === 1,
+    proposeBeforeApproval: row.propose_before_approval === 1,
     enabled: row.enabled === 1,
     lastFiredAt: (row.last_fired_at as string | null) ?? null,
     watchCheckedAt: (row.watch_checked_at as string | null) ?? null,
@@ -517,7 +526,10 @@ function toRun(row: Row): Run {
     followUpOf: num(row.follow_up_of),
     instructions: (row.instructions as string | null) ?? null,
     summary: (row.summary as string | null) ?? null,
-    mode: row.mode === "ask" || row.mode === "ship" || row.mode === "release" || row.mode === "command" ? row.mode : "change",
+    mode:
+      row.mode === "ask" || row.mode === "propose" || row.mode === "ship" || row.mode === "release" || row.mode === "command"
+        ? row.mode
+        : "change",
     stage: row.stage === "staging" || row.stage === "production" ? row.stage : null,
     itemId: Number(row.item_id ?? row.id),
     sessionId: (row.session_id as string | null) ?? null,
@@ -673,10 +685,10 @@ export class Store {
     const result = this.db
       .prepare(
         `INSERT INTO jobs (name, kind, command, repo_path, base_ref, prompt, agent, schedule, webhook_token,
-           timeout_minutes, check_command, push_branch, catch_up, retries, watch_command, approve_runs, ship_command,
+           timeout_minutes, check_command, push_branch, catch_up, retries, watch_command, approve_runs, propose_before_approval, ship_command,
            release_instructions, verify_command, promote_instructions, promote_verify_command, auto_release, enabled,
            created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.name,
@@ -695,6 +707,7 @@ export class Store {
         input.retries,
         input.watchCommand,
         input.approveRuns ? 1 : 0,
+        input.proposeBeforeApproval ? 1 : 0,
         input.shipCommand,
         input.releaseInstructions,
         input.verifyCommand,
@@ -713,7 +726,7 @@ export class Store {
       .prepare(
         `UPDATE jobs SET name = ?, kind = ?, command = ?, repo_path = ?, base_ref = ?, prompt = ?, agent = ?, schedule = ?,
            webhook_token = ?, timeout_minutes = ?, check_command = ?, push_branch = ?, catch_up = ?, retries = ?,
-           watch_command = ?, approve_runs = ?, ship_command = ?, release_instructions = ?, verify_command = ?,
+           watch_command = ?, approve_runs = ?, propose_before_approval = ?, ship_command = ?, release_instructions = ?, verify_command = ?,
            promote_instructions = ?, promote_verify_command = ?, auto_release = ?, enabled = ?,
            updated_at = ?
          WHERE id = ?`,
@@ -735,6 +748,7 @@ export class Store {
         input.retries,
         input.watchCommand,
         input.approveRuns ? 1 : 0,
+        input.proposeBeforeApproval ? 1 : 0,
         input.shipCommand,
         input.releaseInstructions,
         input.verifyCommand,
@@ -804,6 +818,17 @@ export class Store {
     const id = Number(result.lastInsertRowid);
     this.db.prepare("UPDATE runs SET item_id = id WHERE id = ?").run(id);
     return this.getRun(id)!;
+  }
+
+  /** Queues a read-only triage/proposal run for a run waiting on approval, in the same item. */
+  createProposal(target: Run, agent: AgentId, trigger: Trigger = target.trigger): Run {
+    const result = this.db
+      .prepare(
+        `INSERT INTO runs (job_id, trigger, status, agent, payload, follow_up_of, mode, item_id, created_at)
+         VALUES (?, ?, 'queued', ?, ?, ?, 'propose', ?, ?)`,
+      )
+      .run(target.jobId, trigger, agent, target.payload, target.id, target.itemId, now());
+    return this.getRun(Number(result.lastInsertRowid))!;
   }
 
   /** Queues a run that continues `of` (a finished run) with new instructions, keeping its payload and item. */

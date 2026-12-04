@@ -112,9 +112,24 @@ export function runRoutes(ctx: AppContext): Route[] {
       /^\/api\/runs\/(\d+)\/approve$/,
       async (req, [id]) => {
         if (!store.getRun(Number(id))) throw new HttpError(404, "Run not found");
-        const run = runner.approve(Number(id), ctx.sessions.get(req)?.name);
+        const body = await readJson(req);
+        const instructions = typeof body.instructions === "string" ? body.instructions.trim() : "";
+        if (instructions.length > MAX_INSTRUCTIONS) {
+          throw new HttpError(400, "Fix the highlighted fields", { instructions: `Keep it under ${MAX_INSTRUCTIONS} characters` });
+        }
+        const run = runner.approve(Number(id), ctx.sessions.get(req)?.name, instructions || null);
         if (!run) throw new HttpError(409, "This run isn't waiting for approval");
         return run;
+      },
+    ],
+    [
+      "POST",
+      /^\/api\/runs\/(\d+)\/propose$/,
+      async (_req, [id]) => {
+        if (!store.getRun(Number(id))) throw new HttpError(404, "Run not found");
+        const proposal = runner.propose(Number(id));
+        if (!proposal) throw new HttpError(409, "This run isn't waiting for approval");
+        return proposal;
       },
     ],
     [

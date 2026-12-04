@@ -47,6 +47,7 @@ export function setup(options: Partial<RunnerOptions> = {}) {
     retries: 0,
     watchCommand: null,
     approveRuns: false,
+    proposeBeforeApproval: false,
     shipCommand: null,
     releaseInstructions: null,
     verifyCommand: null,

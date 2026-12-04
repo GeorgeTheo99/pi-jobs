@@ -59,7 +59,7 @@ export type Trigger = "manual" | "schedule" | "webhook" | "watch";
  * ship run runs the job's ship command (no agent) on the item's result; a release run has the agent
  * release it by the job's release instructions.
  */
-export type RunMode = "change" | "ask" | "ship" | "release" | "command";
+export type RunMode = "change" | "ask" | "propose" | "ship" | "release" | "command";
 /** An agent job runs a coding agent in a worktree; a command job runs a shell command in a directory. */
 export type JobKind = "agent" | "command";
 /** Runs that release an item: its agent, or its release script ("ship"). */
@@ -174,6 +174,7 @@ export interface Job {
   retries: number;
   watchCommand: string | null;
   approveRuns: boolean;
+  proposeBeforeApproval: boolean;
   /** The release script run on an item's result; null without one. */
   shipCommand: string | null;
   /** What the agent follows to release an item's result; null when it doesn't. */
@@ -215,6 +216,7 @@ export interface JobDraft {
   retries: number;
   watchCommand: string;
   approveRuns: boolean;
+  proposeBeforeApproval: boolean;
   shipCommand: string;
   releaseInstructions: string;
   verifyCommand: string;
@@ -465,7 +467,9 @@ export const api = {
   run: (id: number) => request<Run>("GET", `/api/runs/${id}`),
   log: (id: number, offset: number) => request<LogChunk>("GET", `/api/runs/${id}/log?offset=${offset}`),
   cancelRun: (id: number) => request<Run>("POST", `/api/runs/${id}/cancel`),
-  approveRun: (id: number) => request<Run>("POST", `/api/runs/${id}/approve`),
+  approveRun: (id: number, instructions?: string) =>
+    request<Run>("POST", `/api/runs/${id}/approve`, instructions?.trim() ? { instructions: instructions.trim() } : {}),
+  proposeRun: (id: number) => request<Run>("POST", `/api/runs/${id}/propose`),
   followUp: (id: number, instructions: string, mode: RunMode = "change") =>
     request<Run>("POST", `/api/runs/${id}/follow-up`, { instructions, mode }),
   /** Releases the run's item: the job's agent by its release instructions, or its release script. */
@@ -541,6 +545,7 @@ export function jobToDraft(job: Job): JobDraft {
     retries: job.retries,
     watchCommand: job.watchCommand ?? "",
     approveRuns: job.approveRuns,
+    proposeBeforeApproval: job.proposeBeforeApproval,
     shipCommand: job.shipCommand ?? "",
     releaseInstructions: job.releaseInstructions ?? "",
     verifyCommand: job.verifyCommand ?? "",

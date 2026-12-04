@@ -81,9 +81,18 @@ export function itemFields(run: Run): { reference: string | null; kind: string |
   return { reference: null, kind: null, receivedAt: null };
 }
 
-/** The run an item's link opens: the one waiting or running, else the newest finished one. */
+/** The run an item's link opens: an active run first, then one waiting for approval, else the newest finished one. */
 export function itemRun(item: Item): Run {
-  return item.runs.find((run) => run.status === "awaiting_approval") ?? item.latest;
+  return (
+    item.runs.find((run) => run.status === "running") ??
+    item.runs.find((run) => run.status === "awaiting_approval") ??
+    item.latest
+  );
+}
+
+/** The newest read-only pre-approval proposal run for this item, if any. */
+export function latestProposal(item: Item): Run | null {
+  return [...item.runs].reverse().find((run) => run.mode === "propose") ?? null;
 }
 
 /** Close does something for this item: it has finished, and didn't end with a release (whose outcome closing wouldn't settle). */

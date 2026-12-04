@@ -6,7 +6,7 @@ import { ItemPill } from "@/components/Items";
 import { CopyButton, Disclosure, ErrorNote, Skeleton } from "@/components/ui";
 import { agentLabel, api, isActive, type Job } from "@/lib/api";
 import { repoName, runDelaySummary } from "@/lib/format";
-import { itemFields, itemTitle, toItem, type Item } from "@/lib/items";
+import { itemFields, itemTitle, latestProposal, toItem, type Item } from "@/lib/items";
 import { splitReply } from "@/lib/report";
 import { useNow, usePoll, useRefreshOnChange } from "@/lib/usePoll";
 import { Approval } from "./Approval";
@@ -75,7 +75,10 @@ export function ItemPage() {
   const replyRun = replyIndex === -1 ? null : item.runs[replyIndex]!;
   const reply = replyRun ? splitReply(replyRun.summary ?? "").reply : null;
   // A reply written before later changes or a release may no longer say what happened.
-  const replyStale = replyRun !== null && item.runs.slice(replyIndex + 1).some((r) => r.mode !== "ask" && r.status === "succeeded");
+  const replyStale =
+    replyRun !== null &&
+    item.runs.slice(replyIndex + 1).some((r) => r.mode !== "ask" && r.mode !== "propose" && r.status === "succeeded");
+  const proposal = latestProposal(item);
   const selectedActive = isActive(run.status);
   const selectedSilent = (run.status === "failed" || run.status === "timed_out") && !run.summary;
   const latestWork = item.latestWork;
@@ -248,8 +251,10 @@ export function ItemPage() {
         <Approval
           run={waiting}
           job={job}
-          onApprove={() => void act(() => api.approveRun(waiting.id))}
+          proposal={proposal}
+          onApprove={(instructions) => void act(() => api.approveRun(waiting.id, instructions))}
           onDismiss={() => void act(() => api.cancelRun(waiting.id))}
+          onPropose={() => void act(() => api.proposeRun(waiting.id))}
         />
       )}
 

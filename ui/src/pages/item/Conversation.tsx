@@ -29,6 +29,8 @@ export function RunPill({ run }: { run: Run }) {
       ? ["Released", "pill-violet"]
       : run.mode === "ask"
       ? ["Answered", "pill-muted"]
+      : run.mode === "propose"
+      ? ["Proposal", "pill-muted"]
       : run.merged
         ? ["Merged", "pill-violet"]
         : verdict !== "unknown"
@@ -82,16 +84,22 @@ export function Turn({ run, selected, latest }: { run: Run; selected: boolean; l
           <div className="turn-label">
             {release ? <Rocket aria-hidden className="size-3.5" /> : <MessageSquare aria-hidden className="size-3.5" />}
             {/* A release may come from the job's Release automatically, not the owner. */}
-            {release ? `${run.stage === "production" ? "Promotion" : run.stage === "staging" ? "Release to staging" : "Release"}${releasedBy(run)}` : "You"} ·{" "}
-            {relativeTime(run.createdAt, now)}
+            {release
+              ? `${run.stage === "production" ? "Promotion" : run.stage === "staging" ? "Release to staging" : "Release"}${releasedBy(run)}`
+              : run.followUpOf === null
+                ? "Approved with note"
+                : "You"}{" "}
+            · {relativeTime(run.createdAt, now)}
           </div>
           <p className="text-[15px] leading-relaxed whitespace-pre-wrap text-bone">{run.instructions}</p>
         </div>
       ) : (
         <p className="text-[12px] text-fog">
-          {run.retryOf !== null
-            ? `Retry of #${run.retryOf} (attempt ${run.attempt})`
-            : `${STARTED_BY[run.trigger]} · ${relativeTime(run.createdAt, now)}`}
+          {run.mode === "propose"
+            ? `Read-only proposal before approval · ${relativeTime(run.createdAt, now)}`
+            : run.retryOf !== null
+              ? `Retry of #${run.retryOf} (attempt ${run.attempt})`
+              : `${STARTED_BY[run.trigger]} · ${relativeTime(run.createdAt, now)}`}
           {delay && <span className="ml-2 text-amber">· {delay}</span>}
         </p>
       )}

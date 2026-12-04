@@ -1,0 +1,119 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import type { Job, Run } from "@/lib/api";
+import { Approval } from "./Approval";
+
+const baseRun = (overrides: Partial<Run> = {}): Run => ({
+  id: 51,
+  jobId: 6,
+  trigger: "watch",
+  status: "awaiting_approval",
+  agent: "pi:claude",
+  payload: JSON.stringify({ reference: "MY-7F3E455F", description: "Should be able to see attachments" }),
+  attempt: 1,
+  retryOf: null,
+  notBefore: null,
+  followUpOf: null,
+  instructions: null,
+  mode: "change",
+  stage: null,
+  itemId: 51,
+  sessionId: null,
+  repliedAt: null,
+  closedAt: null,
+  branch: null,
+  worktree: null,
+  baseCommit: null,
+  headCommit: null,
+  commits: null,
+  exitCode: null,
+  checkStatus: null,
+  pushedTo: null,
+  stillToShip: null,
+  scheduledFor: null,
+  caughtUp: false,
+  delayedReason: null,
+  awakeMs: null,
+  autoReleaseNote: null,
+  error: null,
+  createdAt: "2026-12-04T20:02:23.000Z",
+  startedAt: null,
+  finishedAt: null,
+  ...overrides,
+});
+
+const baseJob: Job = {
+  id: 6,
+  name: "Support triage (Myai)",
+  kind: "agent",
+  repoPath: "/Users/me/local_code/my-ai",
+  baseRef: "main",
+  prompt: "Handle feedback",
+  command: null,
+  agent: "pi:claude",
+  schedule: "*/15 * * * *",
+  webhookToken: null,
+  timeoutMinutes: 60,
+  checkCommand: "scripts/check-changes.sh",
+  pushBranch: false,
+  catchUp: true,
+  retries: 2,
+  watchCommand: "node watch.mjs",
+  approveRuns: true,
+  proposeBeforeApproval: true,
+  shipCommand: null,
+  releaseInstructions: "Release it",
+  verifyCommand: "curl health",
+  promoteInstructions: null,
+  promoteVerifyCommand: null,
+  autoRelease: true,
+  enabled: true,
+  lastFiredAt: null,
+  watchCheckedAt: null,
+  watchError: null,
+  createdAt: "2026-12-01T00:00:00.000Z",
+  updatedAt: "2026-12-01T00:00:00.000Z",
+  effectiveAgent: "pi:claude",
+  nextRunAt: null,
+  lastRun: null,
+  webhookPath: "/api/hooks/6",
+};
+
+test("renders a ready agent proposal and passes an optional approval note to onApprove", () => {
+  const onApprove = vi.fn();
+  const onPropose = vi.fn();
+  const proposal = baseRun({
+    id: 52,
+    mode: "propose",
+    status: "succeeded",
+    followUpOf: 51,
+    summary: "**Recommend: Start — show attachment thumbnails on the downvote screen.**\n\n- Found missing AttachmentList in DownvoteView.tsx.",
+    startedAt: "2026-12-04T20:02:30.000Z",
+    finishedAt: "2026-12-04T20:03:00.000Z",
+  });
+  render(
+    <MemoryRouter>
+      <Approval run={baseRun()} job={baseJob} proposal={proposal} onApprove={onApprove} onDismiss={() => {}} onPropose={onPropose} />
+    </MemoryRouter>,
+  );
+
+  expect(screen.getByText("Agent proposal")).toBeTruthy();
+  expect(screen.getByText(/show attachment thumbnails on the downvote screen/)).toBeTruthy();
+  expect(screen.getByText(/DownvoteView\.tsx/)).toBeTruthy();
+
+  fireEvent.change(screen.getByLabelText("Optional note when starting"), { target: { value: "Keep thumbnails compact" } });
+  fireEvent.click(screen.getByRole("button", { name: "Start" }));
+  expect(onApprove).toHaveBeenCalledWith("Keep thumbnails compact");
+});
+
+test("offers Review & propose first when no proposal exists yet", () => {
+  const onPropose = vi.fn();
+  render(
+    <MemoryRouter>
+      <Approval run={baseRun()} job={baseJob} proposal={null} onApprove={() => {}} onDismiss={() => {}} onPropose={onPropose} />
+    </MemoryRouter>,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: /Review & propose first/ }));
+  expect(onPropose).toHaveBeenCalledTimes(1);
+});

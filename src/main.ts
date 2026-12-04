@@ -4,7 +4,7 @@ import { createApp } from "./app.ts";
 import { ChatRunner } from "./chat.ts";
 import { loadConfig } from "./config.ts";
 import { Notifier, finishedNotification } from "./notify.ts";
-import { summarizePayload } from "./report.ts";
+import { summarizePayload, summaryHeadline } from "./report.ts";
 import { Runner } from "./runner.ts";
 import { Scheduler } from "./scheduler.ts";
 import { RELEASE_MODES, Store } from "./store.ts";
@@ -20,12 +20,17 @@ runner.on("finished", (run, { retrying }) => {
 runner.on("awaiting", (runs) => {
   const job = store.getJob(runs[0]!.jobId);
   const first = runs[0]!;
+  const proposal = store
+    .itemRuns(first.itemId)
+    .filter((r) => r.mode === "propose" && r.status === "succeeded" && r.summary)
+    .at(-1);
+  const headline = proposal ? summaryHeadline(proposal.summary) : null;
   void notifier.send(
     runs.length === 1
       ? {
           event: "approval",
           title: `New: ${summarizePayload(first.payload) ?? job?.name ?? `run #${first.id}`}`,
-          message: `${job?.name ?? "A job"} has a run waiting for your approval.`,
+          message: headline ? headline : `${job?.name ?? "A job"} has a run waiting for your approval.`,
           path: `/runs/${first.id}`,
           jobId: first.jobId,
           runId: first.id,

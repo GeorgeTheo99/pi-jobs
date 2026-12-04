@@ -20,6 +20,7 @@ const job = (overrides: Partial<Job> = {}): Job => ({
   retries: 2,
   watchCommand: null,
   approveRuns: false,
+  proposeBeforeApproval: false,
   shipCommand: null,
   releaseInstructions: null,
   verifyCommand: null,

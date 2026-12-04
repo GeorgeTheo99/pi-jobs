@@ -1,5 +1,5 @@
 import type { RepoState } from "./changes.ts";
-import { ACTIVE_STATUSES, RELEASE_MODES, type Job, type Run, type Store } from "./store.ts";
+import { ACTIVE_STATUSES, NON_WORK_MODES, RELEASE_MODES, type Job, type Run, type Store } from "./store.ts";
 import { RELEASABLE_VERDICTS, explicitVerdict, extractFailureReason, extractFixCommand, parseVerdict, summaryHeadline, summaryVerdict, type Verdict } from "./report.ts";
 
 /**
@@ -90,7 +90,7 @@ export function itemHeadCommit(runs: Pick<Run, "mode" | "headCommit" | "commits"
  * newer staging attempt or a promotion that went out ends it.
  */
 export function promotableStage<R extends Pick<Run, "mode" | "stage" | "status">>(runs: R[]): R | null {
-  for (const run of runs.filter((r) => r.mode !== "ask").reverse()) {
+  for (const run of runs.filter((r) => !NON_WORK_MODES.includes(r.mode)).reverse()) {
     if (run.stage === "production" && run.status !== "succeeded") continue;
     return run.stage === "staging" && run.status === "succeeded" ? run : null;
   }
@@ -129,8 +129,8 @@ const isOpen = (run: Pick<Run, "status">) => ACTIVE_STATUSES.includes(run.status
  */
 export function itemView<R extends Omit<RunView, "summary">>(runs: R[], job: Job | null, succeededItem: number | null = null): ItemView<R> {
   const latest = runs.at(-1)!;
-  // Questions answer; they don't change what the item came to, so its verdict and state skip them.
-  const work = runs.filter((run) => run.mode !== "ask");
+  // Questions and pre-approval proposals don't produce commits or change what the item's work concluded.
+  const work = runs.filter((run) => !NON_WORK_MODES.includes(run.mode));
   const latestWork = work.at(-1) ?? latest;
   // The verdict is what the work concluded; a release's report says how the release went.
   const finished = [...work].reverse().find((run) => !isOpen(run) && !RELEASE_MODES.includes(run.mode)) ?? null;
@@ -167,8 +167,9 @@ export function itemView<R extends Omit<RunView, "summary">>(runs: R[], job: Job
 const RECURRING: readonly Run["trigger"][] = ["schedule", "manual"];
 
 function stateOf(runs: ListedRun[], latestWork: ListedRun, verdict: Verdict, withChanges: ListedRun | null, superseded: boolean): ItemState {
+  // While a pre-approval proposal (or any run) is queued or running, show the item as in progress.
+  if (runs.some((run) => run.status === "queued" || run.status === "running")) return "running";
   if (runs.some((run) => run.status === "awaiting_approval")) return "approval";
-  if (runs.some(isOpen)) return "running";
   // A promotion canceled before it started leaves the item on staging.
   if (latestWork.stage === "production" && latestWork.status === "canceled" && promotableStage(runs)) return "staged";
   if (RELEASE_MODES.includes(latestWork.mode) && latestWork.status === "succeeded") {
@@ -219,7 +220,7 @@ export const MAX_BULK_ITEMS = 200;
  */
 export function closableWork<R extends Pick<Run, "mode" | "status">>(runs: R[]): { work: R } | { reason: string } {
   if (runs.some(isOpen)) return { reason: "It has a run in progress or waiting for approval" };
-  const work = runs.filter((run) => run.mode !== "ask").at(-1) ?? runs.at(-1)!;
+  const work = runs.filter((run) => !NON_WORK_MODES.includes(run.mode)).at(-1) ?? runs.at(-1)!;
   if (RELEASE_MODES.includes(work.mode)) return { reason: "It ended with a release: open the item" };
   return { work };
 }

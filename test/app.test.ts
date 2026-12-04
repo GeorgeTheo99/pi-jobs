@@ -750,3 +750,69 @@ test("GET /api/repos and GET /api/dirs list repositories and directories for the
   const missing = await app.call("GET", `/api/dirs?path=${encodeURIComponent(path.join(app.root, "nope"))}`);
   assert.equal(missing.status, 404);
 });
+
+test("proposeBeforeApproval runs a read-only proposal before approval and approve carries optional instructions", async (t) => {
+  const app = await startApp(t);
+  app.useFakeAgent("noop");
+  const created = await app.call("POST", "/api/jobs", {
+    name: "Support triage",
+    repoPath: app.repo,
+    baseRef: "main",
+    prompt: "Handle feedback: {{payload}}",
+    webhookEnabled: true,
+    approveRuns: true,
+    proposeBeforeApproval: true,
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.json));
+  assert.equal(created.json.proposeBeforeApproval, true);
+
+  const hooked = await app.call("POST", created.json.webhookPath, { description: "Add attachments" }, {
+    authorization: `Bearer ${created.json.webhookToken}`,
+  });
+  assert.equal(hooked.status, 202, JSON.stringify(hooked.json));
+  const waitingId = hooked.json.id as number;
+  const itemBefore = (await app.call("GET", `/api/runs/${waitingId}/item`)).json;
+  const proposal = itemBefore.runs.find((r: { mode: string }) => r.mode === "propose");
+  assert.ok(proposal, "a read-only proposal run is queued automatically");
+
+  const finishedProposal = await waitForFinish(app.runner, proposal.id);
+  assert.equal(finishedProposal.status, "succeeded", finishedProposal.error ?? "");
+  assert.equal(finishedProposal.commits, 0, "proposal never commits");
+  assert.equal(finishedProposal.branch, null, "proposal creates no branch");
+  assert.ok(finishedProposal.summary && finishedProposal.summary.length > 0, "proposal stores its summary");
+
+  // Parent run is still waiting for approval, and the item is now in the approval state.
+  const readyItem = (await app.call("GET", `/api/runs/${waitingId}/item`)).json;
+  assert.equal(readyItem.state, "approval");
+  assert.equal(app.store.getRun(waitingId)!.status, "awaiting_approval");
+
+  // Approving with an optional note queues and runs the real change run with the proposal context.
+  const approved = await app.call("POST", `/api/runs/${waitingId}/approve`, { instructions: "Also add a unit test" });
+  assert.equal(approved.status, 200, JSON.stringify(approved.json));
+  assert.equal(approved.json.instructions, "Also add a unit test");
+  const finishedWork = await waitForFinish(app.runner, waitingId);
+  assert.equal(finishedWork.status, "succeeded", finishedWork.error ?? "");
+
+  // On-demand POST /api/runs/:id/propose works for jobs with proposeBeforeApproval off.
+  const manualJob = (
+    await app.call("POST", "/api/jobs", {
+      name: "Manual approval",
+      repoPath: app.repo,
+      baseRef: "main",
+      prompt: "Handle: {{payload}}",
+      webhookEnabled: true,
+      approveRuns: true,
+    })
+  ).json;
+  assert.equal(manualJob.proposeBeforeApproval, false);
+  const hooked2 = (
+    await app.call("POST", manualJob.webhookPath, { description: "Check settings" }, {
+      authorization: `Bearer ${manualJob.webhookToken}`,
+    })
+  ).json;
+  const onDemand = await app.call("POST", `/api/runs/${hooked2.id}/propose`, {});
+  assert.equal(onDemand.status, 200, JSON.stringify(onDemand.json));
+  assert.equal(onDemand.json.mode, "propose");
+  const finished2 = await waitForFinish(app.runner, onDemand.json.id);
+  assert.equal(finished2.status, "succeeded", finished2.error ?? "");
+});

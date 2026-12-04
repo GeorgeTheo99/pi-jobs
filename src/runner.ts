@@ -12,7 +12,7 @@ import { runInGroup, terminate, withoutSessionEnv, type ProcessHandle } from "./
 import { agentOutput, buildPrompt, releaseOutcome, stillToShip, type PreviousRun } from "./prompt.ts";
 import { autoReleaseBlocker, promotableStage } from "./items.ts";
 import { explicitVerdict, extractFailureReason } from "./report.ts";
-import { ACTIVE_STATUSES, INTERRUPTED, RELEASE_MODES, WAITING_STATUSES, type Job, type Run, type RunMode, type RunStatus, type Store, type Trigger } from "./store.ts";
+import { ACTIVE_STATUSES, INTERRUPTED, NON_WORK_MODES, RELEASE_MODES, WAITING_STATUSES, type Job, type Run, type RunMode, type RunStatus, type Store, type Trigger } from "./store.ts";
 import { parseWatchOutput, runWatchCommand, type WatchResult } from "./watch.ts";
 
 /** Webhook bursts beyond this many queued runs per job are rejected. */
@@ -144,6 +144,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     // A command run has no agent; "command" stands in, so the run's record says what ran it.
     const agent = command ? "command" : (job.agent ?? this.store.getSettings().defaultAgent);
     const approval = job.approveRuns && trigger !== "manual";
+    const autoPropose = approval && !command && job.proposeBeforeApproval;
     const run = this.store.createRun(
       job.id,
       trigger,
@@ -158,8 +159,14 @@ export class Runner extends EventEmitter<RunnerEvents> {
         ? `, caught up from ${scheduledFor}`
         : ", caught up after sleep or downtime"
       : "";
-    this.note(run.id, `${approval ? "Waiting for approval" : "Queued"} (trigger: ${trigger}, ${command ? "command job" : `agent: ${agent}`}${delayTag})`);
-    if (approval && announce) this.emit("awaiting", [run]);
+    if (autoPropose) {
+      const proposal = this.store.createProposal(run, agent, trigger);
+      this.note(run.id, `Waiting for approval; preparing read-only proposal as run #${proposal.id} (trigger: ${trigger}, agent: ${agent}${delayTag})`);
+      this.note(proposal.id, `Queued (read-only proposal before approval of run #${run.id}, agent: ${agent}${delayTag})`);
+    } else {
+      this.note(run.id, `${approval ? "Waiting for approval" : "Queued"} (trigger: ${trigger}, ${command ? "command job" : `agent: ${agent}`}${delayTag})`);
+      if (approval && announce) this.emit("awaiting", [run]);
+    }
     if (pump) this.pump();
     return { run: this.store.getRun(run.id)! };
   }
@@ -229,7 +236,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     if (!job?.releaseInstructions && !job?.shipCommand) throw new ReleaseRefusedError("This job has no release instructions or ship command");
     const runs = this.store.itemRuns(of.itemId);
     if (runs.some((run) => ACTIVE_STATUSES.includes(run.status))) throw new ReleaseRefusedError("Wait for the item's runs to finish");
-    const work = runs.filter((run) => run.mode !== "ask").at(-1);
+    const work = runs.filter((run) => !NON_WORK_MODES.includes(run.mode)).at(-1);
     if (!work || (work.status !== "succeeded" && !RELEASE_MODES.includes(work.mode))) {
       throw new ReleaseRefusedError("Only a succeeded result can be released: follow up until a run succeeds");
     }
@@ -370,7 +377,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       .split("\n")
       .filter(Boolean)
       .map((line) => line.split("\t"));
-    const work = runs.filter((run) => run.mode !== "ask" && !RELEASE_MODES.includes(run.mode)).at(-1);
+    const work = runs.filter((run) => !NON_WORK_MODES.includes(run.mode) && !RELEASE_MODES.includes(run.mode)).at(-1);
     return {
       head: head.commit,
       headLabel: head.label,
@@ -392,14 +399,42 @@ export class Runner extends EventEmitter<RunnerEvents> {
   }
 
   /** Queues a run that was waiting for approval; null when the run isn't waiting. */
-  approve(runId: number, requestedBy?: string): Run | null {
+  approve(runId: number, requestedBy?: string, instructions?: string | null): Run | null {
     const run = this.store.getRun(runId);
     if (run?.status !== "awaiting_approval") return null;
     if (!this.store.getJob(run.jobId)?.enabled) throw new JobPausedError("Job is paused; resume it to approve its runs");
-    this.store.updateRun(runId, { status: "queued", requestedBy: requestedBy ?? null });
+    // Cancel any read-only proposal pass still running for this item so the approved run starts cleanly.
+    for (const sibling of this.store.itemRuns(run.itemId)) {
+      if (sibling.mode === "propose" && (sibling.status === "queued" || sibling.status === "running")) {
+        this.cancel(sibling.id);
+      }
+    }
+    const note = instructions?.trim() || null;
+    this.store.updateRun(runId, { status: "queued", requestedBy: requestedBy ?? null, ...(note ? { instructions: note } : {}) });
     this.note(runId, requestedBy ? `Approved by ${requestedBy}; queued` : "Approved; queued");
     this.pump();
     return this.store.getRun(runId);
+  }
+
+  /**
+   * Queues a read-only triage/proposal run for a waiting agent run, so the owner sees what clicking
+   * Start will do before approving. Returns null if the run isn't waiting for approval.
+   */
+  propose(runId: number): Run | null {
+    const run = this.store.getRun(runId);
+    if (run?.status !== "awaiting_approval") return null;
+    const job = this.store.getJob(run.jobId);
+    if (!job || job.kind === "command" || run.mode === "command") {
+      throw new FollowUpRefusedError("Command jobs don't have an agent to write a proposal");
+    }
+    const existing = this.store.itemRuns(run.itemId).find((r) => r.mode === "propose" && (r.status === "queued" || r.status === "running"));
+    if (existing) return existing;
+    const agent = job.agent ?? this.store.getSettings().defaultAgent;
+    const proposal = this.store.createProposal(run, agent, "manual");
+    this.note(run.id, `Preparing read-only proposal as run #${proposal.id}`);
+    this.note(proposal.id, `Queued (read-only proposal before approval of run #${run.id}, agent: ${agent})`);
+    this.pump();
+    return this.store.getRun(proposal.id)!;
   }
 
   /**
@@ -450,7 +485,9 @@ export class Runner extends EventEmitter<RunnerEvents> {
     } catch (error) {
       result.error = error instanceof Error ? error.message : String(error);
     }
-    const waiting = result.runs.filter((run) => run.status === "awaiting_approval");
+    const waiting = result.runs.filter(
+      (run) => run.status === "awaiting_approval" && !this.store.itemRuns(run.itemId).some((r) => r.mode === "propose" && (r.status === "queued" || r.status === "running")),
+    );
     if (waiting.length > 0) this.emit("awaiting", waiting);
     const before = this.store.getJob(job.id)?.watchError ?? null;
     this.store.setWatchResult(job.id, result.error);
@@ -476,6 +513,11 @@ export class Runner extends EventEmitter<RunnerEvents> {
     const run = this.store.getRun(runId);
     if (!run) return null;
     if (run.status === "awaiting_approval") {
+      for (const sibling of this.store.itemRuns(run.itemId)) {
+        if (sibling.mode === "propose" && (sibling.status === "queued" || sibling.status === "running")) {
+          this.cancel(sibling.id);
+        }
+      }
       this.note(runId, "Dismissed without running");
       return this.finish(runId, { status: "canceled" });
     }
@@ -615,6 +657,8 @@ export class Runner extends EventEmitter<RunnerEvents> {
         return;
       }
       const ask = run.mode === "ask";
+      const propose = run.mode === "propose";
+      const readOnly = ask || propose;
       const release = run.mode === "release";
       const staging = run.stage === "staging";
       const production = run.stage === "production";
@@ -625,12 +669,12 @@ export class Runner extends EventEmitter<RunnerEvents> {
       // Before making a checkout: a run whose agent is gone fails at once.
       const command = await this.agentCommand(run.agent);
       worktree = dir;
-      const previous = run.followUpOf === null ? null : await this.previousRun(run.followUpOf);
+      const previous = run.followUpOf === null || propose ? null : await this.previousRun(run.followUpOf);
       const head = production ? await this.stagedHead(job, run) : previous ? await this.itemHead(job, previous.run) : null;
       const base = head ?? (await this.resolveBase(job, run.id));
       baseCommit = base.commit;
       mkdirSync(path.dirname(worktree), { recursive: true });
-      if (ask) {
+      if (readOnly) {
         await git(job.repoPath, ["worktree", "add", "--detach", worktree, baseCommit]);
         this.store.updateRun(run.id, { worktree, baseCommit });
         this.note(run.id, `Checkout ${worktree} (discarded after) at ${base.label} (${baseCommit.slice(0, 12)})`);
@@ -649,7 +693,18 @@ export class Runner extends EventEmitter<RunnerEvents> {
       if (!active.stopReason) {
         const session = this.sessionFor(run, command);
         if (session.id) this.store.updateRun(run.id, { sessionId: session.id });
-        const prompt = buildPrompt(job, run, branch, baseCommit, previous, { baseLabel: base.label, resumed: session.resumed });
+        const earlierProposal =
+          !readOnly && run.followUpOf === null
+            ? this.store
+                .itemRuns(run.itemId)
+                .filter((r) => r.mode === "propose" && r.status === "succeeded" && r.summary)
+                .at(-1)?.summary ?? null
+            : null;
+        const prompt = buildPrompt(job, run, branch, baseCommit, previous, {
+          baseLabel: base.label,
+          resumed: session.resumed,
+          proposal: earlierProposal,
+        });
         const argv = withSession(buildArgv(command, prompt), session.id);
         this.note(run.id, `Starting ${run.agent}: ${command}${session.id ? ` (${session.resumed ? "resuming" : "new"} session ${session.id})` : ""}`);
         exitCode = await this.runProcess(run.id, active, argv, worktree, release ? releaseEnv(job, run, baseCommit, head?.branch ?? null) : {});
@@ -657,10 +712,10 @@ export class Runner extends EventEmitter<RunnerEvents> {
         this.note(run.id, `Agent exited with ${exitCode === null ? "a signal" : `code ${exitCode}`}`);
       }
 
-      if (ask) {
+      if (readOnly) {
         await this.removeWorktree(job, worktree);
         const status: RunStatus = runStatus(active.stopReason, exitCode === 0);
-        this.note(run.id, "Removed the checkout; a question keeps no changes");
+        this.note(run.id, propose ? "Removed the checkout; a proposal keeps no changes" : "Removed the checkout; a question keeps no changes");
         finishWithAwake(
           {
             status,
@@ -669,8 +724,12 @@ export class Runner extends EventEmitter<RunnerEvents> {
             commits: 0,
             error: active.stopReason === "interrupted" ? INTERRUPTED : active.stopReason === "timed_out" ? timeoutError : null,
           },
-          status === "timed_out" || (status === "failed" && active.stopReason !== "canceled"),
+          !propose && (status === "timed_out" || (status === "failed" && active.stopReason !== "canceled")),
         );
+        if (propose && status !== "canceled" && run.followUpOf !== null) {
+          const parent = this.store.getRun(run.followUpOf);
+          if (parent?.status === "awaiting_approval") this.emit("awaiting", [parent]);
+        }
         return;
       }
 
@@ -781,15 +840,19 @@ export class Runner extends EventEmitter<RunnerEvents> {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.note(run.id, `Error: ${message}`);
-      // A question's checkout is never worth keeping.
-      if (run.mode === "ask" && worktree) {
+      // A read-only checkout is never worth keeping.
+      if (NON_WORK_MODES.includes(run.mode) && worktree) {
         await this.removeWorktree(job, worktree).catch(() => undefined);
         worktree = null;
       }
       finishWithAwake(
         { status: "failed", error: message.split("\n")[0] ?? message, branch, worktree, baseCommit },
-        active.stopReason !== "canceled" && run.mode !== "release" && !(error instanceof AgentMissingError),
+        active.stopReason !== "canceled" && run.mode !== "release" && run.mode !== "propose" && !(error instanceof AgentMissingError),
       );
+      if (run.mode === "propose" && active.stopReason !== "canceled" && run.followUpOf !== null) {
+        const parent = this.store.getRun(run.followUpOf);
+        if (parent?.status === "awaiting_approval") this.emit("awaiting", [parent]);
+      }
     } finally {
       timer.clear();
     }
@@ -1095,6 +1158,14 @@ export class Runner extends EventEmitter<RunnerEvents> {
     // Only an agent that actually ran left a session to continue.
     if (parent?.sessionId && parent.agent === run.agent && parent.itemId === run.itemId && parent.exitCode !== null) {
       return { id: parent.sessionId, resumed: true };
+    }
+    // An approved root run continues the read-only proposal run's session if it ran with the same agent.
+    if (run.followUpOf === null && run.mode === "change") {
+      const proposal = this.store
+        .itemRuns(run.itemId)
+        .filter((r) => r.mode === "propose" && r.sessionId && r.agent === run.agent && r.exitCode !== null)
+        .at(-1);
+      if (proposal?.sessionId) return { id: proposal.sessionId, resumed: true };
     }
     return { id: randomUUID(), resumed: false };
   }
