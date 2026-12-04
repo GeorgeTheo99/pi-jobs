@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { appendFileSync, mkdirSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { MAX_ACTIONS, actionHelp, planAction } from "./actions.ts";
 import { agentCommand, buildArgv, piModelOf, supportsSessions, withSession } from "./agents.ts";
@@ -46,6 +46,15 @@ export interface ChatRunnerOptions {
   piModels?: PiModels;
   /** Which runs are merged, for the Inbox an inbox chat's agent sees; the runner's. */
   repos: Pick<RepoState, "mergedRuns">;
+}
+
+/** Strips Pi's new-session notice from a directory session's reply without parsing pi-jobs action fences. */
+export function parseDirectoryReply(output: string): string {
+  return output
+    .split("\n")
+    .filter((line) => !PI_NEW_SESSION.test(line))
+    .join("\n")
+    .trim();
 }
 
 /** The reply without its actions block, and what the block proposed (null when there was none). */
@@ -271,6 +280,33 @@ export function buildChatPrompt({ chat, turn, earlier, state, resumed }: ChatPro
   return lines.join("\n").replaceAll("\0", "");
 }
 
+/**
+ * Prompt for a directory-backed chat: runs a normal agent session directly in `chat.cwd` with
+ * lightweight awareness that it is being accessed via the pi-jobs web UI.
+ */
+export function buildDirectoryPrompt({ chat, turn, earlier, resumed }: Omit<ChatPromptInput, "state">): string {
+  const cwd = chat.cwd!;
+  const lines = [turn.message.trim(), "", "---"];
+  if (resumed) {
+    lines.push(`Continuing pi-jobs web UI chat #${chat.id} in ${cwd} (non-interactive turn; reply in Markdown).`);
+  } else {
+    lines.push(
+      `You are running in ${cwd} as a normal session, accessed remotely through the pi-jobs web UI (chat #${chat.id}). The message above is from the user.`,
+      "- Work directly in this directory as you normally would: read and edit files, run commands, and follow the directory's instructions (such as AGENTS.md).",
+      "- Each message runs as a single non-interactive turn (no TTY; stdin is closed, and interactive terminal prompts or TUIs aren't available). If you need confirmation or input, ask in your reply and wait for the user's next message.",
+      "- Your stdout is rendered as Markdown in the browser: reply clearly and concisely in Markdown, summarizing any changes you made or commands you ran.",
+      "- Processes spawned during this turn are cleaned up when the turn finishes, so don't leave long-running background servers running past your reply.",
+    );
+    if (earlier.length > 0) {
+      lines.push("", "The conversation so far (oldest first):");
+      for (const past of earlier.slice(-TRANSCRIPT_TURNS)) {
+        lines.push("", "User:", ...fenced(past.message), "You:", ...fenced(truncate(past.reply ?? past.error ?? "(no reply)", MAX_TRANSCRIPT_REPLY)));
+      }
+    }
+  }
+  return lines.join("\n").replaceAll("\0", "");
+}
+
 /** Runs chat turns: the configured agent, once per message, in the chat's own directory. */
 export class ChatRunner extends EventEmitter<{ finished: [ChatTurn] }> {
   private readonly store: Store;
@@ -358,8 +394,17 @@ export class ChatRunner extends EventEmitter<{ finished: [ChatTurn] }> {
   private async execute(chat: Chat, turn: ChatTurn, active: ActiveTurn): Promise<void> {
     const timer = awakeTimeout(() => this.stop(active, "timed_out"), this.turnTimeoutMs);
     try {
-      const cwd = this.chatDir(chat.id);
-      mkdirSync(cwd, { recursive: true });
+      const isDirectorySession = chat.cwd !== null;
+      let cwd: string;
+      if (isDirectorySession) {
+        cwd = chat.cwd!;
+        if (!(await stat(cwd).then((s) => s.isDirectory(), () => false))) {
+          throw new Error(`Directory no longer exists: ${cwd}`);
+        }
+      } else {
+        cwd = this.chatDir(chat.id);
+        mkdirSync(cwd, { recursive: true });
+      }
       const settings = this.store.getSettings();
       // A chat whose agent was since removed from Settings, or whose Pi model alias is gone, carries on with
       // the default one, or plain Pi: an unknown alias would reach Pi as the start of the prompt.
@@ -375,12 +420,17 @@ export class ChatRunner extends EventEmitter<{ finished: [ChatTurn] }> {
       const earlier = this.store.chatTurns(chat.id).filter((t) => t.id < turn.id);
       const sessionId = supportsSessions(command) ? chat.sessionId : null;
       const resumed = sessionId !== null && earlier.some((t) => t.exitCode !== null);
-      const items = chat.inbox ? await listItems(this.store, this.repos) : undefined;
-      const state = buildState(this.store, chat, this.logDir, this.nextRun, await this.piModels.list(), items);
-      const prompt = buildChatPrompt({ chat, turn, earlier, state, resumed });
+      let prompt: string;
+      if (isDirectorySession) {
+        prompt = buildDirectoryPrompt({ chat, turn, earlier, resumed });
+      } else {
+        const items = chat.inbox ? await listItems(this.store, this.repos) : undefined;
+        const state = buildState(this.store, chat, this.logDir, this.nextRun, await this.piModels.list(), items);
+        prompt = buildChatPrompt({ chat, turn, earlier, state, resumed });
+      }
       const argv = withSession(buildArgv(command, prompt), sessionId);
-      const { exitCode, stdout } = await this.spawnAgent(turn.id, active, argv, cwd);
-      const parsed = parseReply(stdout);
+      const { exitCode, stdout } = await this.spawnAgent(turn.id, active, argv, cwd, isDirectorySession);
+      const parsed = isDirectorySession ? { reply: parseDirectoryReply(stdout), proposals: null, error: null } : parseReply(stdout);
       const ok = exitCode === 0 && !active.stopReason;
       const actions = ok && parsed.proposals ? parsed.proposals.map((proposal) => planAction(proposal, this.store)) : [];
       const status = active.stopReason === "canceled" ? "canceled" : ok ? "succeeded" : "failed";
@@ -408,16 +458,29 @@ export class ChatRunner extends EventEmitter<{ finished: [ChatTurn] }> {
   }
 
   /** Runs the agent in its own process group; its output goes to the turn's log, and stdout is the reply. */
-  private async spawnAgent(turnId: number, active: ActiveTurn, argv: string[], cwd: string): Promise<{ exitCode: number | null; stdout: string }> {
+  private async spawnAgent(
+    turnId: number,
+    active: ActiveTurn,
+    argv: string[],
+    cwd: string,
+    isDirectorySession: boolean,
+  ): Promise<{ exitCode: number | null; stdout: string }> {
     const log = this.logPath(turnId);
     const token = randomUUID();
     let stdout = "";
-    const env = {
+    const env: NodeJS.ProcessEnv = {
       ...this.env,
-      // Marks the agent as running inside pi-jobs, so Pi's jobs_* tools stay unregistered: it proposes, never acts.
-      PI_JOBS_RUN_ID: `chat-turn-${turnId}`,
       PI_JOBS_CHAT_ID: String(active.chatId),
       PI_JOBS_RUN_TOKEN: token,
+      ...(isDirectorySession
+        ? {
+            // Marks a normal directory session accessed via the pi-jobs web UI without disabling Pi's jobs_* tools.
+            PI_JOBS_WEB_UI: "1",
+          }
+        : {
+            // Marks the agent as running inside pi-jobs, so Pi's jobs_* tools stay unregistered: it proposes, never acts.
+            PI_JOBS_RUN_ID: `chat-turn-${turnId}`,
+          }),
     };
     const exitCode = await runInGroup(active, {
       argv,
@@ -425,6 +488,8 @@ export class ChatRunner extends EventEmitter<{ finished: [ChatTurn] }> {
       env,
       stdio: ["ignore", "pipe", "pipe"],
       token,
+      // A directory session works in a shared user directory: never reap unrelated processes by cwd.
+      sweepCwd: !isDirectorySession,
       onSpawn: (child) => {
         // Stopped before the agent started: end it at once.
         if (active.stopReason) signalGroup(child.pid, "SIGKILL");

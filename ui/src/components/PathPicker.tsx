@@ -8,6 +8,8 @@ interface PathPickerProps {
   "aria-invalid": boolean;
   "aria-describedby"?: string;
   mode: "repo" | "directory";
+  /** Which picker tab opens first; defaults to "repos" for repo mode and "browse" for directory mode. */
+  defaultTab?: "repos" | "browse";
   value: string;
   placeholder: string;
   onChange: (value: string) => void;
@@ -17,9 +19,10 @@ interface PathPickerProps {
  * Path input with a built-in server repository & folder picker so the owner can choose a local git
  * repo or directory without typing full paths from memory.
  */
-export function PathPicker({ mode, value, placeholder, onChange, ...inputProps }: PathPickerProps) {
+export function PathPicker({ mode, defaultTab, value, placeholder, onChange, ...inputProps }: PathPickerProps) {
+  const initialTab = defaultTab ?? (mode === "repo" ? "repos" : "browse");
   const [open, setOpen] = useState(false);
-  const [tab, setTab] = useState<"repos" | "browse">(mode === "repo" ? "repos" : "browse");
+  const [tab, setTab] = useState<"repos" | "browse">(initialTab);
   const [filter, setFilter] = useState("");
   const [repos, setRepos] = useState<RepoList | null>(null);
   const [reposError, setReposError] = useState<string | null>(null);
@@ -31,7 +34,7 @@ export function PathPicker({ mode, value, placeholder, onChange, ...inputProps }
   const toggle = () => {
     setOpen((wasOpen) => {
       if (wasOpen) return false;
-      setTab(mode === "repo" ? "repos" : "browse");
+      setTab(initialTab);
       setFilter("");
       setBrowsePath(value.trim() || undefined);
       return true;

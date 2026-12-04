@@ -267,6 +267,8 @@ export interface Chat {
   runId: number | null;
   /** About the Inbox: its agent sees everything waiting for the owner. */
   inbox: boolean;
+  /** Working directory for a normal agent session in that folder; null for a pi-jobs management chat. */
+  cwd: string | null;
   agent: AgentId;
   sessionId: string | null;
   createdAt: string;
@@ -501,8 +503,8 @@ export const api = {
   /** Closes (or reopens) the items of these runs at once; ones that can't be are skipped with the reason. */
   closeItems: (runIds: number[], value: boolean) =>
     request<{ changed: number[]; skipped: { runId: number; reason: string }[] }>("POST", "/api/items/closed", { runIds, value }),
-  /** Starts a chat, optionally about a job, an item (any of its runs) or the Inbox, with its first message. */
-  createChat: (message: string, about: { jobId?: number; runId?: number; inbox?: boolean; agent?: AgentId } = {}) =>
+  /** Starts a chat: either managing pi-jobs (optionally scoped to a job, item, or Inbox) or a normal session in `cwd`. */
+  createChat: (message: string, about: { jobId?: number; runId?: number; inbox?: boolean; cwd?: string; agent?: AgentId } = {}) =>
     request<ChatWithTurns>("POST", "/api/chats", { message, ...about }),
   sendChat: (id: number, message: string) => request<ChatWithTurns>("POST", `/api/chats/${id}/messages`, { message }),
   cancelChat: (id: number) => request<ChatWithTurns>("POST", `/api/chats/${id}/cancel`),

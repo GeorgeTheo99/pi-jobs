@@ -169,7 +169,7 @@ export type RunPatch = Partial<
 export const DEFAULT_RETRIES = 2;
 export const MAX_RETRIES = 5;
 
-/** A conversation with an agent about managing pi-jobs, optionally about one job or item. */
+/** A conversation with an agent: managing pi-jobs (optionally about one job, item or Inbox), or a normal session in a directory. */
 export interface Chat {
   id: number;
   title: string;
@@ -178,6 +178,8 @@ export interface Chat {
   runId: number | null;
   /** About the Inbox: the agent sees everything waiting for the owner. */
   inbox: boolean;
+  /** Working directory for a normal agent session directly in that folder; null for a pi-jobs management chat. */
+  cwd: string | null;
   agent: AgentId;
   /** The agent session every turn continues; null for agents without sessions. */
   sessionId: string | null;
@@ -392,6 +394,7 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ["runs", "awake_ms", "INTEGER"],
   ["runs", "auto_release_note", "TEXT"],
   ["jobs", "propose_before_approval", "INTEGER NOT NULL DEFAULT 0"],
+  ["chats", "cwd", "TEXT"],
 ];
 
 type Row = Record<string, SQLInputValue>;
@@ -488,6 +491,7 @@ function toChat(row: Row): Chat {
     jobId: row.job_id == null ? null : Number(row.job_id),
     runId: row.run_id == null ? null : Number(row.run_id),
     inbox: Boolean(row.inbox),
+    cwd: (row.cwd as string | null) ?? null,
     agent: row.agent as AgentId,
     sessionId: (row.session_id as string | null) ?? null,
     createdAt: String(row.created_at),
@@ -589,11 +593,11 @@ export class Store {
     }
   }
 
-  createChat(input: { title: string; jobId: number | null; runId: number | null; inbox?: boolean; agent: AgentId; sessionId: string | null }): Chat {
+  createChat(input: { title: string; jobId: number | null; runId: number | null; inbox?: boolean; cwd?: string | null; agent: AgentId; sessionId: string | null }): Chat {
     const ts = now();
     const result = this.db
-      .prepare("INSERT INTO chats (title, job_id, run_id, inbox, agent, session_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(input.title, input.jobId, input.runId, input.inbox ? 1 : 0, input.agent, input.sessionId, ts, ts);
+      .prepare("INSERT INTO chats (title, job_id, run_id, inbox, cwd, agent, session_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(input.title, input.jobId, input.runId, input.inbox ? 1 : 0, input.cwd ?? null, input.agent, input.sessionId, ts, ts);
     return this.getChat(Number(result.lastInsertRowid))!;
   }
 

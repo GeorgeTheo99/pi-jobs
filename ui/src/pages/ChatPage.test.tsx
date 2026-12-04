@@ -11,6 +11,7 @@ const sampleChat = (overrides: Partial<ChatWithTurns> = {}): ChatWithTurns => ({
   jobId: null,
   runId: null,
   inbox: false,
+  cwd: null,
   agent: "pi:claude",
   sessionId: "sess-1",
   createdAt: "2026-12-04T18:45:44.000Z",
@@ -148,4 +149,79 @@ test("loading a chat restores saved scroll instead of forcing scrollIntoView to 
 
   expect(scrollTo).toHaveBeenCalledWith({ top: 250, behavior: "instant" });
   expect(scrollIntoView).not.toHaveBeenCalled();
+});
+
+test("starting a directory session lets the owner pick a repository and shows directory-session UI", async () => {
+  const dirChat = sampleChat({
+    id: 12,
+    title: "Inspect failing tests",
+    cwd: "/Users/me/local_code/demo",
+    turns: [
+      {
+        id: 21,
+        chatId: 12,
+        message: "Inspect failing tests",
+        reply: "All 4 tests pass now.",
+        actions: [],
+        status: "succeeded",
+        error: null,
+        exitCode: 0,
+        createdAt: "2026-12-04T19:00:00.000Z",
+        startedAt: "2026-12-04T19:00:00.000Z",
+        finishedAt: "2026-12-04T19:00:12.000Z",
+      },
+    ],
+  });
+  vi.spyOn(api, "repos").mockResolvedValue({
+    repos: [{ path: "/Users/me/local_code/demo", label: "demo" }],
+    roots: ["/Users/me/local_code"],
+  });
+  const createChat = vi.spyOn(api, "createChat").mockResolvedValue(dirChat);
+  vi.spyOn(api, "chat").mockResolvedValue(dirChat);
+
+  const { router } = renderApp(["/chats"]);
+  fireEvent.click(screen.getByRole("radio", { name: "Directory session" }));
+
+  // Send stays disabled until a directory is selected.
+  const box = screen.getByRole("textbox", { name: "Message" });
+  fireEvent.change(box, { target: { value: "Inspect failing tests" } });
+  expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByText(/Choose a repository or directory above/i)).toBeTruthy();
+
+  // Open the path picker (defaults to Repositories tab) and choose demo.
+  fireEvent.click(screen.getByRole("button", { name: /Choose/ }));
+  const repoBtn = await screen.findByRole("button", { name: /demo/ });
+  fireEvent.click(repoBtn);
+
+  expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(false);
+  expect(screen.getByText(/Runs a normal agent session directly in this directory/i)).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  await waitFor(() => expect(createChat).toHaveBeenCalledWith("Inspect failing tests", { cwd: "/Users/me/local_code/demo" }));
+  await waitFor(() => expect(router.state.location.pathname).toBe("/chats/12"));
+
+  // Single-chat header shows the directory chip and directory-session composer copy.
+  expect(screen.getByText("/Users/me/local_code/demo")).toBeTruthy();
+  expect(screen.getByText(/Continues this session directly in the directory/i)).toBeTruthy();
+  expect(screen.queryByText(/nothing runs until you click Apply/i)).toBeNull();
+});
+
+test("directory chats show their folder in Recent chats and confirm that files stay untouched on delete", async () => {
+  const dirChat = sampleChat({
+    id: 15,
+    title: "Refactor parser",
+    cwd: "/Users/me/local_code/demo",
+  });
+  vi.spyOn(api, "chats").mockResolvedValue([{ ...dirChat, lastTurn: dirChat.turns[0]! }]);
+  vi.spyOn(api, "chat").mockResolvedValue(dirChat);
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+
+  renderApp(["/chats"]);
+  await screen.findByText("Refactor parser");
+  expect(screen.getByText(/local_code\/demo/)).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("link", { name: /Refactor parser/ }));
+  await screen.findByText("/Users/me/local_code/demo");
+  fireEvent.click(screen.getByRole("button", { name: /Delete/ }));
+  expect(confirm).toHaveBeenCalledWith("Delete this chat? Files in the directory stay untouched.");
 });

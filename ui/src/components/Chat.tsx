@@ -16,7 +16,9 @@ const ACTIONS_FENCE_START = /^```pi-jobs-actions\b/m;
 export function ChatComposer({
   draftKey,
   busy,
+  disabled = false,
   placeholder,
+  hint = "The agent proposes changes as cards; nothing runs until you click Apply.",
   onSend,
   autoFocus = false,
   compact = false,
@@ -24,7 +26,10 @@ export function ChatComposer({
   /** When set, persists unsent text across route changes. Pass `key={draftKey}` when it can change. */
   draftKey?: string;
   busy: boolean;
+  /** Disables sending without claiming a reply is in progress (e.g. while a required directory isn't chosen yet). */
+  disabled?: boolean;
   placeholder: string;
+  hint?: string;
   onSend: (message: string) => Promise<void>;
   autoFocus?: boolean;
   compact?: boolean;
@@ -41,7 +46,7 @@ export function ChatComposer({
 
   const send = async () => {
     const message = text.trim();
-    if (!message || sending || busy) return;
+    if (!message || sending || busy || disabled) return;
     setSending(true);
     setError(null);
     try {
@@ -75,11 +80,9 @@ export function ChatComposer({
       <ErrorNote error={error} />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="max-w-[56ch] flex-1 text-[12px] leading-snug text-fog">
-          {busy
-            ? "The agent is replying. You can send the next message when it finishes."
-            : "The agent proposes changes as cards; nothing runs until you click Apply."}
+          {busy ? "The agent is replying. You can send the next message when it finishes." : hint}
         </p>
-        <button type="button" className="btn btn-primary" disabled={sending || busy || !text.trim()} onClick={() => void send()}>
+        <button type="button" className="btn btn-primary" disabled={sending || busy || disabled || !text.trim()} onClick={() => void send()}>
           <Send aria-hidden className="size-3.5" />
           {sending ? "Sending…" : "Send"}
         </button>
@@ -96,7 +99,7 @@ function cleanLiveText(raw: string): { body: string; preparingActions: boolean }
 }
 
 /** A reply being written: the agent's output so far. */
-function LiveLog({ chatId, turnId }: { chatId: number; turnId: number }) {
+function LiveLog({ chatId, turnId, parseActions = true }: { chatId: number; turnId: number; parseActions?: boolean }) {
   const [text, setText] = useState("");
   const offsetRef = useRef(0);
   const boxRef = useRef<HTMLPreElement>(null);
@@ -123,7 +126,7 @@ function LiveLog({ chatId, turnId }: { chatId: number; turnId: number }) {
       window.clearTimeout(timer);
     };
   }, [chatId, turnId]);
-  const { body, preparingActions } = cleanLiveText(text);
+  const { body, preparingActions } = parseActions ? cleanLiveText(text) : { body: text.trimEnd(), preparingActions: false };
   useEffect(() => {
     if (boxRef.current) boxRef.current.scrollTop = boxRef.current.scrollHeight;
   }, [body]);
@@ -178,8 +181,12 @@ export function ChatTurnView({
         </div>
         {running ? (
           <div className="grid gap-2">
-            <p className="text-[14px] text-fog">Thinking… it can take a minute or two while the agent reads.</p>
-            <LiveLog chatId={chat.id} turnId={turn.id} />
+            <p className="text-[14px] text-fog">
+              {chat.cwd !== null
+                ? "Working… the agent is running in this directory."
+                : "Thinking… it can take a minute or two while the agent reads."}
+            </p>
+            <LiveLog chatId={chat.id} turnId={turn.id} parseActions={chat.cwd === null} />
           </div>
         ) : (
           <>

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
@@ -419,4 +419,94 @@ test("with Pi, a chat's turns continue one session and are told what became of t
   assert.match(second, /This continues your conversation/);
   assert.doesNotMatch(second, /The conversation so far/);
   assert.match(second, /What happened to the actions you proposed in your last reply:\n- Pause job #\d+ "Paused soon": dismissed by the owner/);
+});
+
+test("a directory session runs in the chosen cwd with web-UI awareness, ignores action fences, and never deletes cwd", async (t) => {
+  const app = await startApp(t);
+  const workDir = path.join(app.root, "my-project");
+  mkdirSync(workDir, { recursive: true });
+  const keepFile = path.join(workDir, "keep.txt");
+  writeFileSync(keepFile, "precious user file\n");
+
+  const job = (await app.call("POST", "/api/jobs", { name: "Build", repoPath: app.repo, prompt: "P" })).json;
+  assert.equal((await app.call("POST", "/api/chats", { message: "Hi", cwd: 123 })).status, 400);
+  assert.equal((await app.call("POST", "/api/chats", { message: "Hi", cwd: "relative/dir" })).status, 400);
+  assert.equal((await app.call("POST", "/api/chats", { message: "Hi", cwd: path.join(app.root, "does-not-exist") })).status, 400);
+  assert.equal((await app.call("POST", "/api/chats", { message: "Hi", cwd: keepFile })).status, 400);
+  assert.equal((await app.call("POST", "/api/chats", { message: "Hi", cwd: workDir, inbox: true })).status, 400);
+  assert.equal((await app.call("POST", "/api/chats", { message: "Hi", cwd: workDir, jobId: job.id })).status, 400);
+
+  const created = await app.call("POST", "/api/chats", {
+    cwd: `${workDir}/`,
+    message: actions([{ type: "run_job", jobId: job.id }]),
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.json));
+  assert.equal(created.json.cwd, workDir);
+  const first = await app.replied(created.json.turns[0].id);
+  assert.equal(first.status, "succeeded", first.error ?? "");
+  assert.deepEqual(first.actions, [], "directory sessions never parse pi-jobs-actions blocks");
+  assert.match(first.reply ?? "", /```pi-jobs-actions/, "fenced blocks stay verbatim in the reply");
+
+  const prompt1 = readFileSync(path.join(workDir, "prompt-1.txt"), "utf8");
+  assert.match(prompt1, new RegExp(`You are running in ${workDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} as a normal session, accessed remotely through the pi-jobs web UI`));
+  assert.match(prompt1, /non-interactive turn/);
+  assert.doesNotMatch(prompt1, /Change nothing yourself|pi-jobs now/);
+
+  // Non-session agent replays prior conversation on turn 2.
+  const next = await app.call("POST", `/api/chats/${created.json.id}/messages`, { message: "Check keep.txt" });
+  const second = await app.replied(next.json.turns[1].id);
+  assert.equal(second.status, "succeeded", second.error ?? "");
+  const prompt2 = readFileSync(path.join(workDir, "prompt-2.txt"), "utf8");
+  assert.match(prompt2, /^Check keep\.txt/);
+  assert.match(prompt2, /The conversation so far/);
+
+  // Deleting a directory chat removes only pi-jobs' own logs, never the user's working directory.
+  assert.equal((await app.call("DELETE", `/api/chats/${created.json.id}`)).status, 200);
+  assert.equal(existsSync(workDir), true, "the user's directory is never deleted");
+  assert.equal(readFileSync(keepFile, "utf8"), "precious user file\n");
+  assert.equal(existsSync(app.chats.logPath(first.id)), false);
+  assert.equal(existsSync(app.chats.logPath(second.id)), false);
+});
+
+test("with Pi, a directory session keeps one session in cwd, sets PI_JOBS_WEB_UI without PI_JOBS_RUN_ID, and fails cleanly if cwd disappears", async (t) => {
+  const app = await startApp(t);
+  const workDir = path.join(app.root, "pi-project");
+  mkdirSync(workDir, { recursive: true });
+  const bin = path.join(app.root, "bin");
+  const callsLog = path.join(app.root, "dir-sessions.txt");
+  mkdirSync(bin);
+  writeFileSync(
+    path.join(bin, "pi"),
+    `#!/bin/sh\ncase "$1" in models|claude) exit 1;; esac\nmode=$1; shift\nif [ "$1" = "--session-id" ]; then echo "$2|$(pwd)|$PI_JOBS_RUN_ID|$PI_JOBS_WEB_UI|$PI_JOBS_CHAT_ID" >> '${callsLog}'; shift 2; fi\nexec '${process.execPath}' '${FAKE_CHAT}' "$mode" "$@"\n`,
+  );
+  chmodSync(path.join(bin, "pi"), 0o755);
+  const settings = app.store.getSettings();
+  settings.agents.pi!.command = `${path.join(bin, "pi")} reply {prompt}`;
+  app.store.saveSettings(settings);
+
+  const chat = (await app.call("POST", "/api/chats", { cwd: workDir, message: "Explore the repo" })).json;
+  await app.replied(chat.turns[0].id);
+  const turn2 = await app.replied((await app.call("POST", `/api/chats/${chat.id}/messages`, { message: "Run the tests" })).json.turns[1].id);
+  assert.equal(turn2.status, "succeeded", turn2.error ?? "");
+
+  const calls = readFileSync(callsLog, "utf8").trim().split("\n").map((line) => line.split("|"));
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0]![0], chat.sessionId);
+  assert.equal(calls[1]![0], chat.sessionId, "same Pi session across turns");
+  assert.equal(calls[0]![1], realpathSync(workDir));
+  assert.equal(calls[1]![1], realpathSync(workDir));
+  assert.equal(calls[0]![2], "", "PI_JOBS_RUN_ID is unset so Pi's normal jobs_* tools stay available");
+  assert.equal(calls[0]![3], "1", "PI_JOBS_WEB_UI marks the web-UI directory session");
+  assert.equal(calls[0]![4], String(chat.id));
+
+  const prompt2 = readFileSync(path.join(workDir, "prompt-2.txt"), "utf8");
+  assert.match(prompt2, /Continuing pi-jobs web UI chat #\d+/);
+  assert.doesNotMatch(prompt2, /The conversation so far/);
+
+  // If the target directory is removed later, the next turn fails cleanly without recreating it.
+  rmSync(workDir, { recursive: true, force: true });
+  const turn3 = await app.replied((await app.call("POST", `/api/chats/${chat.id}/messages`, { message: "Still there?" })).json.turns[2].id);
+  assert.equal(turn3.status, "failed");
+  assert.match(turn3.error ?? "", /Directory no longer exists/);
+  assert.equal(existsSync(workDir), false);
 });

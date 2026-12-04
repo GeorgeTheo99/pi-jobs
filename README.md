@@ -275,7 +275,9 @@ item starts one with that context, and **Ask about it** on the Inbox opens one
   written at a time per chat (at most 4 at once), for up to 15 minutes;
   **Stop** ends one. Pi's `jobs_*` tools aren't loaded in a chat's agent: it proposes, never acts.
 
-The API: `GET`/`POST /api/chats` (`{"message", "jobId"?, "runId"?, "inbox"?: true}`), `GET`/`DELETE
+- **Directory sessions.** Switch New Chat to **Directory session** (or pass `"cwd"` to `POST /api/chats`) to pick any repository or folder and run a normal, persistent agent session directly in that directory—with access to its files, tools and `AGENTS.md`, plus a brief note that it is replying via the pi-jobs web UI (non-interactive turns, Markdown replies). Unlike management chats, directory sessions don't propose action cards, don't disable Pi's `jobs_*` tools, and never sweep unrelated processes or delete the target directory when the chat is deleted.
+
+The API: `GET`/`POST /api/chats` (`{"message", "jobId"?, "runId"?, "inbox"?: true, "cwd"?}`), `GET`/`DELETE
 /api/chats/<id>`, `POST /api/chats/<id>/messages` and `/cancel`, `GET
 /api/chats/<id>/turns/<turn>/log`, and `POST /api/chats/<id>/turns/<turn>/actions/<index>` with
 `{"decision": "apply" | "dismiss"}` (the response carries a created token's value, once).

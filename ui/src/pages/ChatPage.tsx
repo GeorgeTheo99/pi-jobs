@@ -1,8 +1,9 @@
-import { ArrowLeft, MessagesSquare, Plus, Square, Trash2 } from "lucide-react";
+import { ArrowLeft, Folder, MessagesSquare, Plus, Square, Trash2 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ChatComposer, ChatTurnView } from "@/components/Chat";
-import { ErrorNote, PageHeader, Skeleton } from "@/components/ui";
+import { PathPicker } from "@/components/PathPicker";
+import { ErrorNote, Field, PageHeader, Skeleton } from "@/components/ui";
 import { ApiError, agentLabel, api, type ChatWithTurns } from "@/lib/api";
 import {
   chatDraftKey,
@@ -18,6 +19,12 @@ import {
 import { relativeTime } from "@/lib/format";
 import { useChat } from "@/lib/useChat";
 import { useNow, usePoll, useRefreshOnChange } from "@/lib/usePoll";
+
+/** Compact display for a directory path in lists: the last two segments, with the full path in `title`. */
+function shortPath(fullPath: string): string {
+  const parts = fullPath.split("/").filter(Boolean);
+  return parts.length <= 2 ? fullPath : parts.slice(-2).join("/");
+}
 
 /** What a chat is about, as a link: the Inbox, a job or an item. */
 function About({ jobId, runId, inbox = false }: { jobId: number | null; runId: number | null; inbox?: boolean }) {
@@ -42,11 +49,13 @@ function About({ jobId, runId, inbox = false }: { jobId: number | null; runId: n
   return null;
 }
 
-/** Chats, newest first, and a box to start one (about a job or item when the URL says so). */
+/** Chats, newest first, and a box to start one (managing pi-jobs, or a normal session in a directory). */
 export function ChatsPage() {
   const [params] = useSearchParams();
   const jobId = params.get("jobId") ? Number(params.get("jobId")) : undefined;
   const runId = params.get("runId") ? Number(params.get("runId")) : undefined;
+  const urlCwd = params.get("cwd") ?? "";
+  const scopedToItem = jobId !== undefined || runId !== undefined;
   const {
     data: chats,
     error,
@@ -57,29 +66,71 @@ export function ChatsPage() {
   });
   const { data: settings } = usePoll(api.settings, null);
   const { data: piModels } = usePoll(api.piModels, null);
+  const [mode, setMode] = useState<"manage" | "directory">(() => (!scopedToItem && urlCwd ? "directory" : "manage"));
+  const [cwd, setCwd] = useState(urlCwd);
+  const [prevUrlCwd, setPrevUrlCwd] = useState(urlCwd);
+  const [cwdError, setCwdError] = useState<string | null>(null);
   const [agent, setAgent] = useState<string>("");
   useRefreshOnChange(refresh);
   const navigate = useNavigate();
   const now = useNow();
 
+  if (urlCwd !== prevUrlCwd) {
+    setPrevUrlCwd(urlCwd);
+    if (!scopedToItem && urlCwd) {
+      setMode("directory");
+      setCwd(urlCwd);
+      setCwdError(null);
+    }
+  }
+
   useEffect(() => {
     if (jobId === undefined && runId === undefined) setLastChatId(null);
   }, [jobId, runId]);
 
+  const isDirectoryMode = !scopedToItem && mode === "directory";
   const placeholder =
     runId !== undefined
       ? "Ask about this item, or say what to do with it…"
       : jobId !== undefined
         ? "Ask about this job, or say what to change…"
-        : "Set up a job, change one, ask why a run failed, approve what's waiting…";
+        : isDirectoryMode
+          ? "Ask a question, investigate a bug, or ask the agent to make changes in this directory…"
+          : "Set up a job, change one, ask why a run failed, approve what's waiting…";
+  const composerHint = isDirectoryMode
+    ? cwd.trim()
+      ? "Runs a normal agent session directly in this directory — the agent can edit files and run commands."
+      : "Choose a repository or directory above to start a session."
+    : undefined;
 
   return (
     <>
-      <PageHeader title="Chat" meta="Manage jobs by asking: the agent proposes, you apply." />
+      <PageHeader title="Chat" meta="Manage pi-jobs with proposed cards, or run a normal agent session in any directory." />
       <div className="grid max-w-[880px] gap-8">
         <div className="grid gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>{(jobId !== undefined || runId !== undefined) && <About jobId={jobId ?? null} runId={runId ?? null} />}</div>
+            <div>
+              {scopedToItem ? (
+                <About jobId={jobId ?? null} runId={runId ?? null} />
+              ) : (
+                <div role="radiogroup" aria-label="Chat mode" className="segmented">
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={mode === "manage"}
+                    onClick={() => {
+                      setMode("manage");
+                      setCwdError(null);
+                    }}
+                  >
+                    Manage pi-jobs
+                  </button>
+                  <button type="button" role="radio" aria-checked={mode === "directory"} onClick={() => setMode("directory")}>
+                    Directory session
+                  </button>
+                </div>
+              )}
+            </div>
             {settings && (Object.keys(settings.agents).length > 1 || (piModels?.models.length ?? 0) > 0) && (
               <label className="flex items-center gap-2 text-[12px] text-fog">
                 Agent
@@ -103,17 +154,51 @@ export function ChatsPage() {
               </label>
             )}
           </div>
+          {isDirectoryMode && (
+            <div className="grid gap-2 rounded-[12px] border border-steel/30 bg-inkwell/40 p-4">
+              <Field
+                label="Working directory"
+                error={cwdError ?? undefined}
+                hint="Runs a normal agent session in this directory with access to its files, tools, and AGENTS.md. The agent knows it is replying via the pi-jobs web UI."
+              >
+                {(p) => (
+                  <PathPicker
+                    {...p}
+                    mode="directory"
+                    defaultTab="repos"
+                    value={cwd}
+                    onChange={(next) => {
+                      setCwd(next);
+                      setCwdError(null);
+                    }}
+                    placeholder="/Users/me/local_code/my-app"
+                  />
+                )}
+              </Field>
+            </div>
+          )}
           <ChatComposer
             key={newChatDraftKey(jobId, runId)}
             draftKey={newChatDraftKey(jobId, runId)}
             busy={false}
-            autoFocus
+            disabled={isDirectoryMode && !cwd.trim()}
+            autoFocus={!isDirectoryMode}
             placeholder={placeholder}
+            hint={composerHint}
             onSend={async (message) => {
-              const chat = await api.createChat(message, { jobId, runId, ...(agent ? { agent } : {}) });
-              setCachedChat(chat);
-              setLastChatId(chat.id);
-              navigate(`/chats/${chat.id}`);
+              setCwdError(null);
+              try {
+                const chat = await api.createChat(message, {
+                  ...(isDirectoryMode ? { cwd: cwd.trim() } : { jobId, runId }),
+                  ...(agent ? { agent } : {}),
+                });
+                setCachedChat(chat);
+                setLastChatId(chat.id);
+                navigate(`/chats/${chat.id}`);
+              } catch (err) {
+                if (err instanceof ApiError && err.fields.cwd) setCwdError(err.fields.cwd);
+                throw err;
+              }
             }}
           />
         </div>
@@ -135,13 +220,23 @@ export function ChatsPage() {
                       className="grid gap-1 rounded-[10px] border border-steel/30 bg-inkwell/40 px-4 py-3 transition-colors duration-150 hover:border-steel/60 hover:bg-inkwell/60"
                     >
                       <span className="flex items-center gap-2 text-[14px] font-semibold text-bone">
-                        <MessagesSquare aria-hidden className="size-3.5 shrink-0 text-fog" />
+                        {chat.cwd !== null ? (
+                          <Folder aria-hidden className="size-3.5 shrink-0 text-amber" />
+                        ) : (
+                          <MessagesSquare aria-hidden className="size-3.5 shrink-0 text-fog" />
+                        )}
                         <span className="truncate">{chat.title}</span>
                       </span>
                       <span className="text-[12px] text-fog">
                         {relativeTime(chat.updatedAt, now)}
                         {chat.busy && " · replying…"}
                         {pending > 0 && ` · ${pending} change${pending === 1 ? "" : "s"} to review`}
+                        {chat.cwd !== null && (
+                          <span className="font-mono" title={chat.cwd}>
+                            {" · "}
+                            {shortPath(chat.cwd)}
+                          </span>
+                        )}
                         {chat.inbox && " · the Inbox"}
                         {chat.jobId !== null && ` · job #${chat.jobId}`}
                         {chat.runId !== null && ` · run #${chat.runId}`}
@@ -229,12 +324,18 @@ export function ChatPage() {
     <article className="grid max-w-[880px] gap-7">
       <header className="grid gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2 text-[13px] text-fog">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             <Link to="/chats" onClick={() => setLastChatId(null)} className="inline-flex items-center gap-1 hover:text-bone">
               <ArrowLeft aria-hidden className="size-3.5" />
               All chats
             </Link>
             <About jobId={chat.jobId} runId={chat.runId} inbox={chat.inbox} />
+            {chat.cwd !== null && (
+              <span className="chip max-w-full font-mono" title={chat.cwd}>
+                <Folder aria-hidden className="size-3 shrink-0 text-amber" />
+                <span className="truncate">{chat.cwd}</span>
+              </span>
+            )}
             <span className="chip">{agentLabel(chat.agent)}</span>
           </div>
           <Link to="/chats" onClick={() => setLastChatId(null)} className="btn btn-ghost btn-sm">
@@ -258,7 +359,11 @@ export function ChatPage() {
               type="button"
               className="btn btn-ghost"
               onClick={() => {
-                if (!window.confirm("Delete this chat? Changes you applied stay.")) return;
+                const message =
+                  chat.cwd !== null
+                    ? "Delete this chat? Files in the directory stay untouched."
+                    : "Delete this chat? Changes you applied stay.";
+                if (!window.confirm(message)) return;
                 void api.deleteChat(chat.id).then(
                   () => {
                     clearCachedChat(chat.id);
@@ -284,7 +389,16 @@ export function ChatPage() {
         key={chatDraftKey(chat.id)}
         draftKey={chatDraftKey(chat.id)}
         busy={chat.busy}
-        placeholder="Reply, ask a follow-up, or ask for a change…"
+        placeholder={
+          chat.cwd !== null
+            ? "Reply, ask a follow-up, or give the next instruction…"
+            : "Reply, ask a follow-up, or ask for a change…"
+        }
+        hint={
+          chat.cwd !== null
+            ? "Continues this session directly in the directory — the agent can edit files and run commands."
+            : undefined
+        }
         onSend={async (message) => {
           scrollToEndRef.current = true;
           updateChat(await api.sendChat(chat.id, message));

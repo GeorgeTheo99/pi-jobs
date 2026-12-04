@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { stat } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { applyAction } from "../actions.ts";
 import type { Chat } from "../store.ts";
 import { HttpError, readChunk, readJson } from "../http.ts";
@@ -20,13 +23,32 @@ export function chatRoutes(ctx: AppContext): Route[] {
         if (body.runId != null && runId === null) throw new HttpError(404, "Run not found");
         if (body.inbox !== undefined && typeof body.inbox !== "boolean") throw new HttpError(400, "inbox must be true or false");
         if (body.inbox === true && (jobId !== null || runId !== null)) throw new HttpError(400, "A chat is about the Inbox, a job or an item: send one of them");
+        let cwd: string | null = null;
+        if (body.cwd !== undefined && body.cwd !== null) {
+          if (typeof body.cwd !== "string") throw new HttpError(400, "Fix the highlighted fields", { cwd: "Use an absolute path to an existing directory" });
+          const trimmed = body.cwd.trim();
+          if (trimmed) {
+            const expanded = trimmed.replace(/^~(?=$|\/)/, os.homedir());
+            const normalized = expanded.length > 1 ? expanded.replace(/\/+$/, "") : expanded;
+            if (!path.isAbsolute(normalized)) {
+              throw new HttpError(400, "Fix the highlighted fields", { cwd: "Use an absolute path to an existing directory" });
+            }
+            if (!(await stat(normalized).then((s) => s.isDirectory(), () => false))) {
+              throw new HttpError(400, "Fix the highlighted fields", { cwd: "Not a directory" });
+            }
+            cwd = normalized;
+          }
+        }
+        if (cwd !== null && (body.inbox === true || jobId !== null || runId !== null)) {
+          throw new HttpError(400, "A directory session can't also be scoped to the Inbox, a job or an item");
+        }
         const settings = store.getSettings();
         const agent = body.agent == null ? settings.defaultAgent : body.agent;
         const agentProblem = await agentError(agent, settings, runner.piModels);
         if (agentProblem) throw new HttpError(400, "Fix the highlighted fields", { agent: agentProblem });
         const line = message.split("\n")[0]!.trim();
         const title = line.length > 80 ? `${line.slice(0, 79).trimEnd()}…` : line;
-        const chat = store.createChat({ title, jobId, runId, inbox: body.inbox === true, agent: agent as string, sessionId: randomUUID() });
+        const chat = store.createChat({ title, jobId, runId, inbox: body.inbox === true, cwd, agent: agent as string, sessionId: randomUUID() });
         return sendMessage(chat, message);
       },
     ],
