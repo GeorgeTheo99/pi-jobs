@@ -84,6 +84,8 @@ export const TRIGGER_LABELS: Record<Trigger, string> = {
   watch: "Watch",
 };
 
+export type WaitReason = "sleep_settle" | "retry_backoff" | "slot";
+
 export interface Run {
   id: number;
   jobId: number;
@@ -119,6 +121,12 @@ export interface Run {
   verdict?: Verdict;
   /** The run's commits are in its job's base branch. Absent on runs returned by actions. */
   merged?: boolean;
+  /** Extracted root-cause line for failed runs (even when error is generic). */
+  failureSummary?: string | null;
+  /** Copyable shell command to fix the failure/auth issue, if detected. */
+  fixCommand?: string | null;
+  /** Why a currently queued run has not started yet. */
+  waitReason?: WaitReason | null;
   repliedAt: string | null;
   closedAt: string | null;
   branch: string | null;
@@ -131,6 +139,16 @@ export interface Run {
   pushedTo: string | null;
   /** What a release left for later (its "Still to ship:" lines, one a line); null when nothing. */
   stillToShip: string | null;
+  /** When a scheduled run was originally due before a sleep/downtime delay. */
+  scheduledFor?: string | null;
+  /** True when a scheduled run caught up after sleep or downtime. */
+  caughtUp?: boolean;
+  /** Why a run waited before starting (e.g. "sleep_settle"). */
+  delayedReason?: string | null;
+  /** Milliseconds spent running while awake (vs wall-clock duration). */
+  awakeMs?: number | null;
+  /** Why autoRelease did not run automatically. */
+  autoReleaseNote?: string | null;
   error: string | null;
   createdAt: string;
   startedAt: string | null;
@@ -245,6 +263,8 @@ export interface Chat {
   title: string;
   jobId: number | null;
   runId: number | null;
+  /** About the Inbox: its agent sees everything waiting for the owner. */
+  inbox: boolean;
   agent: AgentId;
   sessionId: string | null;
   createdAt: string;
@@ -291,6 +311,8 @@ export interface Settings {
   notifyCommand: string | null;
   /** Where the UI is opened, for links in notifications. */
   publicUrl: string | null;
+  /** The command for a desktop banner on the server's machine (a Mac), which new installs start with; null elsewhere. */
+  desktopNotifyCommand: string | null;
   /** Every agent in `agents`, in order: built-ins first. */
   agentInfo: { id: AgentId; label: string; builtin: boolean; preset: string | null; executable: string | null; sessions: boolean }[];
 }
@@ -302,12 +324,23 @@ export interface PiModel {
   name: string;
   /** "local", "cloud", "direct", or "bridge" for the Claude bridge. */
   group: string;
+  provider?: string | null;
+  model?: string | null;
+  gateway?: boolean;
   /** The model plain Pi uses. */
   default: boolean;
 }
 
+export interface PiDefaultInfo {
+  provider: string | null;
+  model: string | null;
+  alias: string | null;
+}
+
 export interface PiModelList {
   models: PiModel[];
+  /** What plain Pi uses when no alias is selected, read from Pi's profile settings. */
+  defaultModel?: PiDefaultInfo | null;
   /** Why there is no list (Pi without pi-shared's launcher, say); plain Pi still runs. */
   error: string | null;
 }
@@ -401,7 +434,15 @@ export interface ApiToken {
   lastUsedAt: string | null;
 }
 
+export interface HealthInfo {
+  ok: boolean;
+  apiVersion: number;
+  version: string;
+  settlesInMs?: number;
+}
+
 export const api = {
+  health: () => request<HealthInfo>("GET", "/api/health"),
   /** Checks a token without storing it. */
   session: (token?: string) => request<{ token: ApiToken }>("GET", "/api/session", undefined, token ?? tokenStore.get()),
   tokens: () => request<ApiToken[]>("GET", "/api/tokens"),
@@ -453,8 +494,11 @@ export const api = {
   checkWatches: () => request<{ jobId: number; started: number; error: string | null }[]>("POST", "/api/watches/check"),
   chats: () => request<ChatSummary[]>("GET", "/api/chats"),
   chat: (id: number) => request<ChatWithTurns>("GET", `/api/chats/${id}`),
-  /** Starts a chat, optionally about a job or an item (any of its runs), with its first message. */
-  createChat: (message: string, about: { jobId?: number; runId?: number; agent?: AgentId } = {}) =>
+  /** Closes (or reopens) the items of these runs at once; ones that can't be are skipped with the reason. */
+  closeItems: (runIds: number[], value: boolean) =>
+    request<{ changed: number[]; skipped: { runId: number; reason: string }[] }>("POST", "/api/items/closed", { runIds, value }),
+  /** Starts a chat, optionally about a job, an item (any of its runs) or the Inbox, with its first message. */
+  createChat: (message: string, about: { jobId?: number; runId?: number; inbox?: boolean; agent?: AgentId } = {}) =>
     request<ChatWithTurns>("POST", "/api/chats", { message, ...about }),
   sendChat: (id: number, message: string) => request<ChatWithTurns>("POST", `/api/chats/${id}/messages`, { message }),
   cancelChat: (id: number) => request<ChatWithTurns>("POST", `/api/chats/${id}/cancel`),
@@ -466,7 +510,7 @@ export const api = {
   settings: () => request<Settings>("GET", "/api/settings"),
   /** Pi's model aliases, live from the server's launcher. */
   piModels: () => request<PiModelList>("GET", "/api/pi-models"),
-  saveSettings: (settings: Omit<Settings, "agentInfo">) => request<Settings>("PUT", "/api/settings", settings),
+  saveSettings: (settings: Omit<Settings, "agentInfo" | "desktopNotifyCommand">) => request<Settings>("PUT", "/api/settings", settings),
   /** Sends a test notification with the saved notify command. */
   testNotification: () => request<{ ok: boolean; error: string | null }>("POST", "/api/settings/notify-test"),
   schedulePreview: (expression: string) =>

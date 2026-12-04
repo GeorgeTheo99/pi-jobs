@@ -1,5 +1,7 @@
+import { createHash } from "node:crypto";
 import { isBuiltinAgent } from "./agents.ts";
-import { itemHeadCommit, promotableStage } from "./items.ts";
+import { MAX_BULK_ITEMS, closableWork, itemHeadCommit, promotableStage } from "./items.ts";
+import { parseVerdict, summarizePayload } from "./report.ts";
 import type { ChatAction, Job, Run, Settings, Store } from "./store.ts";
 
 /**
@@ -216,6 +218,44 @@ function settingsChanges(args: Record<string, unknown>, settings: Settings) {
   return { next, changes };
 }
 
+/**
+ * The items a close_items action names, one per item whatever run named it, and those of them it would
+ * close or reopen (the rest are there already). Refused when one can't be: the card lists what applying changes.
+ */
+function bulkCloseTargets(args: Record<string, unknown>, store: Store) {
+  const ids = args.runIds;
+  if (!Array.isArray(ids) || ids.length === 0) throw new ActionError("runIds must list the runs whose items to close");
+  if (ids.length > MAX_BULK_ITEMS) throw new ActionError(`At most ${MAX_BULK_ITEMS} items at once`);
+  const closed = boolArg(args, "closed", true);
+  const items = new Map<number, { runId: number; job: Job | null; runs: Run[]; work: Run }>();
+  for (const id of ids) {
+    const run = findRun({ runId: id }, store);
+    if (items.has(run.itemId)) continue;
+    const runs = store.itemRuns(run.itemId);
+    const target = closableWork(runs);
+    if ("reason" in target) throw new ActionError(`Run #${run.id}'s item can't be ${closed ? "closed" : "reopened"} here: ${target.reason}`);
+    items.set(run.itemId, { runId: run.id, job: store.getJob(run.jobId), runs, work: target.work });
+  }
+  const targets = [...items.values()].filter(({ work }) => (work.closedAt !== null) !== closed);
+  if (targets.length === 0) throw new ActionError(`These items are already ${closed ? "closed" : "open"}`);
+  return { closed, items: [...items.values()], targets };
+}
+
+const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
+
+/** Commits an item left on a branch, from its runs. */
+const itemCommits = (runs: Run[]) => [...runs].reverse().find((run) => (run.commits ?? 0) > 0)?.commits ?? 0;
+
+/** What closing an item would set aside, for its line on a card: how its newest work ended, what it concluded, and commits waiting on its branch. */
+function workLine(runs: Run[], work: Run): string {
+  const verdict = work.mode === "command" ? "unknown" : parseVerdict(work.summary);
+  const parts = [`${work.status.replace("_", " ")}${work.error ? `: ${work.error}` : ""}`];
+  if (verdict !== "unknown") parts.push(verdict.replace("_", " "));
+  const commits = itemCommits(runs);
+  if (commits > 0) parts.push(`${plural(commits, "commit")} on its branch`);
+  return parts.join(" · ");
+}
+
 const watchSummary = (response: unknown) => {
   const result = response as { runs: Run[]; seen: number; error: string | null };
   const started = result.runs.length ? `started run${result.runs.length > 1 ? "s" : ""} ${result.runs.map((r) => `#${r.id}`).join(", ")}` : "no new items";
@@ -406,6 +446,45 @@ const DEFINITIONS: Record<string, Definition> = {
       return { method: "POST", path: `/api/runs/${work.id}/closed`, body: { value: boolArg(args, "closed", true) } };
     },
     outcome: (_response, args) => ({ text: boolArg(args, "closed", true) ? "Closed the item" : "Reopened the item" }),
+  },
+  close_items: {
+    help: `close_items {"runIds": [...], "closed": true | false}: close many items at once without merging (one run id per item, up to ${MAX_BULK_ITEMS}), or reopen them. Use this instead of several close_item actions when cleaning up the Inbox, with failures in one action and proposals or changes in another: the owner reviews those apart. Not for items with a run in progress or waiting for approval (cancel_run), or that ended with a release.`,
+    plan(args, store) {
+      const { closed, items, targets } = bulkCloseTargets(args, store);
+      const perJob = new Map<string, number>();
+      for (const { job } of targets) {
+        const name = job ? label(job) : "a deleted job";
+        perJob.set(name, (perJob.get(name) ?? 0) + 1);
+      }
+      return {
+        title: `${closed ? "Close" : "Reopen"} ${plural(targets.length, "item")}: ${[...perJob].map(([name, count]) => `${count} of ${name}`).join(", ")}`,
+        changes: [
+          {
+            field: "items",
+            before: null,
+            after: targets
+              .map(({ runId, job, runs, work }) => `run #${runId} · ${summarizePayload(runs[0]!.payload) ?? job?.name ?? "a deleted job"} · ${workLine(runs, work)}`)
+              .join("\n"),
+          },
+        ],
+        // Closing a failure clears a notice; closing work that succeeded, or left commits, sets a proposal or changes aside: read those.
+        risky: closed && targets.some(({ runs, work }) => work.status === "succeeded" || itemCommits(runs) > 0),
+        // Refused once any of the items got a new run, or was closed or reopened, since the proposal:
+        // applying changes exactly the items the card lists, as they were.
+        basis: createHash("sha256")
+          .update(items.map(({ runs, work }) => `${runs[0]!.itemId}:${runs.at(-1)!.id}:${work.closedAt !== null}`).join(" "))
+          .digest("hex"),
+      };
+    },
+    request(args, store) {
+      const { closed, targets } = bulkCloseTargets(args, store);
+      return { method: "POST", path: "/api/items/closed", body: { runIds: targets.map((target) => target.runId), value: closed } };
+    },
+    outcome(response, args) {
+      const { changed, skipped } = response as { changed: number[]; skipped: { runId: number; reason: string }[] };
+      const left = skipped.length > 0 ? `; ${skipped.map((s) => `run #${s.runId} was left: ${s.reason}`).join("; ")}` : "";
+      return { text: `${boolArg(args, "closed", true) ? "Closed" : "Reopened"} ${plural(changed.length, "item")}${left}` };
+    },
   },
   mark_replied: {
     help: `mark_replied {"runId", "replied": true | false}: mark an item's reporter replied to (pi-jobs never sends replies).`,

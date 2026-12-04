@@ -1,14 +1,15 @@
 import { spawn } from "node:child_process";
+import { awakeTimeout } from "./awake.ts";
 import type { Config } from "./config.ts";
 import { withoutSessionEnv, signalGroup } from "./process.ts";
 import { autoReleaseBlocker } from "./items.ts";
-import { parseVerdict, summaryHeadline } from "./report.ts";
-import type { Job, Run, Store } from "./store.ts";
+import { extractFailureReason, parseVerdict, summaryHeadline } from "./report.ts";
+import type { Job, Run, Store, Streak } from "./store.ts";
 
 const NOTIFY_TIMEOUT_MS = 30_000;
 
 /** Events the owner hears about, through Settings' notify command. */
-export type NotifyEvent = "approval" | "decision" | "review" | "staged" | "failed" | "released" | "release_failed" | "watch_failed" | "test";
+export type NotifyEvent = "approval" | "decision" | "review" | "staged" | "failed" | "recovered" | "released" | "release_failed" | "watch_failed" | "test";
 
 export interface Notification {
   event: NotifyEvent;
@@ -22,12 +23,22 @@ export interface Notification {
 
 const short = (text: string, max = 300) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
+const DAY_MS = 24 * 60 * 60_000;
+
+/** Whether `run` is the first failure in a new day of a streak, counted from the streak's first failure. */
+function newDayOfFailures(streak: Streak, run: Run): boolean {
+  const day = (time: string | null) => Math.floor((Date.parse(time ?? "") - Date.parse(streak.since ?? "")) / DAY_MS);
+  return day(run.finishedAt) > day(streak.last);
+}
+
 /**
  * What the owner should hear about a run that just finished, if anything: work to review or decide
  * on, a failure no retry will fix, or how a release went. Questions and runs that will be retried say
- * nothing; their outcome comes with the next run.
+ * nothing; their outcome comes with the next run. `streak` (`Store.scheduleStreak`) is how the job's
+ * scheduled runs went before this one: a job that keeps failing on its schedule says so at its first
+ * failure and then once a day, not at every run, and says when it works again.
  */
-export function finishedNotification(run: Run, job: Job | null, retrying: boolean): Notification | null {
+export function finishedNotification(run: Run, job: Job | null, retrying: boolean, streak: Streak | null = null): Notification | null {
   if (run.mode === "ask" || retrying || run.status === "canceled") return null;
   const name = job?.name ?? `Job #${run.jobId}`;
   const headline = summaryHeadline(run.summary) ?? "";
@@ -45,9 +56,17 @@ export function finishedNotification(run: Run, job: Job | null, retrying: boolea
       ? { ...base, event: "released", title: `${what}ed: ${name}`, message: short(headline || `Run #${run.id} released the item.`) }
       : { ...base, event: "release_failed", title: `${what}e failed: ${name}`, message: short(run.error ?? headline ?? "") };
   }
-  if (run.status !== "succeeded") return { ...base, event: "failed", title: `Failed: ${name}`, message: short(run.error ?? headline) };
-  // A command job's output isn't a report: only its failures need the owner.
-  if (run.mode === "command") return null;
+  const failedBefore = streak?.failed ?? 0;
+  if (run.status !== "succeeded") {
+    const why = run.error ?? extractFailureReason(run.summary) ?? headline;
+    if (failedBefore === 0) return { ...base, event: "failed", title: `Failed: ${name}`, message: short(why) };
+    if (!newDayOfFailures(streak!, run)) return null;
+    return { ...base, event: "failed", title: `Still failing: ${name}`, message: short(`${failedBefore + 1} scheduled runs in a row have failed. ${why}`.trim()) };
+  }
+  const recovered: Notification | null =
+    failedBefore > 0 ? { ...base, event: "recovered", title: `Working again: ${name}`, message: `Run #${run.id} succeeded after ${failedBefore} failed scheduled run${failedBefore === 1 ? "" : "s"}.` } : null;
+  // A command job's output isn't a report: only its failures, and their end, need the owner.
+  if (run.mode === "command") return recovered;
   const verdict = parseVerdict(run.summary);
   if (verdict === "needs_decision") return { ...base, event: "decision", title: `Needs your decision: ${name}`, message: short(headline) };
   if ((run.commits ?? 0) > 0) {
@@ -55,7 +74,7 @@ export function finishedNotification(run: Run, job: Job | null, retrying: boolea
     if (job?.autoRelease && (job.releaseInstructions || job.shipCommand) && job.enabled && !autoReleaseBlocker(job, run)) return null;
     return { ...base, event: "review", title: `Ready to review: ${name}`, message: short(headline) };
   }
-  return null;
+  return recovered;
 }
 
 /** Runs Settings' notify command for events that need the owner; it never blocks or fails the work that raised them. */
@@ -98,13 +117,13 @@ export class Notifier {
       child.stderr.on("data", (chunk: Buffer) => {
         if (stderr.length < 2000) stderr += chunk.toString("utf8");
       });
-      const timer = setTimeout(() => signalGroup(child.pid, "SIGKILL"), NOTIFY_TIMEOUT_MS);
+      const timer = awakeTimeout(() => signalGroup(child.pid, "SIGKILL"), NOTIFY_TIMEOUT_MS);
       child.on("error", (error) => {
-        clearTimeout(timer);
+        timer.clear();
         resolve(`Could not start the notify command: ${error.message}`);
       });
       child.on("close", (code) => {
-        clearTimeout(timer);
+        timer.clear();
         const failure = code === 0 ? null : `The notify command exited with ${code === null ? "a signal" : `code ${code}`}${stderr.trim() ? `: ${stderr.trim().split("\n").at(-1)!.slice(0, 200)}` : ""}`;
         if (failure) console.warn(`Notification "${notification.title}" failed: ${failure}`);
         resolve(failure);

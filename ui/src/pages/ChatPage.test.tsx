@@ -10,6 +10,7 @@ const sampleChat = (overrides: Partial<ChatWithTurns> = {}): ChatWithTurns => ({
   title: "Model Gateway retire fix",
   jobId: null,
   runId: null,
+  inbox: false,
   agent: "pi:claude",
   sessionId: "sess-1",
   createdAt: "2026-12-04T18:45:44.000Z",
@@ -54,6 +55,15 @@ function renderApp(initialEntries: string[]) {
 
 beforeEach(() => {
   resetChatStateForTests();
+  Object.defineProperty(window, "matchMedia", {
+    writable: true,
+    value: vi.fn().mockImplementation((query: string) => ({
+      matches: false,
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })),
+  });
   vi.spyOn(api, "items").mockResolvedValue([]);
   vi.spyOn(api, "chats").mockResolvedValue([]);
   vi.spyOn(api, "settings").mockResolvedValue({
@@ -61,6 +71,7 @@ beforeEach(() => {
     agents: { pi: { command: "pi -p {prompt}" } },
     maxConcurrent: 2,
     notifyCommand: null,
+    desktopNotifyCommand: null,
     publicUrl: null,
     agentInfo: [],
   });

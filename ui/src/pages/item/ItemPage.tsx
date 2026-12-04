@@ -1,14 +1,14 @@
-import { ArrowUpCircle, MessagesSquare, Rocket, Square } from "lucide-react";
+import { AlertTriangle, ArrowUpCircle, MessagesSquare, Play, Rocket, Sparkles, Square } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { Changes } from "@/components/Changes";
 import { ItemPill } from "@/components/Items";
-import { Disclosure, ErrorNote, Skeleton } from "@/components/ui";
+import { CopyButton, Disclosure, ErrorNote, Skeleton } from "@/components/ui";
 import { agentLabel, api, isActive, type Job } from "@/lib/api";
-import { repoName } from "@/lib/format";
+import { repoName, runDelaySummary } from "@/lib/format";
 import { itemFields, itemTitle, toItem, type Item } from "@/lib/items";
 import { splitReply } from "@/lib/report";
-import { usePoll, useRefreshOnChange } from "@/lib/usePoll";
+import { useNow, usePoll, useRefreshOnChange } from "@/lib/usePoll";
 import { Approval } from "./Approval";
 import { Composer } from "./Composer";
 import { Turn } from "./Conversation";
@@ -24,6 +24,8 @@ import { LogView, RunDetails } from "./RunDetails";
  */
 export function ItemPage() {
   const runId = Number(useParams().id);
+  const navigate = useNavigate();
+  const now = useNow(30_000);
   const poll = usePoll(
     () => api.item(runId),
     (latest) => (latest?.runs.some((r) => isActive(r.status)) ? 2000 : 8000),
@@ -34,6 +36,8 @@ export function ItemPage() {
   const run = item?.runs.find((r) => r.id === runId) ?? null;
   const [job, setJob] = useState<Job | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [diagnosing, setDiagnosing] = useState(false);
+  const [runningAgain, setRunningAgain] = useState(false);
   const jobId = run?.jobId;
 
   useEffect(() => {
@@ -74,6 +78,40 @@ export function ItemPage() {
   const replyStale = replyRun !== null && item.runs.slice(replyIndex + 1).some((r) => r.mode !== "ask" && r.status === "succeeded");
   const selectedActive = isActive(run.status);
   const selectedSilent = (run.status === "failed" || run.status === "timed_out") && !run.summary;
+  const latestWork = item.latestWork;
+  const itemFailed = latestWork.status === "failed" || latestWork.status === "timed_out";
+  const failureCause = latestWork.failureSummary ?? latestWork.error;
+  const fixCommand = latestWork.fixCommand ?? item.root.fixCommand ?? null;
+  const autoReleaseNote = latestWork.autoReleaseNote ?? null;
+  const rootDelay = runDelaySummary(item.latest, now);
+
+  const diagnoseInChat = async () => {
+    setDiagnosing(true);
+    setActionError(null);
+    try {
+      const prompt = itemFailed
+        ? `Explain what happened in run #${latestWork.id}, why it failed, and how to resolve it. Propose any safe job or retry actions I can apply.`
+        : `Explain what run #${latestWork.id} needs from me and how to resolve it.`;
+      const chat = await api.createChat(prompt, { runId: latestWork.id });
+      navigate(`/chats/${chat.id}`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+      setDiagnosing(false);
+    }
+  };
+
+  const runJobAgain = async () => {
+    if (!job) return;
+    setRunningAgain(true);
+    setActionError(null);
+    try {
+      const started = await api.runJob(job.id);
+      navigate(`/runs/${started.id}`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+      setRunningAgain(false);
+    }
+  };
 
   return (
     <article className="grid max-w-[880px] gap-8">
@@ -86,6 +124,12 @@ export function ItemPage() {
               <button type="button" className="btn btn-danger" onClick={() => void act(() => api.cancelRun(activeRun.id))}>
                 <Square aria-hidden className="size-3.5" />
                 {activeRun.status === "queued" ? "Cancel" : "Stop"}
+              </button>
+            )}
+            {itemFinished && job?.kind === "command" && (
+              <button type="button" className="btn btn-primary" disabled={runningAgain} onClick={() => void runJobAgain()}>
+                <Play aria-hidden className="size-3.5" />
+                {runningAgain ? "Starting…" : "Run again"}
               </button>
             )}
             {item.canPromote && (
@@ -118,6 +162,76 @@ export function ItemPage() {
       />
 
       <ErrorNote error={actionError} />
+
+      {rootDelay && (
+        <section aria-label="Schedule delay" className="rounded-[10px] border border-amber/40 bg-amber/10 px-3.5 py-2.5 text-[13px] text-amber">
+          {rootDelay}
+        </section>
+      )}
+
+      {itemFailed && itemFinished && (
+        <section aria-label="Why it failed" className="grid gap-3 rounded-[12px] border border-red/45 bg-red/10 p-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="grid min-w-0 gap-1">
+              <p className="flex items-center gap-2 text-[14px] font-semibold text-red">
+                <AlertTriangle aria-hidden className="size-4 shrink-0" />
+                {latestWork.status === "timed_out" ? "Timed out" : "Why this run failed"}
+              </p>
+              <p className="text-[13px] leading-relaxed break-words text-bone">
+                {failureCause ?? "No error line was captured — check the log below or ask Chat to diagnose it."}
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className="btn btn-ghost btn-sm" disabled={diagnosing} onClick={() => void diagnoseInChat()}>
+                <Sparkles aria-hidden className="size-3.5" />
+                {diagnosing ? "Opening chat…" : "Diagnose & fix"}
+              </button>
+              {job?.kind === "command" && (
+                <button type="button" className="btn btn-primary btn-sm" disabled={runningAgain} onClick={() => void runJobAgain()}>
+                  <Play aria-hidden className="size-3.5" />
+                  {runningAgain ? "Starting…" : "Run again"}
+                </button>
+              )}
+            </div>
+          </div>
+          {fixCommand && (
+            <div className="grid gap-1.5 rounded-[8px] border border-steel/40 bg-inkwell/70 px-3 py-2">
+              <span className="text-[11px] font-semibold tracking-wide text-fog uppercase">Suggested command to run locally</span>
+              <div className="flex items-center justify-between gap-2">
+                <code className="min-w-0 flex-1 overflow-x-auto font-mono text-[12px] text-bone">{fixCommand}</code>
+                <CopyButton value={fixCommand} label="Copy command" />
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {!itemFailed && fixCommand && itemFinished && (
+        <section aria-label="Suggested command" className="grid gap-1.5 rounded-[12px] border border-amber/40 bg-amber/10 p-4">
+          <span className="text-[12px] font-semibold text-amber">Suggested command to resolve this</span>
+          <div className="flex items-center justify-between gap-2 rounded-[8px] border border-steel/40 bg-inkwell/70 px-3 py-2">
+            <code className="min-w-0 flex-1 overflow-x-auto font-mono text-[12px] text-bone">{fixCommand}</code>
+            <CopyButton value={fixCommand} label="Copy command" />
+          </div>
+        </section>
+      )}
+
+      {autoReleaseNote && item.state === "review" && (
+        <section aria-label="Automatic release skipped" className="rounded-[10px] border border-amber/40 bg-amber/10 px-3.5 py-2.5 text-[13px]">
+          <p className="font-semibold text-amber">{autoReleaseNote}</p>
+          <p className="mt-1 text-fog">
+            Release it by hand below, or{" "}
+            {job ? (
+              <Link to={`/jobs/${job.id}`} className="text-bone underline hover:text-amber">
+                update the job settings
+              </Link>
+            ) : (
+              "update the job settings"
+            )}{" "}
+            so future runs can release automatically.
+          </p>
+        </section>
+      )}
 
       {item.state === "partial" && item.latestWork.stillToShip && (
         <section aria-label="Still to ship" className="rounded-[10px] border border-amber/40 bg-amber/10 px-3.5 py-2.5 text-[13px]">
@@ -191,7 +305,7 @@ export function ItemPage() {
             <pre className="log-view overflow-x-auto px-4 py-3 whitespace-pre-wrap text-bone">{run.payload}</pre>
           </Disclosure>
         )}
-        <Disclosure key={`log-${run.id}`} title="Log" defaultOpen={selectedActive || selectedSilent}>
+        <Disclosure key={`log-${run.id}`} title="Log" defaultOpen={selectedActive || selectedSilent || (itemFailed && run.mode === "command")}>
           <LogView key={run.id} runId={run.id} live={selectedActive} />
         </Disclosure>
       </section>

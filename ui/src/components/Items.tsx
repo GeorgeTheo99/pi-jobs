@@ -1,10 +1,11 @@
-import { Check, ChevronRight, CornerDownRight, LoaderCircle } from "lucide-react";
-import { useState } from "react";
+import { Check, ChevronDown, ChevronRight, CornerDownRight, LoaderCircle } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { ErrorNote } from "@/components/ui";
 import { agentLabel, api, isReleaseMode, type Job } from "@/lib/api";
-import { relativeTime, repoName } from "@/lib/format";
-import { ITEM_STATE_LABELS, itemFields, itemRun, itemTitle, type Item, type ItemState } from "@/lib/items";
+import { relativeTime, repoName, runDelaySummary } from "@/lib/format";
+import { commonFailure, failureText, isGroup, type ItemGroup } from "@/lib/inbox";
+import { ITEM_STATE_LABELS, canClose, isPastFailure, itemFields, itemRun, itemTitle, type Item, type ItemState } from "@/lib/items";
 import { VERDICT_LABELS } from "@/lib/report";
 import { useNow } from "@/lib/usePoll";
 
@@ -39,7 +40,9 @@ export function ItemPill({ item }: { item: Item }) {
             : "Release failed"
           : item.state === "closed" && item.latestWork.mode === "command" && item.latestWork.status === "succeeded" && item.latestWork.closedAt === null
             ? "Succeeded"
-            : ITEM_STATE_LABELS[item.state]}
+            : isPastFailure(item) && item.latestWork.closedAt === null
+              ? "Failed, since succeeded"
+              : ITEM_STATE_LABELS[item.state]}
       </span>
       {verdict && <span className="chip">{verdict}</span>}
     </span>
@@ -49,12 +52,19 @@ export function ItemPill({ item }: { item: Item }) {
 function ItemMeta({ item, job, now }: { item: Item; job: Job | undefined; now: number }) {
   const { reference } = itemFields(item.root);
   const changes = item.withChanges?.commits ?? 0;
+  const delay = runDelaySummary(item.latest, now);
   return (
     <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-fog">
       {reference && <span className="chip chip-mono">{reference}</span>}
       <span className="truncate">{job?.name ?? "Deleted job"}</span>
       <span aria-hidden>·</span>
       <span>{relativeTime(item.latest.createdAt, now)}</span>
+      {delay && (
+        <>
+          <span aria-hidden>·</span>
+          <span className="text-amber">{delay}</span>
+        </>
+      )}
       {item.runs.length > 1 && (
         <>
           <span aria-hidden>·</span>
@@ -101,12 +111,17 @@ export function ItemRow({ item, job }: { item: Item; job: Job | undefined }) {
   );
 }
 
-export function ItemList({ items, jobs }: { items: Item[]; jobs: Map<number, Job> }) {
+/** Items as linked rows; a job's past failures, folded into a group, take one row. */
+export function ItemList({ items, jobs }: { items: (Item | ItemGroup)[]; jobs: Map<number, Job> }) {
   return (
     <ul className="divide-y divide-steel/30 overflow-hidden rounded-[12px] border border-steel/30 bg-inkwell/30">
-      {items.map((item) => (
-        <ItemRow key={item.root.id} item={item} job={jobs.get(item.root.jobId)} />
-      ))}
+      {items.map((entry) =>
+        isGroup(entry) ? (
+          <PastFailuresRow key={`past-${entry.jobId}`} group={entry} job={jobs.get(entry.jobId)} jobs={jobs} />
+        ) : (
+          <ItemRow key={entry.root.id} item={entry} job={jobs.get(entry.root.jobId)} />
+        ),
+      )}
     </ul>
   );
 }
@@ -118,8 +133,31 @@ const WAITING_NOTES: Partial<Record<ItemState, string>> = {
   failed: "It failed: see what happened, then fix or retry it",
 };
 
+/** What the Inbox's selection needs from a card: which items are ticked, and which a chat card points at. */
+export interface Selection {
+  selected: ReadonlySet<number>;
+  /** Ticks or unticks these items. */
+  select: (items: Item[], on: boolean) => void;
+  /** Items the chat card under the pointer names. */
+  pointed: ReadonlySet<number>;
+}
+
+/** A checkbox that can be half-ticked: some, not all, of what it stands for. */
+function Tick({ checked, partial = false, label, onChange }: { checked: boolean; partial?: boolean; label: string; onChange: (on: boolean) => void }) {
+  const ref = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (ref.current) ref.current.indeterminate = partial && !checked;
+  }, [partial, checked]);
+  // The label widens what a finger can hit; the box itself stays small.
+  return (
+    <label className="tick">
+      <input ref={ref} type="checkbox" aria-label={label} checked={checked} onChange={(e) => onChange(e.target.checked)} />
+    </label>
+  );
+}
+
 /** A card for an item waiting on the owner, with the decision's buttons on it. */
-export function WaitingCard({ item, job, onChanged }: { item: Item; job: Job | undefined; onChanged: () => void }) {
+export function WaitingCard({ item, job, onChanged, selection }: { item: Item; job: Job | undefined; onChanged: () => void; selection?: Selection }) {
   const now = useNow(30_000);
   const [busy, setBusy] = useState<"approve" | "dismiss" | "close" | null>(null);
   const [error, setError] = useState<Error | null>(null);
@@ -140,15 +178,22 @@ export function WaitingCard({ item, job, onChanged }: { item: Item; job: Job | u
   const paused = job?.enabled === false;
   const failed = item.state === "failed";
   const failedRelease = failed && isReleaseMode(item.latestWork.mode);
-  const detail = failed ? (item.latestWork.error ?? run.summaryHeadline) : item.state === "approval" ? null : run.summaryHeadline;
+  const detail = failed ? failureText(item) : item.state === "approval" ? null : run.summaryHeadline;
+  const title = itemTitle(item, job?.name);
   return (
-    <li aria-busy={busy !== null} className={`grid gap-3 rounded-[12px] border p-4 ${failed ? "border-red/50 bg-red/5" : "border-steel/30 bg-inkwell/40"}`}>
+    <li
+      aria-busy={busy !== null}
+      className={`grid gap-3 rounded-[12px] border p-4 ${failed ? "border-red/50 bg-red/5" : "border-steel/30 bg-inkwell/40"} ${selection?.pointed.has(item.id) ? "pointed" : ""}`}
+    >
       <div className="flex flex-wrap items-center gap-2">
+        {selection && canClose(item) && (
+          <Tick checked={selection.selected.has(item.id)} label={`Select: ${title}`} onChange={(on) => selection.select([item], on)} />
+        )}
         <ItemPill item={item} />
         {kind && <span className="chip capitalize">{kind}</span>}
       </div>
       <Link to={`/runs/${run.id}`} className="group grid gap-1.5">
-        <span className="line-clamp-3 text-[15px] leading-snug font-semibold text-bone group-hover:text-amber">{itemTitle(item, job?.name)}</span>
+        <span className="line-clamp-3 text-[15px] leading-snug font-semibold text-bone group-hover:text-amber">{title}</span>
         <ItemMeta item={item} job={job} now={now} />
       </Link>
       {detail && <p className={`line-clamp-2 text-[13px] leading-relaxed ${failed ? "text-red" : "text-fog"}`}>{detail}</p>}
@@ -205,6 +250,145 @@ export function WaitingCard({ item, job, onChanged }: { item: Item; job: Job | u
           )}
         </div>
       </div>
+    </li>
+  );
+}
+
+/**
+ * A job that keeps failing, as one card: how many failures wait, what most of them say, the newest to
+ * look at, and Close for the lot. Its failures list underneath, each with a tick, when opened.
+ */
+export function FailingCard({
+  group,
+  job,
+  selection,
+  onClose,
+}: {
+  group: ItemGroup;
+  job: Job | undefined;
+  selection: Selection;
+  /** Closes these items; resolves when done. */
+  onClose: (items: Item[]) => Promise<void>;
+}) {
+  const now = useNow(30_000);
+  const [open, setOpen] = useState(false);
+  const [closing, setClosing] = useState(false);
+  const { items } = group;
+  const newest = items.at(-1)!;
+  const common = commonFailure(items);
+  const ticked = items.filter((item) => selection.selected.has(item.id)).length;
+  const name = job?.name ?? "Deleted job";
+  return (
+    <li
+      aria-busy={closing}
+      className={`grid gap-3 rounded-[12px] border border-red/50 bg-red/5 p-4 ${items.some((item) => selection.pointed.has(item.id)) ? "pointed" : ""}`}
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <Tick
+          checked={ticked === items.length}
+          partial={ticked > 0}
+          label={`Select all ${items.length} failures of ${name}`}
+          onChange={(on) => selection.select(items, on)}
+        />
+        <span className="pill pill-red">
+          <span aria-hidden className="size-1.5 rounded-full bg-current" />
+          Failed {items.length} times
+        </span>
+      </div>
+      <div className="grid gap-1.5">
+        <span className="text-[15px] leading-snug font-semibold text-bone">{name}</span>
+        <span className="text-[12px] text-fog">
+          First {relativeTime(items[0]!.latest.createdAt, now)} · latest {relativeTime(newest.latest.createdAt, now)}
+        </span>
+      </div>
+      {common && (
+        <p className="line-clamp-2 text-[13px] leading-relaxed text-red">
+          {common.text}
+          {common.count < items.length && <span className="text-fog"> · {common.count} of them</span>}
+        </p>
+      )}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[12px] text-fog">It keeps failing: see the latest, then fix it or close them</span>
+        <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto">
+          <button type="button" className="btn btn-ghost col-span-2" aria-expanded={open} onClick={() => setOpen(!open)}>
+            <ChevronDown aria-hidden className={`size-3.5 transition-transform duration-150 ${open ? "rotate-180" : ""}`} />
+            {open ? "Hide them" : `Show all ${items.length}`}
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            disabled={closing}
+            onClick={() => {
+              setClosing(true);
+              void onClose(items).finally(() => setClosing(false));
+            }}
+          >
+            {closing ? "Closing…" : `Close all ${items.length}`}
+          </button>
+          <Link to={`/runs/${itemRun(newest).id}`} className="btn btn-primary">
+            See the latest
+          </Link>
+        </div>
+      </div>
+      {open && (
+        <ul className="divide-y divide-steel/30 overflow-hidden rounded-[10px] border border-steel/30 bg-midnight/40">
+          {[...items].reverse().map((item) => (
+            <li key={item.id} className={`flex items-center gap-3 px-3 py-2 ${selection.pointed.has(item.id) ? "pointed pointed-inside" : ""}`}>
+              <Tick
+                checked={selection.selected.has(item.id)}
+                label={`Select run #${itemRun(item).id}`}
+                onChange={(on) => selection.select([item], on)}
+              />
+              <Link to={`/runs/${itemRun(item).id}`} className="grid min-w-0 flex-1 gap-0.5 hover:text-amber">
+                <span className="truncate text-[13px] text-bone">{failureText(item) ?? "Failed"}</span>
+                <span className="text-[12px] text-fog">
+                  Run #{itemRun(item).id} · {relativeTime(item.latest.createdAt, now)}
+                  {item.runs.length > 1 && ` · ${item.runs.length} runs`}
+                </span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+    </li>
+  );
+}
+
+/** A job's past failures (closed, or superseded by a later success) as one row among recent items; opening it lists them. */
+function PastFailuresRow({ group, job, jobs }: { group: ItemGroup; job: Job | undefined; jobs: Map<number, Job> }) {
+  const now = useNow(30_000);
+  const [open, setOpen] = useState(false);
+  const { items } = group;
+  const recovered = items.every((item) => item.latestWork.closedAt === null);
+  return (
+    <li>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 px-4 py-3 text-left transition-colors duration-150 hover:bg-inkwell/70 sm:grid-cols-[210px_minmax(0,1fr)_auto] sm:px-5"
+      >
+        <span className="col-span-2 sm:col-span-1">
+          <span className="pill pill-muted">
+            <span aria-hidden className="size-1.5 rounded-full bg-current" />
+            {items.length} past failures
+          </span>
+        </span>
+        <span className="grid min-w-0 gap-1">
+          <span className="truncate text-[14px] leading-snug font-semibold text-bone">{job?.name ?? "Deleted job"}</span>
+          <span className="text-[12px] text-fog">
+            {recovered ? "It has succeeded since" : "Closed, or it has succeeded since"} · latest {relativeTime(items[0]!.latest.createdAt, now)}
+          </span>
+        </span>
+        <ChevronDown aria-hidden className={`size-4 text-fog transition-transform duration-150 ${open ? "rotate-180" : ""}`} />
+      </button>
+      {open && (
+        <ul className="divide-y divide-steel/30 border-t border-steel/30 bg-midnight/40">
+          {items.map((item) => (
+            <ItemRow key={item.id} item={item} job={jobs.get(item.root.jobId)} />
+          ))}
+        </ul>
+      )}
     </li>
   );
 }

@@ -19,6 +19,9 @@
   --font-mono: "JetBrains Mono Variable", ui-monospace, "SF Mono", Menlo, monospace;
 
   --ease-out: cubic-bezier(0.25, 1, 0.5, 1);
+
+  /* From here a page's side panel (the Inbox's chat) sits beside the page; below it, over it. */
+  --breakpoint-dock: 80rem;
 }
 
 :root {
@@ -180,6 +183,39 @@
   }
   .icon-btn:disabled {
     opacity: 0.48;
+  }
+
+  /* A checkbox with room around it to hit; the margin gives the room back to the layout. */
+  .tick {
+    flex: none;
+    display: inline-grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    margin: -6px;
+    cursor: pointer;
+  }
+  .tick input {
+    width: 16px;
+    height: 16px;
+    accent-color: var(--color-amber);
+    cursor: pointer;
+  }
+  @media (pointer: coarse) {
+    .tick {
+      width: 40px;
+      height: 40px;
+      margin: -12px;
+    }
+  }
+  /* Named by the chat card under the pointer. */
+  .pointed {
+    outline: 2px solid var(--color-amber);
+    outline-offset: 2px;
+  }
+  /* In a list that clips what leaves it. */
+  .pointed-inside {
+    outline-offset: -2px;
   }
 
   .segmented {

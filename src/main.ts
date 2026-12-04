@@ -7,14 +7,14 @@ import { Notifier, finishedNotification } from "./notify.ts";
 import { summarizePayload } from "./report.ts";
 import { Runner } from "./runner.ts";
 import { Scheduler } from "./scheduler.ts";
-import { Store } from "./store.ts";
+import { RELEASE_MODES, Store } from "./store.ts";
 
 const config = loadConfig();
 const store = new Store(path.join(config.stateDir, "pi-jobs.db"));
 const runner = new Runner({ store, stateDir: config.stateDir });
 const notifier = new Notifier(store, config);
 runner.on("finished", (run, { retrying }) => {
-  const notification = finishedNotification(run, store.getJob(run.jobId), retrying);
+  const notification = finishedNotification(run, store.getJob(run.jobId), retrying, store.scheduleStreak(run));
   if (notification) void notifier.send(notification);
 });
 runner.on("awaiting", (runs) => {
@@ -48,9 +48,14 @@ runner.on("watchFailed", (job, error) => {
 
 const interrupted = store.failInterruptedRuns();
 if (interrupted.length > 0) console.warn(`Marked ${interrupted.length} interrupted run(s) as failed`);
-for (const run of interrupted) runner.retry(run);
+for (const run of interrupted) {
+  const retrying = runner.retry(run) !== null;
+  // A run cut off with no retry to come failed like any other: the owner hears of it.
+  const notification = RELEASE_MODES.includes(run.mode) ? null : finishedNotification(run, store.getJob(run.jobId), retrying, store.scheduleStreak(run));
+  if (notification) void notifier.send(notification);
+}
 // A release the stop cut off needs the owner: it may have gone out.
-for (const run of interrupted.filter((r) => r.mode === "release" || r.mode === "ship")) {
+for (const run of interrupted.filter((r) => RELEASE_MODES.includes(r.mode))) {
   const what = run.stage === "production" ? "promotion" : run.stage === "staging" ? "staging release" : "release";
   void notifier.send({ event: "release_failed", title: `${what[0]!.toUpperCase()}${what.slice(1)} interrupted: ${store.getJob(run.jobId)?.name ?? `job #${run.jobId}`}`, message: `The server stopped during the ${what}. Check whether it went out before trying again.`, path: `/runs/${run.id}`, jobId: run.jobId, runId: run.id });
 }
@@ -62,11 +67,11 @@ runner.backfillSummaries();
 const cutOff = store.failInterruptedTurns();
 if (cutOff.length > 0) console.warn(`Marked ${cutOff.length} interrupted chat repl${cutOff.length === 1 ? "y" : "ies"} as failed`);
 
-const fireSchedule = (jobId: number, missed: boolean) => {
+const fireSchedule = (jobId: number, missed: boolean, scheduledFor?: string | null) => {
   const job = store.getJob(jobId);
   if (!job) return;
   try {
-    const result = runner.fireSchedule(job, missed);
+    const result = runner.fireSchedule(job, missed, scheduledFor ?? null);
     if ("skipped" in result) console.log(`Skipped scheduled run of "${job.name}": ${result.skipped}`);
     else if ("watch" in result) {
       void result.watch.then(({ runs, error }) => {
@@ -81,11 +86,12 @@ const fireSchedule = (jobId: number, missed: boolean) => {
 const scheduler = new Scheduler(fireSchedule);
 for (const job of store.listJobs()) {
   scheduler.sync(job);
-  if (scheduler.missed(job)) fireSchedule(job.id, true);
+  const missedAt = scheduler.missedAt(job);
+  if (missedAt) fireSchedule(job.id, true, missedAt);
 }
 runner.pump();
 
-const chats = new ChatRunner({ store, stateDir: config.stateDir, nextRun: (jobId) => scheduler.nextRun(jobId), piModels: runner.piModels });
+const chats = new ChatRunner({ store, stateDir: config.stateDir, nextRun: (jobId) => scheduler.nextRun(jobId), piModels: runner.piModels, repos: runner.repos });
 const handle = createApp({ config, store, runner, scheduler, chats, notifier });
 const server = createServer((req, res) => void handle(req, res));
 server.listen(config.port, config.host, () => {

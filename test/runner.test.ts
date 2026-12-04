@@ -3,7 +3,9 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { Wakefulness } from "../src/awake.ts";
 import { itemView, runView } from "../src/items.ts";
+import { runInGroup, terminate, type ProcessHandle } from "../src/process.ts";
 import { ReleaseRefusedError } from "../src/runner.ts";
 import type { Run } from "../src/store.ts";
 import { FAKE_AGENT as FAKE, fakePiLauncher, git, setup, waitForFinish } from "./helpers.ts";
@@ -255,6 +257,71 @@ test("cancel kills children that ignore SIGTERM", async (t) => {
   assert.equal(alive(pid), false);
 });
 
+test("what a stopped command started gets the grace period to clean up, though the command itself died at once", async (t) => {
+  const ctx = setup({ killGraceMs: 5_000 });
+  t.after(ctx.cleanup);
+  const ready = path.join(ctx.root, "ready");
+  const released = path.join(ctx.root, "released");
+  // Like a backup under caffeinate: the command dies on SIGTERM; the tool it started needs a moment to release its lock.
+  const command = `(trap 'sleep 0.2; echo released > ${released}; exit 0' TERM; echo ready > ${ready}; while :; do sleep 0.05; done) & wait`;
+  const job = ctx.store.createJob(ctx.jobInput({ kind: "command", command, repoPath: ctx.root, baseRef: "", prompt: "" }), null);
+  const result = ctx.runner.trigger(job, "manual");
+  assert.ok("run" in result);
+  await waitForFile(ready);
+  await ctx.runner.shutdown();
+  assert.equal(existsSync(released), true, "it was killed before it could clean up");
+  const run = ctx.store.getRun(result.run.id)!;
+  assert.deepEqual([run.status, run.error], ["failed", "The server stopped while this run was in progress"]);
+});
+
+test("on a Mac that just woke, runs and watch checks wait until it has stayed awake", async (t) => {
+  // A clock that can jump ahead, as a clock does over a sleep.
+  let slept = 0;
+  const wakefulness = new Wakefulness({ settleMs: 1_000, tickMs: 50, now: () => performance.now() + slept });
+  const ctx = setup({ wakefulness });
+  t.after(ctx.cleanup);
+  const job = ctx.store.createJob(ctx.jobInput({ kind: "command", command: "true", repoPath: ctx.root, baseRef: "", prompt: "", schedule: "0 6 * * *" }), null);
+  const watched = ctx.store.createJob(ctx.jobInput({ name: "Watch", kind: "command", command: "true", repoPath: ctx.root, baseRef: "", prompt: "", schedule: "0 6 * * *", watchCommand: `echo '{"id": 1}'` }), null);
+
+  slept += 8 * 60 * 60_000;
+  const fired = ctx.runner.fireSchedule(job, true);
+  assert.ok("run" in fired);
+  const check = ctx.runner.fireSchedule(watched, true);
+  assert.ok("watch" in check);
+  assert.deepEqual(ctx.runner.fireSchedule(watched, true), { skipped: "its watch check is waiting for the Mac to stay awake" }, "one check waits, not one per fire");
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  assert.equal(ctx.store.getRun(fired.run.id)?.status, "queued", "it started on a Mac that may be asleep again in a second");
+  assert.match(readFileSync(ctx.runner.logPath(fired.run.id), "utf8"), /Waiting to start until the Mac has stayed awake for 1 s/);
+  assert.equal(ctx.store.listRuns({ jobId: watched.id }).length, 0, "the watch was checked at once");
+  const byHand = ctx.runner.trigger(ctx.store.createJob(ctx.jobInput({ name: "By hand", kind: "command", command: "true", repoPath: ctx.root, baseRef: "", prompt: "" }), null), "manual");
+  assert.ok("run" in byHand);
+  assert.equal((await waitForFinish(ctx.runner, byHand.run.id)).status, "succeeded", "Run now doesn't wait: someone is at the Mac");
+  assert.equal(ctx.store.getRun(fired.run.id)?.status, "queued");
+
+  const run = await waitForFinish(ctx.runner, fired.run.id);
+  assert.equal(run.status, "succeeded");
+  assert.ok(Date.parse(run.startedAt!) - Date.parse(run.createdAt) >= 900, "it started before the Mac had stayed awake");
+  const { runs } = await check.watch;
+  assert.equal(runs.length, 1, "the check ran once the Mac was awake to stay");
+  if (runs[0]!.status !== "succeeded") await waitForFinish(ctx.runner, runs[0]!.id);
+});
+
+test("telling a process to stop again replaces the first escalation instead of leaving it to fire", async (t) => {
+  const ctx = setup();
+  t.after(ctx.cleanup);
+  const ready = path.join(ctx.root, "ready");
+  const released = path.join(ctx.root, "released");
+  const handle: ProcessHandle = { child: null, killTimer: null };
+  const script = `trap 'sleep 0.4; echo released > ${released}; exit 0' TERM; echo ready > ${ready}; while :; do sleep 0.05; done`;
+  const exited = runInGroup(handle, { argv: ["/bin/sh", "-c", script], cwd: ctx.root, env: process.env, stdio: "ignore", token: "none", sweepCwd: false });
+  await waitForFile(ready);
+  terminate(handle, 100);
+  terminate(handle, 5_000);
+  await exited;
+  assert.equal(existsSync(released), true, "the first escalation killed it 100 ms in");
+  assert.equal(handle.killTimer, null);
+});
+
 test("a missing agent executable fails the run without crashing", async (t) => {
   const ctx = setup();
   t.after(ctx.cleanup);
@@ -334,6 +401,8 @@ test("a rejected push fails the run and keeps the worktree", async (t) => {
   const hook = path.join(origin, "hooks", "pre-receive");
   writeFileSync(hook, "#!/bin/sh\necho 'rejected by policy' >&2\nexit 1\n");
   chmodSync(hook, 0o755);
+  // A machine-wide core.hooksPath (a company's hooks, say) would run instead of this repository's.
+  git(origin, "config", "core.hooksPath", path.join(origin, "hooks"));
   ctx.useFakeAgent("edit");
   const job = ctx.store.createJob(ctx.jobInput({ pushBranch: true }), null);
   const result = ctx.runner.trigger(job, "manual");
@@ -949,7 +1018,7 @@ test("ship runs the job's ship command on the item's result; it is never retried
   assert.equal(queued.itemId, changed.itemId);
   const failed = await waitForFinish(ctx.runner, queued.id);
   assert.equal(failed.status, "failed");
-  assert.equal(failed.error, "The release script exited with code 3");
+  assert.equal(failed.error, "The release script exited with code 3: acceptance failed: upgrade broke");
   assert.equal(failed.worktree, null, "its checkout is discarded");
   assert.equal(failed.commits, 0);
   assert.match(failed.summary ?? "", /release step done\nacceptance failed: upgrade broke/);
@@ -965,7 +1034,7 @@ test("ship runs the job's ship command on the item's result; it is never retried
   assert.equal(fix.baseCommit, changed.headCommit, "it builds on the shipped result");
   const prompt = git(ctx.repo, "show", `${fix.branch}:agent-output.txt`);
   assert.match(prompt, /^Fix what broke the release/);
-  assert.match(prompt, new RegExp(`Run #${failed.id} released this item with the job's release script, and it failed \\(The release script exited with code 3\\)`));
+  assert.match(prompt, new RegExp(`Run #${failed.id} released this item with the job's release script, and it failed \\(The release script exited with code 3: acceptance failed: upgrade broke\\)`));
   assert.match(prompt, /release script printed \(the end\):\n```\nrelease step done\nacceptance failed: upgrade broke\n```/);
   assert.match(prompt, /The job's instructions:\n```\nDo the thing/, "the ship command isn't passed off as instructions");
 

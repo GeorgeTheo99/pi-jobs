@@ -140,6 +140,16 @@ export interface Run {
   pushedTo: string | null;
   /** What a release left for later, by its report's or verify command's "Still to ship:" lines; null when nothing. */
   stillToShip: string | null;
+  /** When a scheduled run was originally due to fire (before a sleep/downtime delay); null for non-scheduled runs. */
+  scheduledFor: string | null;
+  /** True when a scheduled run caught up after the Mac was asleep or the server was down. */
+  caughtUp: boolean;
+  /** Why a run waited before starting (e.g. "sleep_settle" when held until the Mac stayed awake after sleep). */
+  delayedReason: string | null;
+  /** How many milliseconds the run spent running while the Mac was awake (null for legacy runs). */
+  awakeMs: number | null;
+  /** Why autoRelease did not run automatically after this run succeeded with changes; null otherwise. */
+  autoReleaseNote: string | null;
   error: string | null;
   createdAt: string;
   startedAt: string | null;
@@ -160,6 +170,8 @@ export interface Chat {
   /** The job or item (any of its runs) the chat started from, for context; null for a general chat. */
   jobId: number | null;
   runId: number | null;
+  /** About the Inbox: the agent sees everything waiting for the owner. */
+  inbox: boolean;
   agent: AgentId;
   /** The agent session every turn continues; null for agents without sessions. */
   sessionId: string | null;
@@ -222,13 +234,33 @@ export interface Settings {
 
 export const MAX_CONCURRENT = 10;
 
+/** The older macOS desktop notify command (osascript only; clicking it opens Script Editor, not pi-jobs). */
+export const LEGACY_DESKTOP_NOTIFY_COMMAND = `/usr/bin/osascript -e 'on run {t, m}' -e 'display notification m with title "pi-jobs" subtitle t' -e 'end run' -- "$PI_JOBS_TITLE" "$PI_JOBS_MESSAGE"`;
+
+/**
+ * A Notification Center banner on macOS. Prefers terminal-notifier when installed so clicking the
+ * banner opens PI_JOBS_URL in the browser (the osascript fallback opens Script Editor instead);
+ * message goes on stdin so leading brackets don't need escaping, and arguments are never script text.
+ */
+export const DESKTOP_NOTIFY_COMMAND = `if command -v terminal-notifier >/dev/null 2>&1; then printf '%s' "\${PI_JOBS_MESSAGE:-\$PI_JOBS_TITLE}" | terminal-notifier -title "pi-jobs" -subtitle "$PI_JOBS_TITLE" \${PI_JOBS_URL:+-open "$PI_JOBS_URL"} -group "pi-jobs-\${PI_JOBS_RUN_ID:-\${PI_JOBS_JOB_ID:-test}}"; else ${LEGACY_DESKTOP_NOTIFY_COMMAND}; fi`;
+
 export const DEFAULT_SETTINGS: Settings = {
   defaultAgent: "pi",
   agents: Object.fromEntries(BUILTIN_AGENT_IDS.map((id) => [id, { command: AGENT_PRESETS[id].command }])),
   maxConcurrent: 2,
-  notifyCommand: null,
+  // A failure nobody hears about repeats for days: on a Mac, say so on the desktop until the owner picks something else.
+  notifyCommand: process.platform === "darwin" ? DESKTOP_NOTIFY_COMMAND : null,
   publicUrl: null,
 };
+
+/** How a job's scheduled runs went just before one of them: the failures in a row, oldest first by time. */
+export interface Streak {
+  /** Scheduled runs in a row that failed (after their retries) before this one. */
+  failed: number;
+  /** When the first and the newest of them finished; null when none failed. */
+  since: string | null;
+  last: string | null;
+}
 
 const SCHEMA = `
 -- AUTOINCREMENT: run ids name log files and branches, so they must never be reused.
@@ -347,6 +379,12 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ["jobs", "promote_verify_command", "TEXT"],
   ["runs", "stage", "TEXT"],
   ["runs", "still_to_ship", "TEXT"],
+  ["chats", "inbox", "INTEGER NOT NULL DEFAULT 0"],
+  ["runs", "scheduled_for", "TEXT"],
+  ["runs", "caught_up", "INTEGER NOT NULL DEFAULT 0"],
+  ["runs", "delayed_reason", "TEXT"],
+  ["runs", "awake_ms", "INTEGER"],
+  ["runs", "auto_release_note", "TEXT"],
 ];
 
 type Row = Record<string, SQLInputValue>;
@@ -369,6 +407,11 @@ const RUN_COLUMNS: Record<keyof RunPatch, string> = {
   checkStatus: "check_status",
   pushedTo: "pushed_to",
   stillToShip: "still_to_ship",
+  scheduledFor: "scheduled_for",
+  caughtUp: "caught_up",
+  delayedReason: "delayed_reason",
+  awakeMs: "awake_ms",
+  autoReleaseNote: "auto_release_note",
   error: "error",
   startedAt: "started_at",
   finishedAt: "finished_at",
@@ -435,6 +478,7 @@ function toChat(row: Row): Chat {
     title: String(row.title),
     jobId: row.job_id == null ? null : Number(row.job_id),
     runId: row.run_id == null ? null : Number(row.run_id),
+    inbox: Boolean(row.inbox),
     agent: row.agent as AgentId,
     sessionId: (row.session_id as string | null) ?? null,
     createdAt: String(row.created_at),
@@ -489,6 +533,11 @@ function toRun(row: Row): Run {
     checkStatus: row.check_status as Run["checkStatus"],
     pushedTo: (row.pushed_to as string | null) ?? null,
     stillToShip: (row.still_to_ship as string | null) ?? null,
+    scheduledFor: (row.scheduled_for as string | null) ?? null,
+    caughtUp: row.caught_up === 1,
+    delayedReason: (row.delayed_reason as string | null) ?? null,
+    awakeMs: num(row.awake_ms),
+    autoReleaseNote: (row.auto_release_note as string | null) ?? null,
     error: row.error as string | null,
     createdAt: String(row.created_at),
     startedAt: row.started_at as string | null,
@@ -528,11 +577,11 @@ export class Store {
     }
   }
 
-  createChat(input: { title: string; jobId: number | null; runId: number | null; agent: AgentId; sessionId: string | null }): Chat {
+  createChat(input: { title: string; jobId: number | null; runId: number | null; inbox?: boolean; agent: AgentId; sessionId: string | null }): Chat {
     const ts = now();
     const result = this.db
-      .prepare("INSERT INTO chats (title, job_id, run_id, agent, session_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .run(input.title, input.jobId, input.runId, input.agent, input.sessionId, ts, ts);
+      .prepare("INSERT INTO chats (title, job_id, run_id, inbox, agent, session_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(input.title, input.jobId, input.runId, input.inbox ? 1 : 0, input.agent, input.sessionId, ts, ts);
     return this.getChat(Number(result.lastInsertRowid))!;
   }
 
@@ -745,10 +794,13 @@ export class Store {
     payload: string | null,
     status: "queued" | "awaiting_approval" = "queued",
     mode: "change" | "command" = "change",
+    schedule?: { scheduledFor?: string | null; caughtUp?: boolean },
   ): Run {
     const result = this.db
-      .prepare("INSERT INTO runs (job_id, trigger, status, agent, payload, mode, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .run(jobId, trigger, status, agent, payload, mode, now());
+      .prepare(
+        "INSERT INTO runs (job_id, trigger, status, agent, payload, mode, scheduled_for, caught_up, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(jobId, trigger, status, agent, payload, mode, schedule?.scheduledFor ?? null, schedule?.caughtUp ? 1 : 0, now());
     const id = Number(result.lastInsertRowid);
     this.db.prepare("UPDATE runs SET item_id = id WHERE id = ?").run(id);
     return this.getRun(id)!;
@@ -895,6 +947,46 @@ export class Store {
     return this.getRun(id)!;
   }
 
+  /**
+   * The failures in a row among the job's scheduled runs before `run`'s item, each item counted by its
+   * last attempt, back to the job's last success (from the schedule or Run now); null for a run the
+   * schedule didn't start, which stands alone.
+   */
+  scheduleStreak(run: Run): Streak | null {
+    if (run.trigger !== "schedule") return null;
+    const rows = this.db
+      .prepare(
+        `SELECT status, trigger, finished_at FROM runs
+         WHERE id IN (SELECT MAX(id) FROM runs
+                      WHERE job_id = ? AND trigger IN ('schedule', 'manual') AND follow_up_of IS NULL AND mode IN ('change', 'command') AND item_id < ?
+                      GROUP BY item_id)
+         ORDER BY id DESC LIMIT 500`,
+      )
+      .all(run.jobId, run.itemId) as { status: RunStatus; trigger: Trigger; finished_at: string | null }[];
+    const streak: Streak = { failed: 0, since: null, last: null };
+    for (const row of rows) {
+      if (row.status === "succeeded") break;
+      // Canceled and unfinished runs say nothing about whether the job works; the owner saw a Run now fail.
+      if ((row.status !== "failed" && row.status !== "timed_out") || row.trigger !== "schedule") continue;
+      streak.failed += 1;
+      streak.since = row.finished_at;
+      streak.last ??= row.finished_at;
+    }
+    return streak;
+  }
+
+  /** Each job's newest item whose own run (from the schedule or Run now, not a follow-up) succeeded, by job id. */
+  succeededItems(): Map<number, number> {
+    const rows = this.db
+      .prepare(
+        `SELECT job_id, MAX(item_id) AS item FROM runs
+         WHERE status = 'succeeded' AND trigger IN ('schedule', 'manual') AND follow_up_of IS NULL AND mode IN ('change', 'command')
+         GROUP BY job_id`,
+      )
+      .all() as { job_id: number; item: number }[];
+    return new Map(rows.map((row) => [Number(row.job_id), Number(row.item)]));
+  }
+
   /** Finished runs from before summaries were saved. */
   runsWithoutSummary(): number[] {
     const placeholders = ACTIVE_STATUSES.map(() => "?").join(", ");
@@ -984,7 +1076,14 @@ export class Store {
       defaultAgent: typeof saved.defaultAgent === "string" && agentCommand(agents, saved.defaultAgent) !== null ? saved.defaultAgent : DEFAULT_SETTINGS.defaultAgent,
       agents,
       maxConcurrent: saved.maxConcurrent ?? DEFAULT_SETTINGS.maxConcurrent,
-      notifyCommand: saved.notifyCommand ?? null,
+      // Saved before notifications existed: the default. Saved with the old osascript default: upgrade
+      // to the clickable desktop command so banners open pi-jobs instead of Script Editor. Saved empty: none.
+      notifyCommand:
+        saved.notifyCommand === undefined
+          ? DEFAULT_SETTINGS.notifyCommand
+          : process.platform === "darwin" && saved.notifyCommand === LEGACY_DESKTOP_NOTIFY_COMMAND
+            ? DESKTOP_NOTIFY_COMMAND
+            : saved.notifyCommand,
       publicUrl: saved.publicUrl ?? null,
     };
   }

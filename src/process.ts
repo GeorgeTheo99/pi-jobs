@@ -1,5 +1,6 @@
 import { execFile, spawn, type ChildProcess, type StdioOptions } from "node:child_process";
 import { realpathSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 
 const execFileP = promisify(execFile);
@@ -28,6 +29,18 @@ export function signalGroup(pid: number | undefined, signal: NodeJS.Signals): vo
     process.kill(-pid, signal);
   } catch {
     // The group is already gone.
+  }
+}
+
+/** Whether any process is left in the group `pid` led. */
+function groupAlive(pid: number | undefined): boolean {
+  if (pid === undefined) return false;
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM: processes are there, but not ours to signal.
+    return (error as NodeJS.ErrnoException).code === "EPERM";
   }
 }
 
@@ -76,12 +89,23 @@ export interface ProcessHandle {
   killTimer: NodeJS.Timeout | null;
 }
 
-/** Asks a process group to stop, escalating to SIGKILL after `graceMs`; the escalation is cleared once it exits, so a reused PID is never hit. */
+/**
+ * Asks a process group to stop, escalating to SIGKILL after `graceMs`. Until then `killTimer` is set,
+ * which is how long `runInGroup` lets the group finish; it is cleared once the group has exited, so
+ * a reused PID is never hit.
+ */
 export function terminate(handle: ProcessHandle, graceMs: number): void {
   const pid = handle.child?.pid;
+  if (pid === undefined) return;
   signalGroup(pid, "SIGTERM");
-  handle.killTimer = setTimeout(() => signalGroup(pid, "SIGKILL"), graceMs);
-  handle.killTimer.unref();
+  // One escalation at a time: an earlier one must neither fire nor end a later one's grace period.
+  if (handle.killTimer) clearTimeout(handle.killTimer);
+  const timer = setTimeout(() => {
+    signalGroup(pid, "SIGKILL");
+    if (handle.killTimer === timer) handle.killTimer = null;
+  }, graceMs);
+  timer.unref();
+  handle.killTimer = timer;
 }
 
 export interface GroupOptions {
@@ -102,7 +126,8 @@ export interface GroupOptions {
 /**
  * Runs a command in its own process group, so it and everything it starts can be signalled together.
  * Resolves with its exit code (null for a signal) once it has exited and the processes it left behind
- * (its group, anything with its token, anything working inside `cwd`) are killed.
+ * (its group, anything with its token, anything working inside `cwd`) are killed. When it was told to
+ * stop (`terminate`), the rest of its group first gets what is left of the grace period.
  */
 export function runInGroup(handle: ProcessHandle, options: GroupOptions): Promise<number | null> {
   const { argv, cwd, env, stdio, token } = options;
@@ -132,12 +157,17 @@ export function runInGroup(handle: ProcessHandle, options: GroupOptions): Promis
     child.on("error", (error) => {
       if (child.pid === undefined) settle(() => reject(new Error(`Could not start ${argv[0]}: ${error.message}`)));
     });
-    child.once("close", (code) =>
-      settle(() => {
-        // Reap anything left running: the group, plus processes started in other sessions (Pi's bash tool detaches each command).
-        signalGroup(child.pid, "SIGKILL");
-        void killRunProcesses(token, options.sweepCwd === false ? null : realCwd).finally(() => resolve(code));
-      }),
-    );
+    child.once("close", (code) => {
+      void (async () => {
+        // A stopped command often dies at once while what it started is still cleaning up (a backup
+        // tool releasing its repository lock, say): killing that now would leave the mess for the next run.
+        while (handle.killTimer && groupAlive(child.pid)) await delay(50);
+        settle(() => {
+          // Reap anything left running: the group, plus processes started in other sessions (Pi's bash tool detaches each command).
+          signalGroup(child.pid, "SIGKILL");
+          void killRunProcesses(token, options.sweepCwd === false ? null : realCwd).finally(() => resolve(code));
+        });
+      })();
+    });
   });
 }

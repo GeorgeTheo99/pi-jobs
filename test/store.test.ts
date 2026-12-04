@@ -33,6 +33,34 @@ test("opening a database from before push_branch/pushed_to and catch-up/retries 
   assert.equal(run.retryOf, null);
 });
 
+test("a job's streak of failed scheduled runs counts each run by its last attempt, back to the last success", (t) => {
+  const store = new Store(":memory:");
+  t.after(() => store.close());
+  const input = { name: "j", kind: "command", command: "true", repoPath: "/r", baseRef: "", prompt: "", agent: null, schedule: "0 * * * *", timeoutMinutes: 5,
+    checkCommand: null, pushBranch: false, catchUp: true, retries: 1, watchCommand: null, approveRuns: false, shipCommand: null, releaseInstructions: null,
+    verifyCommand: null, promoteInstructions: null, promoteVerifyCommand: null, autoRelease: false, enabled: true } as const;
+  const job = store.createJob(input, null);
+  const other = store.createJob(input, null);
+  const finish = (trigger: "schedule" | "manual", status: "succeeded" | "failed" | "timed_out" | "canceled", at: string, jobId = job.id) =>
+    store.updateRun(store.createRun(jobId, trigger, "command", null, "queued", "command").id, { status, finishedAt: at });
+  const ok = finish("schedule", "succeeded", "2026-11-25T01:00:00.000Z");
+  assert.deepEqual(store.scheduleStreak(ok), { failed: 0, since: null, last: null });
+  assert.equal(store.scheduleStreak(finish("manual", "failed", "2026-11-25T01:30:00.000Z")), null, "not from the schedule");
+  const first = finish("schedule", "failed", "2026-11-25T02:00:00.000Z");
+  assert.deepEqual(store.scheduleStreak(first), { failed: 0, since: null, last: null }, "the first failure after a success");
+  // Its retry succeeding would end the streak; failing, the item counts once.
+  store.updateRun(store.createRetry(first, new Date()).id, { status: "failed", finishedAt: "2026-11-25T02:05:00.000Z" });
+  finish("schedule", "canceled", "2026-11-25T03:00:00.000Z");
+  const elsewhere = finish("schedule", "succeeded", "2026-11-25T03:30:00.000Z", other.id);
+  finish("schedule", "timed_out", "2026-11-25T04:00:00.000Z");
+  const latest = finish("schedule", "failed", "2026-11-25T05:00:00.000Z");
+  assert.deepEqual(store.scheduleStreak(latest), { failed: 2, since: "2026-11-25T02:05:00.000Z", last: "2026-11-25T04:00:00.000Z" });
+  assert.deepEqual([...store.succeededItems()], [[job.id, ok.itemId], [other.id, elsewhere.itemId]]);
+  const fixed = finish("manual", "succeeded", "2026-11-25T06:00:00.000Z");
+  assert.deepEqual(store.scheduleStreak(finish("schedule", "failed", "2026-11-25T07:00:00.000Z")), { failed: 0, since: null, last: null }, "Run now succeeded: the next failure is a new one");
+  assert.equal(store.succeededItems().get(job.id), fixed.itemId);
+});
+
 test("tokens are stored hashed and authenticate by secret", (t) => {
   const store = new Store(":memory:");
   t.after(() => store.close());

@@ -1,8 +1,9 @@
 import { CalendarClock, Inbox, MessagesSquare, Settings } from "lucide-react";
-import { useEffect } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { api } from "@/lib/api";
 import { setLastChatId, useLastChatId } from "@/lib/chatState";
+import { DockContext, useDockBeside, type Dock } from "@/lib/dock";
 import { usePoll, useRefreshOnChange } from "@/lib/usePoll";
 
 const NAV = [
@@ -54,9 +55,40 @@ export function Layout() {
     return { target: "/chats", end: false, onClick: () => setLastChatId(null) };
   };
 
+  const [node, setNode] = useState<HTMLElement | null>(null);
+  // How to close the panel in the dock; null while the dock is empty.
+  const [dismiss, setDismiss] = useState<(() => void) | null>(null);
+  const beside = useDockBeside();
+  // Over the page, the panel is a dialog: the rest of the app is out of reach until it closes.
+  const over = dismiss !== null && !beside;
+  const dock = useMemo<Dock>(
+    () => ({
+      node,
+      occupy: (onDismiss) => {
+        setDismiss(() => onDismiss);
+        return () => setDismiss(null);
+      },
+    }),
+    [node],
+  );
+  useEffect(() => {
+    if (!over || !node) return;
+    // Focus moves into the dialog, and back to what opened it (if it is still there) when it closes.
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    node.focus();
+    const onKey = (event: KeyboardEvent) => {
+      // Escape that ended an input method's composition, or that something else handled, isn't a close.
+      if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing) dismiss();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      if (opener?.isConnected) opener.focus();
+    };
+  }, [over, node, dismiss]);
   return (
-    <div className="min-h-dvh md:grid md:grid-cols-[220px_1fr]">
-      <aside className="sticky top-0 hidden h-dvh self-start border-r border-steel/30 bg-inkwell/70 md:block">
+    <div className="min-h-dvh md:grid md:grid-cols-[220px_1fr] dock:grid-cols-[220px_minmax(0,1fr)_auto]">
+      <aside inert={over} className="sticky top-0 hidden h-dvh self-start border-r border-steel/30 bg-inkwell/70 md:block">
         <div className="flex flex-col gap-6 px-3 py-5">
           <div className="px-2">
             <Brand />
@@ -87,15 +119,30 @@ export function Layout() {
         </div>
       </aside>
 
-      <header className="flex items-center px-4 pt-[calc(12px+var(--safe-top))] pb-1 md:hidden">
+      <header inert={over} className="flex items-center px-4 pt-[calc(12px+var(--safe-top))] pb-1 md:hidden">
         <Brand />
       </header>
 
-      <main className="mx-auto w-full max-w-[1040px] px-4 pt-5 pb-[calc(88px+var(--safe-bottom))] sm:px-8 md:pt-9 md:pb-12">
-        <Outlet />
-      </main>
+      {/* The page's side panel portals into the dock, so the page itself can be inert under a dialog. */}
+      <DockContext value={dock}>
+        <main inert={over} className="mx-auto w-full max-w-[1040px] px-4 pt-5 pb-[calc(88px+var(--safe-bottom))] sm:px-8 md:pt-9 md:pb-12">
+          <Outlet />
+        </main>
+      </DockContext>
+
+      {over && <div aria-hidden className="fixed inset-0 z-20 hidden bg-abyss/60 md:block" onClick={dismiss} />}
+      {/* Filled by a page's side panel: a dialog over the page on narrow screens, a column beside it on wide ones. */}
+      <aside
+        ref={setNode}
+        tabIndex={-1}
+        role={over ? "dialog" : undefined}
+        aria-modal={over || undefined}
+        aria-label="Chat"
+        className="fixed inset-0 z-30 flex flex-col bg-midnight outline-none empty:hidden md:left-auto md:w-[min(440px,100vw)] md:border-l md:border-steel/40 md:shadow-[-16px_0_40px_rgb(0_0_0/0.35)] dock:sticky dock:inset-auto dock:top-0 dock:z-auto dock:h-dvh dock:w-[400px] dock:bg-inkwell/40 dock:shadow-none"
+      />
 
       <nav
+        inert={over}
         aria-label="Main"
         className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-4 border-t border-steel/40 bg-abyss/95 pb-[var(--safe-bottom)] backdrop-blur md:hidden"
       >

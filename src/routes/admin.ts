@@ -13,7 +13,7 @@ const PACKAGE_VERSION = (JSON.parse(readFileSync(new URL("../../package.json", i
 export function adminRoutes(ctx: AppContext): Route[] {
   const { config, store, runner, sessions, checkouts, settingsView } = ctx;
   return [
-    ["GET", /^\/api\/health$/, async () => ({ ok: true, apiVersion: API_VERSION, version: PACKAGE_VERSION })],
+    ["GET", /^\/api\/health$/, async () => ({ ok: true, apiVersion: API_VERSION, version: PACKAGE_VERSION, settlesInMs: runner.settlesInMs() })],
     ["GET", /^\/api\/session$/, async (req) => ({ token: sessions.get(req) })],
     ["GET", /^\/api\/tokens$/, async () => store.listTokens()],
     [

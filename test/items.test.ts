@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { autoReleaseBlocker, itemView, runView } from "../src/items.ts";
-import { parseVerdict } from "../src/report.ts";
+import { autoReleaseBlocker, closableWork, itemView, runView } from "../src/items.ts";
+import { parseVerdict, extractFailureReason, extractFixCommand } from "../src/report.ts";
 import type { Job, Run } from "../src/store.ts";
 
 const run = (overrides: Partial<Run> & { merged?: boolean }): ReturnType<typeof runView> => {
@@ -36,6 +36,11 @@ const run = (overrides: Partial<Run> & { merged?: boolean }): ReturnType<typeof 
       checkStatus: null,
       pushedTo: null,
       stillToShip: null,
+      scheduledFor: null,
+      caughtUp: false,
+      delayedReason: null,
+      awakeMs: null,
+      autoReleaseNote: null,
       error: null,
       createdAt: "2026-11-22T00:00:00Z",
       startedAt: null,
@@ -62,6 +67,28 @@ test("an item's state follows its newest work", () => {
   assert.equal(state([run({ summary: "Verdict: duplicate of HS-2" })]), "closed");
   assert.equal(state([run({ commits: 0 })]), "closed");
   assert.equal(state([run({ summary: "HS-1 triaged\n- **Verdict:** needs the owner's decision", commits: 1 })]), "decision", "a triage note on a branch still waits for a decision");
+});
+
+test("a failed run of a job's recurring work stops waiting once a later run of the job succeeded", () => {
+  const failed = (overrides: Parameters<typeof run>[0] = {}) => run({ id: 4, itemId: 4, trigger: "schedule", mode: "command", status: "failed", ...overrides });
+  const stateWhen = (runs: ReturnType<typeof run>[], succeededItem: number | null) => itemView(runs, null, succeededItem).state;
+  assert.equal(stateWhen([failed()], null), "failed");
+  assert.equal(stateWhen([failed()], 3), "failed", "the success came before it");
+  assert.equal(stateWhen([failed()], 9), "closed", "the job works again");
+  assert.equal(stateWhen([failed({ status: "timed_out", trigger: "manual" })], 9), "closed");
+  assert.equal(stateWhen([failed({ trigger: "watch" })], 9), "failed", "a report's run is about that report");
+  assert.equal(stateWhen([failed({ trigger: "webhook" })], 9), "failed");
+  assert.equal(stateWhen([failed({ status: "succeeded", mode: "change" }), failed({ id: 5, mode: "change", followUpOf: 4 })], 9), "failed", "the owner asked for that follow-up");
+  assert.equal(stateWhen([failed({ mode: "release" })], 9), "failed", "a failed release may be half out");
+  assert.equal(stateWhen([failed({ mode: "change", commits: 1, checkStatus: "failed" })], 9), "failed", "it left work on a branch to look at");
+});
+
+test("closing in bulk acts on an item's newest work, and leaves items still going or ended by a release", () => {
+  const closed = closableWork([run({ id: 1, status: "failed" }), run({ id: 2, followUpOf: 1, mode: "ask" })]);
+  assert.equal("work" in closed && closed.work.id, 1, "a question isn't the work");
+  assert.match((closableWork([run({ id: 1 }), run({ id: 2, followUpOf: 1, status: "queued" })]) as { reason: string }).reason, /in progress/);
+  assert.match((closableWork([run({ status: "awaiting_approval" })]) as { reason: string }).reason, /waiting for approval/);
+  assert.match((closableWork([run({ id: 1, commits: 1 }), run({ id: 2, followUpOf: 1, mode: "release", status: "failed" })]) as { reason: string }).reason, /release/);
 });
 
 test("questions don't change an item's verdict or state", () => {
@@ -151,4 +178,21 @@ test("automatic releases go by the check, the verify command and the report's Ve
   assert.equal(autoReleaseBlocker({ checkCommand: null, verifyCommand: "true" }, { checkStatus: null, summary: "Verdict: fixed" }), "its check didn't pass");
   assert.equal(autoReleaseBlocker({ ...job, verifyCommand: null }, { checkStatus: "passed", summary: "Verdict: fixed" }), "the job has no verify command");
   assert.equal(autoReleaseBlocker(job, { checkStatus: "passed", summary: "Verdict: wasn't fixed" }), "its report's verdict is needs decision");
+});
+
+test("extractFailureReason and extractFixCommand surface real causes and copyable fixes", () => {
+  const sfJson = `  [account_mapping] 39 accounts\n{\n  "results": {},\n  "failures": [["salesforce", "RuntimeError: Salesforce not authenticated — run: sf org login web --instance-url https://databricks.my.salesforce.com"]]\n}`;
+  assert.match(extractFailureReason(sfJson) ?? "", /salesforce: RuntimeError: Salesforce not authenticated/);
+  assert.equal(extractFixCommand(sfJson), "sf org login web --instance-url https://databricks.my.salesforce.com");
+
+  const resticLog = `2026-11-30 15:00:00 run start\n2026-11-30 15:11:23 ERROR: restic forget failed (11): repository is already locked\nlock was created at 2026-11-27`;
+  assert.equal(extractFailureReason(resticLog), "ERROR: restic forget failed (11): repository is already locked");
+
+  const payloadFix = JSON.stringify({ title: "Databricks login expired", fix: "databricks auth login -p gcp-fe-shared" });
+  assert.equal(extractFixCommand("Verdict: needs your decision", payloadFix), "databricks auth login -p gcp-fe-shared");
+
+  // runView upgrades legacy generic command exit error to the extracted failureSummary.
+  const view = run({ mode: "command", status: "failed", error: "The command exited with code 1", summary: sfJson });
+  assert.match(view.failureSummary ?? "", /salesforce: RuntimeError: Salesforce not authenticated/);
+  assert.equal(view.fixCommand, "sf org login web --instance-url https://databricks.my.salesforce.com");
 });

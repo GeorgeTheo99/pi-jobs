@@ -1,7 +1,7 @@
 import { GitBranch } from "lucide-react";
 import { Link } from "react-router-dom";
 import { agentLabel, TRIGGER_LABELS, type Run } from "@/lib/api";
-import { duration, relativeTime, summarizePayload } from "@/lib/format";
+import { relativeTime, runDelaySummary, runDuration, summarizePayload } from "@/lib/format";
 import { useNow } from "@/lib/usePoll";
 import { StatusPill } from "./ui";
 
@@ -14,6 +14,10 @@ export function RunList({ runs, jobNames, compact = false }: { runs: Run[]; jobN
         // What a webhook or watch run is about, so a list of them (or of runs to approve) says more than "Watch".
         const { headline } = summarizePayload(run.payload);
         const titledByTrigger = !jobNames && !headline;
+        const failed = run.status === "failed" || run.status === "timed_out";
+        const delay = runDelaySummary(run, now);
+        const dur = runDuration(run, now);
+        const failText = run.failureSummary ?? run.error ?? "";
         return (
           <li key={run.id}>
             <Link
@@ -37,13 +41,18 @@ export function RunList({ runs, jobNames, compact = false }: { runs: Run[]; jobN
                   {jobNames && headline && `${jobNames.get(run.jobId) ?? "Deleted job"} · `}
                   {!titledByTrigger && `${TRIGGER_LABELS[run.trigger]} · `}
                   {run.mode === "command" ? "Command" : agentLabel(run.agent)} · {relativeTime(run.createdAt, now)}
+                  {delay && <span className="text-amber"> · {delay}</span>}
                   {run.followUpOf !== null && ` · ${run.mode === "ask" ? "question" : run.mode === "ship" ? "ship" : run.mode === "release" ? "release" : "follow-up"} after #${run.followUpOf}`}
                   {run.attempt > 1 && ` · attempt ${run.attempt}`}
                   {compact && (run.commits ?? 0) > 0 && <span className="text-bone"> · +{run.commits}</span>}
                 </div>
               </div>
               <div className={`min-w-0 truncate font-mono text-[12px] text-fog ${compact ? "hidden" : ""}`}>
-                {run.summaryHeadline && !compact ? (
+                {failed && failText ? (
+                  <span className="font-sans text-red" title={failText}>
+                    {failText}
+                  </span>
+                ) : run.summaryHeadline && !compact && run.mode !== "command" ? (
                   <span className="font-sans text-bone/85" title={run.summaryHeadline}>
                     {run.summaryHeadline}
                   </span>
@@ -54,13 +63,13 @@ export function RunList({ runs, jobNames, compact = false }: { runs: Run[]; jobN
                     {run.commits !== null && <span className="shrink-0 text-bone">+{run.commits}</span>}
                   </span>
                 ) : run.status === "succeeded" ? (
-                  "No changes"
+                  run.mode === "command" ? (run.summaryHeadline ? <span className="font-sans text-bone/85">{run.summaryHeadline}</span> : "Succeeded") : "No changes"
                 ) : (
-                  (run.error ?? "")
+                  failText
                 )}
               </div>
-              <div className="text-[12px] text-fog tabular-nums sm:text-right">
-                {duration(run.startedAt, run.finishedAt, now)}
+              <div className={`text-[12px] tabular-nums sm:text-right ${dur.slept ? "text-amber" : "text-fog"}`}>
+                {dur.text}
               </div>
             </Link>
           </li>

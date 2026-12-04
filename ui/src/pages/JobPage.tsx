@@ -290,7 +290,7 @@ function JobEditor({ job, onSaved }: { job: Job | null; onSaved: (job: Job) => v
           </Section>
 
           {!isCommand && (
-          <Section title="Agent">
+          <Section title="Agent & model">
             <div role="radiogroup" aria-label="Agent" className="segmented">
               <SegmentButton checked={draft.agent === null} onClick={() => set("agent", null)}>
                 Default{defaultAgent ? ` (${agentLabel(defaultAgent)})` : ""}
@@ -301,11 +301,31 @@ function JobEditor({ job, onSaved }: { job: Job | null; onSaved: (job: Job) => v
                 </SegmentButton>
               ))}
             </div>
-            {chosen === "pi" && (
-              <label className="flex flex-wrap items-center gap-2 text-[12px] text-fog">
-                Model
-                <PiModelSelect value={piModelOf(draft.agent!)} onChange={(alias) => set("agent", alias ? `pi:${alias}` : "pi")} />
-              </label>
+            {(chosen === "pi" || (draft.agent === null && (!defaultAgent || settingsAgentOf(defaultAgent) === "pi"))) && (
+              <div className="grid gap-1.5 rounded-[12px] border border-steel/40 bg-inkwell/40 p-4">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <label htmlFor="job-pi-model" className="text-[13px] font-semibold text-bone">
+                    Pi model for this job
+                  </label>
+                  <span className="text-[12px] text-fog">
+                    {draft.agent === null
+                      ? `Inheriting server default (${agentLabel(defaultAgent ?? "pi")}) — pick any Pi model alias to override`
+                      : "Overrides the server default for this job"}
+                  </span>
+                </div>
+                <PiModelSelect
+                  id="job-pi-model"
+                  value={draft.agent === null ? null : piModelOf(draft.agent)}
+                  placeholder={draft.agent === null ? `Use server default (${agentLabel(defaultAgent ?? "pi")})` : undefined}
+                  onChange={(alias) => {
+                    if (draft.agent === null) {
+                      set("agent", alias ? `pi:${alias}` : null);
+                    } else {
+                      set("agent", alias ? `pi:${alias}` : "pi");
+                    }
+                  }}
+                />
+              </div>
             )}
             {fields.agent && <p className="text-[12px] text-red">{fields.agent}</p>}
           </Section>
@@ -380,7 +400,7 @@ function JobEditor({ job, onSaved }: { job: Job | null; onSaved: (job: Job) => v
                 )}
               </Field>
               )}
-              <Field label="Timeout (minutes)" error={fields.timeoutMinutes}>
+              <Field label="Timeout (minutes)" error={fields.timeoutMinutes} hint="Counts time the Mac is awake: a run that sleeps with it isn't cut short.">
                 {(p) => (
                   <input
                     {...p}

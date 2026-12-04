@@ -117,13 +117,19 @@ function SettingsForm({ initial }: { initial: Settings }) {
             })}
           </div>
           {settingsAgentOf(settings.defaultAgent) === "pi" && (
-            <label className="flex flex-wrap items-center gap-2 text-[12px] text-fog">
-              Pi model
+            <div className="grid gap-1.5 rounded-[12px] border border-steel/40 bg-inkwell/40 p-4">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <label htmlFor="default-pi-model" className="text-[13px] font-semibold text-bone">
+                  Default Pi model
+                </label>
+                <span className="text-[12px] text-fog">Applies to every job that uses the default agent</span>
+              </div>
               <PiModelSelect
+                id="default-pi-model"
                 value={piModelOf(settings.defaultAgent)}
                 onChange={(alias) => update({ defaultAgent: alias ? `pi:${alias}` : "pi" })}
               />
-            </label>
+            </div>
           )}
         </fieldset>
 
@@ -231,8 +237,9 @@ function SettingsForm({ initial }: { initial: Settings }) {
         <fieldset className="grid gap-4">
           <legend className="section-label mb-3">Notifications</legend>
           <p className="-mt-1 text-[13px] text-fog">
-            A command pi-jobs runs when something needs you: a run to approve, work to review or decide on, a failure, a release that went
-            out or failed, a watch that stopped working. It gets <code className="font-mono text-bone">PI_JOBS_EVENT</code>,{" "}
+            A command pi-jobs runs when something needs you: a run to approve, work to review or decide on, a failure (a job that keeps
+            failing on its schedule says so at the first failure, then once a day, and when it works again), a release that went out or
+            failed, a watch that stopped working. It gets <code className="font-mono text-bone">PI_JOBS_EVENT</code>,{" "}
             <code className="font-mono text-bone">PI_JOBS_TITLE</code>, <code className="font-mono text-bone">PI_JOBS_MESSAGE</code> and{" "}
             <code className="font-mono text-bone">PI_JOBS_URL</code>, so any service works, for example{" "}
             <code className="font-mono text-bone">{'curl -fsS -H "Title: $PI_JOBS_TITLE" -H "Click: $PI_JOBS_URL" -d "$PI_JOBS_MESSAGE" ntfy.sh/your-topic'}</code>.
@@ -250,6 +257,13 @@ function SettingsForm({ initial }: { initial: Settings }) {
               />
             )}
           </Field>
+          {settings.desktopNotifyCommand && settings.notifyCommand !== settings.desktopNotifyCommand && (
+            <div>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => update({ notifyCommand: settings.desktopNotifyCommand })}>
+                Use desktop notifications on this Mac
+              </button>
+            </div>
+          )}
           <Field label="Address of this UI" error={fields.publicUrl} hint="For links in notifications, as you open it from your phone. Empty: the server's local address.">
             {(p) => (
               <input

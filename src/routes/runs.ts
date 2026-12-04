@@ -1,6 +1,6 @@
 import { stat } from "node:fs/promises";
 import { HttpError, intParam, readChunk, readJson } from "../http.ts";
-import { WAITING_STATES, itemView, listRunView, runView } from "../items.ts";
+import { MAX_BULK_ITEMS, WAITING_STATES, closableWork, itemView, listItems, listRunView, runView } from "../items.ts";
 import { ACTIVE_STATUSES, type Run } from "../store.ts";
 import { MAX_INSTRUCTIONS } from "../validate.ts";
 import type { AppContext, Route } from "./context.ts";
@@ -17,7 +17,7 @@ export function runRoutes(ctx: AppContext): Route[] {
         const runs = store.listRuns({ jobId: intParam(url, "jobId"), limit: intParam(url, "limit") });
         const merged = await runner.repos.mergedRuns(runs);
         // Lists carry the first line of each summary, not the whole report.
-        return runs.map((run) => listRunView(run, merged.has(run.id)));
+        return runs.map((run) => listRunView(run, merged.has(run.id), runner.waitReason(run)));
       },
     ],
     [
@@ -28,15 +28,7 @@ export function runRoutes(ctx: AppContext): Route[] {
         // waiting on the owner come too even when they are older than the newest `limit`, so the
         // Inbox never loses one. Both look at the newest 500 items.
         const limit = Math.min(Math.max(intParam(url, "limit") ?? 100, 1), 500);
-        const ids = store.itemIds({ jobId: intParam(url, "jobId"), limit: 500 });
-        const runs = store.runsOfItems(ids);
-        const merged = await runner.repos.mergedRuns(runs);
-        const byItem = new Map<number, ReturnType<typeof listRunView>[]>();
-        for (const run of runs) byItem.set(run.itemId, [...(byItem.get(run.itemId) ?? []), listRunView(run, merged.has(run.id))]);
-        const items = ids.flatMap((id) => {
-          const itemRuns = byItem.get(id);
-          return itemRuns ? [itemView(itemRuns, store.getJob(itemRuns[0]!.jobId))] : [];
-        });
+        const items = await listItems(store, runner.repos, intParam(url, "jobId"), (run) => runner.waitReason(run));
         const waiting = (item: (typeof items)[number]) => WAITING_STATES.includes(item.state);
         if (url.searchParams.get("waiting") === "1") return items.filter(waiting);
         return items.filter((item, index) => index < limit || waiting(item));
@@ -49,7 +41,7 @@ export function runRoutes(ctx: AppContext): Route[] {
         const run = store.getRun(Number(id));
         if (!run) throw new HttpError(404, "Run not found");
         const merged = await runner.repos.mergedRuns([run]);
-        return runView(run, merged.has(run.id));
+        return runView(run, merged.has(run.id), runner.waitReason(run));
       },
     ],
     [
@@ -140,6 +132,42 @@ export function runRoutes(ctx: AppContext): Route[] {
     ],
     [
       "POST",
+      /^\/api\/items\/closed$/,
+      async (req) => {
+        // Closes (or reopens) the items of these runs at once, as Close item does for one. An item that
+        // can't be is skipped with the reason, so one doesn't stop the rest.
+        const body = await readJson(req);
+        const ids = body.runIds;
+        if (!Array.isArray(ids) || ids.length === 0 || ids.length > MAX_BULK_ITEMS || !ids.every((id) => Number.isInteger(id) && id > 0)) {
+          throw new HttpError(400, `Send {"runIds": [...]} with 1 to ${MAX_BULK_ITEMS} run ids`);
+        }
+        if (typeof body.value !== "boolean") throw new HttpError(400, "Send {\"value\": true} to close or {\"value\": false} to reopen");
+        const at = body.value ? new Date().toISOString() : null;
+        const changed: number[] = [];
+        const skipped: { runId: number; reason: string }[] = [];
+        const seen = new Set<number>();
+        for (const id of ids as number[]) {
+          const run = store.getRun(id);
+          if (!run) {
+            skipped.push({ runId: id, reason: "Run not found" });
+            continue;
+          }
+          if (seen.has(run.itemId)) continue;
+          seen.add(run.itemId);
+          const target = closableWork(store.itemRuns(run.itemId));
+          if ("reason" in target) {
+            skipped.push({ runId: id, reason: target.reason });
+            continue;
+          }
+          if ((target.work.closedAt !== null) === body.value) continue;
+          store.updateRun(target.work.id, { closedAt: at });
+          changed.push(id);
+        }
+        return { changed, skipped };
+      },
+    ],
+    [
+      "POST",
       /^\/api\/watches\/check$/,
       async () => {
         const jobs = store.listJobs().filter((job) => job.enabled && job.watchCommand);
@@ -213,8 +241,9 @@ export function runRoutes(ctx: AppContext): Route[] {
     const runs = store.itemRuns(run.itemId);
     const merged = await runner.repos.mergedRuns(runs);
     return itemView(
-      runs.map((r) => runView(r, merged.has(r.id))),
+      runs.map((r) => runView(r, merged.has(r.id), runner.waitReason(r))),
       store.getJob(run.jobId),
+      store.succeededItems().get(run.jobId) ?? null,
     );
   }
 }

@@ -86,9 +86,11 @@ history:
   shows the end of what it printed; the log has all of it.
 - **Not for command jobs:** an agent, instructions, base ref, check, watch, release script or verify command, release
   instructions, branch pushes, messages on an item. **Chat about it** works, and failures notify.
-- **Stopping:** cancel and timeouts kill the command's process group and anything that inherited
-  the run's `PI_JOBS_RUN_TOKEN`. Unlike an agent's worktree, the directory is shared, so processes
-  are never found by their working directory.
+- **Stopping:** cancel, timeouts and a server stop send the command's process group SIGTERM and
+  give all of it 10 seconds before SIGKILL, also when the command itself dies at once: what it
+  started (a backup tool, say) gets that time to clean up and release its locks. Then the group and
+  anything that inherited the run's `PI_JOBS_RUN_TOKEN` are killed. Unlike an agent's worktree, the
+  directory is shared, so processes are never found by their working directory.
 
 The API takes `"kind": "command"` and `"command"` in the job body (`repoPath` is the directory);
 `baseRef` and `prompt` come back empty.
@@ -244,16 +246,18 @@ replaced on staging, or `origin/<base>` moved past it) and `GET /api/runs/<id>/p
 **Chat** manages pi-jobs by asking, from any browser: "set up a nightly job that checks
 model-gateway for new models", "why did run #41 fail?", "pause the triage jobs", "approve what's
 waiting", "switch Claude Code's command to my config directory". **Chat about it** on a job or an
-item starts one with that context.
+item starts one with that context, and **Ask about it** on the Inbox opens one
+[beside the Inbox](#the-inbox).
 
 - **The agent reads, you change.** Each message runs the job agent from Settings once, in the
   chat's own directory, with the current state of pi-jobs (settings, jobs, API token names, recent
-  runs, and the chat's job or item in full) and the paths of run logs. It can read run logs and
+  runs, the chat's job or item in full, and for a chat about the Inbox, up to 100 of the items
+  waiting for you) and the paths of run logs. It can read run logs and
   repositories, and ends its reply with the changes it proposes. Each change is a card; nothing
   happens until you **Apply** it.
 - **Cards are API calls.** Applying a card makes the same request as the matching button, with the
   same validation: create, change, pause or delete a job, Run now, check a watch, send a
-  message on an item, approve, dismiss, cancel, release, promote, close or mark replied, change Settings
+  message on an item, approve, dismiss, cancel, release, promote, close (one item, or many with one card that lists them) or mark replied, change Settings
   (agent commands and added agents too), create or revoke an API token, replace a webhook token. A card says what
   it does and shows the exact old and new value of every field it changes. If its job or the
   settings changed since it was proposed, applying it fails and asks for a fresh proposal.
@@ -271,7 +275,7 @@ item starts one with that context.
   written at a time per chat (at most 4 at once), for up to 15 minutes;
   **Stop** ends one. Pi's `jobs_*` tools aren't loaded in a chat's agent: it proposes, never acts.
 
-The API: `GET`/`POST /api/chats` (`{"message", "jobId"?, "runId"?}`), `GET`/`DELETE
+The API: `GET`/`POST /api/chats` (`{"message", "jobId"?, "runId"?, "inbox"?: true}`), `GET`/`DELETE
 /api/chats/<id>`, `POST /api/chats/<id>/messages` and `/cancel`, `GET
 /api/chats/<id>/turns/<turn>/log`, and `POST /api/chats/<id>/turns/<turn>/actions/<index>` with
 `{"decision": "apply" | "dismiss"}` (the response carries a created token's value, once).
@@ -287,6 +291,31 @@ staged releases to promote.
 Then **In progress** and **Recent** (released, merged, closed). **Check now** checks every watch at
 once (`POST /api/watches/check`). The nav badge and the tab title count what is waiting for you.
 
+When a lot is waiting:
+
+- **A job that keeps failing is one card.** Three or more failures of one job wait as a single
+  card: how many, since when, what most of them say, **See the latest**, and **Close all**. **Show
+  all** lists them. Failed releases stay their own cards: each may be half out.
+- **Select and close.** Every card that can be closed has a tick; **Select all** ticks them all,
+  and **Close N** closes the ticked ones at once (`POST /api/items/closed` with `{"runIds": [...],
+  "value": true|false}`, up to 200 run ids, one per item; it answers `{changed, skipped}`:
+  `skipped` gives the reason for items still going or ended by a release and for runs that don't
+  exist, and items already closed, or open, are in neither). **Undo**, for half a minute, reopens
+  what was just closed. Closing never
+  deletes: the items move to **Recent**, where a job's past failures (closed, or followed by a
+  success, as below) fold into one row.
+- **Ask about it** opens a chat beside the Inbox, where it stays open across reloads; on a narrow
+  screen it opens over the Inbox, and Escape closes it. Either way it continues the same chat. Its
+  agent sees the items waiting for you (the oldest 100 when more are waiting: state, verdict,
+  error, report headline), reads their logs and reports, and proposes what to close, start or
+  follow up, as cards. It starts from questions about what is waiting ("What needs me first
+  among these 57 items?", "Group the 48 failures by cause. Which are still a problem?"). Pointing
+  at a card outlines the items it names, and one **close_items** card closes a whole group: it
+  lists each item it closes (how its work ended, what it concluded, commits on its branch), and is
+  refused if any of them got a new run, or was closed or reopened, since it was proposed. A card
+  that closes only failures is part of **Apply all**; one that would set aside work that
+  succeeded, or commits, is marked **Review carefully**.
+
 A run page shows its whole item as a conversation: what started it, then each of your messages
 and the agent's reply (its report, rendered; older long ones folded). Below that: the **Suggested
 reply** to the reporter (from which run, and whether later work made it stale) with **Copy reply**
@@ -297,7 +326,11 @@ actionable) comes from the report's first line or its `Verdict:` line, so job pr
 a summary like that get the most from it.
 
 Items are **Merged** once their branch's commits are in the job's base branch (`origin/<base>` as
-last fetched, else the local branch). **Close item** marks one done without merging. The API behind
+last fetched, else the local branch). **Close item** marks one done without merging. A failed run
+of a job's recurring work (from its schedule or **Run now**) that left no commits stops waiting for
+you once a later run of the job succeeds: the job works again, so its old failures move to
+**Recent**. Failed runs for a webhook or watch item, failed runs with commits, failed follow-ups
+and failed releases keep waiting. The API behind
 these: `GET /api/items` (`?jobId=`, `?waiting=1`, `?limit=`; each item's `state`, `verdict`, runs and
 `canRelease`), `GET /api/runs/<id>/item` (one item with every run's report), a run's `summary` (the
 agent's report; lists carry `summaryHeadline`, `summaryVerdict` and `verdict` instead) and `merged`, `GET /api/runs/<id>/changes[?since=base]` (files and patch,
@@ -309,6 +342,18 @@ Jobs are created with `POST /api/jobs` and changed with `PUT` or `PATCH /api/job
 only the fields sent change. Paused jobs ignore their schedule, webhook and watch. A job's items run side by side, one run per item at a time
 (a command job's runs, and a job's releases, one per job at a time), and **Settings** caps how many
 runs happen at once (default 2, at most 10).
+
+Nothing starts on a Mac that just woke until it has stayed awake for a minute. A sleeping Mac
+wakes by itself every quarter of an hour or so, on battery for seconds at a time; schedules that
+came due fire then, and a run started in such a wake is cut off at once, its network gone. Runs
+wait as queued instead (their log says so) and watch checks wait too, so a closed laptop's work
+starts once you open it. A wake that lasts longer than a minute (some do on power) still starts
+them, and a run you start yourself (**Run now**, a message, a release) never waits.
+
+A job's **Timeout** counts time the Mac is awake. A sleeping Mac does no work, and a closed laptop
+on battery wakes for seconds at a time, so a run that sleeps with it keeps the rest of its time
+instead of timing out on waking (each sleep, however long, counts as 5 seconds). The same goes for
+chat replies, watch commands and the notify command.
 
 A run that fails or times out is retried up to the job's **Retries** (default 2, at most 5) as a new
 run with the same trigger and payload, after 1 minute, then 4, 16 and so on. That includes runs the
@@ -329,7 +374,15 @@ you: a run to approve (`approval`), work ready to review (`review`) or to decide
 staging release to promote (`staged`), a failure no retry will fix (`failed`), a release or
 promotion that went out or failed (`released`, `release_failed`), and a watch that started failing
 (`watch_failed`). Work that releases itself
-announces its release instead of the review. It gets `PI_JOBS_EVENT`, `PI_JOBS_TITLE`,
+announces its release instead of the review.
+
+A job that keeps failing on its schedule doesn't notify at every run: you hear of the first failure
+(`failed`), then once a day while it lasts ("Still failing", with how many runs in a row), and when
+a scheduled run succeeds again (`recovered`).
+
+On a Mac, until Settings are first saved (or if saved with the older `osascript` default), the notify command shows a Notification
+Center banner using `terminal-notifier` when installed (so clicking the banner opens `PI_JOBS_URL` directly in your browser) and falls back to `osascript` otherwise. Settings already saved with the field empty stay off. Clear the field to turn notifications off; **Use desktop
+notifications on this Mac** in Settings brings the command back. It gets `PI_JOBS_EVENT`, `PI_JOBS_TITLE`,
 `PI_JOBS_MESSAGE`, `PI_JOBS_URL` (built from Settings' **address of this UI**), `PI_JOBS_JOB_ID` and
 `PI_JOBS_RUN_ID`, so any service works:
 
@@ -438,7 +491,8 @@ To serve pi-jobs under a path such as `/pi-jobs/` (Caddy, Tailscale Serve, nginx
   in `ps` to other local users.
 - When an agent exits, is canceled or times out, the processes it left behind are killed: its
   process group, anything that inherited the run's `PI_JOBS_RUN_TOKEN` (macOS `ps -E`), and
-  anything whose working directory is inside the run's worktree. That catches commands that Pi's
+  anything whose working directory is inside the run's worktree. A run that was told to stop gets
+  10 seconds first, for its whole process group. That catches commands that Pi's
   bash tool detaches into their own sessions. A detached process that also changed directory out
   of the worktree, and is a platform binary that hides its environment, would be missed.
 - Variables from an enclosing agent session (`PI_SESSION_*`, `CLAUDECODE`, …) are removed from
@@ -456,8 +510,8 @@ To serve pi-jobs under a path such as `/pi-jobs/` (Caddy, Tailscale Serve, nginx
 
 State lives in `~/.local/state/pi-jobs/`: `pi-jobs.db` (SQLite: jobs, runs, chats, settings, token
 hashes), `runs/<id>.log`, `chats/` (each chat's working directory and reply logs), and `worktrees/`
-for kept worktrees. Watch items seen are kept per job (`watch_items`). Restarting the server fails runs that were
-in progress (and retries them if their job allows). Queued runs resume, and runs waiting for
+for kept worktrees. Watch items seen are kept per job (`watch_items`). Restarting the server stops runs that were
+in progress (SIGTERM, then 10 seconds to clean up) and fails them (retrying them if their job allows; a notification if not). Queued runs resume, and runs waiting for
 approval keep waiting.
 
 | Variable | Default |

@@ -1,4 +1,4 @@
-import { describeSchedule, duration, relativeTime, repoName, summarizePayload } from "./format";
+import { describeSchedule, duration, relativeTime, repoName, runDelaySummary, runDuration, summarizePayload } from "./format";
 
 const NOW = Date.parse("2026-11-09T12:00:00Z");
 
@@ -55,4 +55,45 @@ test("summarizePayload prefers a title and handles text, arrays and nothing", ()
   expect(summarizePayload("[1, 2]")).toEqual({ headline: null, fields: [] });
   expect(summarizePayload(null)).toEqual({ headline: null, fields: [] });
   expect(summarizePayload("x".repeat(300)).headline).toHaveLength(200);
+});
+
+test("runDuration distinguishes awake runtime from wall-clock elapsed time across sleep", () => {
+  expect(runDuration({ startedAt: "2026-11-09T11:00:00Z", finishedAt: "2026-11-09T11:00:40Z", awakeMs: 40_000 })).toEqual({
+    text: "40s",
+    slept: false,
+  });
+  expect(runDuration({ startedAt: "2026-11-09T02:00:00Z", finishedAt: "2026-11-09T11:00:40Z", awakeMs: 40_000 })).toEqual({
+    text: "40s awake (9h 0m elapsed)",
+    slept: true,
+  });
+});
+
+test("runDelaySummary explains sleep-settle, catch-up, and queued sleep delays", () => {
+  expect(
+    runDelaySummary({
+      trigger: "schedule",
+      status: "queued",
+      createdAt: "2026-11-09T11:59:00Z",
+      startedAt: null,
+      waitReason: "sleep_settle",
+    }, NOW),
+  ).toContain("Waiting for Mac to stay awake");
+  expect(
+    runDelaySummary({
+      trigger: "schedule",
+      status: "succeeded",
+      createdAt: "2026-11-09T04:00:00Z",
+      startedAt: "2026-11-09T11:00:00Z",
+      scheduledFor: "2026-11-09T04:00:00Z",
+      caughtUp: true,
+    }, NOW),
+  ).toContain("Delayed 7h 0m");
+  expect(
+    runDelaySummary({
+      trigger: "schedule",
+      status: "succeeded",
+      createdAt: "2026-11-09T11:00:00Z",
+      startedAt: "2026-11-09T11:00:05Z",
+    }, NOW),
+  ).toBeNull();
 });

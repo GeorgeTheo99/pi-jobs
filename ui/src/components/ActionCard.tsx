@@ -28,6 +28,7 @@ const FIELD_META: Record<string, FieldMeta> = {
   baseRef: { label: "Base branch", kind: "scalar", mono: true },
   prompt: { label: "Instructions", kind: "prose" },
   instructions: { label: "Message", kind: "prose" },
+  items: { label: "Items", kind: "prose" },
   command: { label: "Command", kind: "code", mono: true },
   agent: { label: "Agent", kind: "scalar" },
   defaultAgent: { label: "Default agent", kind: "scalar" },

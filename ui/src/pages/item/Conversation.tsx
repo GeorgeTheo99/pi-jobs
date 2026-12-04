@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 import { Markdown } from "@/components/Markdown";
 import { StatusPill } from "@/components/ui";
 import { isActive, isReleaseMode, type Run, type Verdict } from "@/lib/api";
-import { dateTime, duration, relativeTime } from "@/lib/format";
+import { dateTime, relativeTime, runDelaySummary, runDuration } from "@/lib/format";
 import { VERDICT_LABELS, splitReply } from "@/lib/report";
 import { useNow } from "@/lib/usePoll";
 
@@ -51,6 +51,17 @@ const STARTED_BY: Record<Run["trigger"], string> = {
   manual: "Started with Run now",
 };
 
+/** Honest explanation for why a queued run has not started yet. */
+function queuedMessage(run: Run, now: number): string {
+  if (run.waitReason === "sleep_settle") {
+    return "Waiting for the Mac to stay awake for 1 min — paused during brief sleep wakes.";
+  }
+  if (run.notBefore && Date.parse(run.notBefore) > now) {
+    return `Retrying at ${dateTime(run.notBefore)} (attempt ${run.attempt}).`;
+  }
+  return "Waiting for a free slot. It starts as soon as another run finishes.";
+}
+
 /** One exchange: what the owner asked or asked for (or what started the item), then the agent's reply. */
 export function Turn({ run, selected, latest }: { run: Run; selected: boolean; latest: boolean }) {
   const now = useNow(1000);
@@ -62,6 +73,8 @@ export function Turn({ run, selected, latest }: { run: Run; selected: boolean; l
   const release = run.mode === "release";
   if (run.mode === "ship") return <ScriptReleaseTurn run={run} selected={selected} />;
   if (run.mode === "command") return <CommandTurn run={run} selected={selected} />;
+  const delay = runDelaySummary(run, now);
+  const dur = runDuration(run, now);
   return (
     <div className="grid gap-3">
       {run.instructions !== null && run.retryOf === null ? (
@@ -79,6 +92,7 @@ export function Turn({ run, selected, latest }: { run: Run; selected: boolean; l
           {run.retryOf !== null
             ? `Retry of #${run.retryOf} (attempt ${run.attempt})`
             : `${STARTED_BY[run.trigger]} · ${relativeTime(run.createdAt, now)}`}
+          {delay && <span className="ml-2 text-amber">· {delay}</span>}
         </p>
       )}
 
@@ -89,7 +103,7 @@ export function Turn({ run, selected, latest }: { run: Run; selected: boolean; l
           <Link to={`/runs/${run.id}`} className="font-mono hover:text-bone" title="Select this run for its details and log">
             #{run.id}
           </Link>
-          {run.startedAt && <span>{duration(run.startedAt, run.finishedAt, now)}</span>}
+          {run.startedAt && <span className={dur.slept ? "text-amber" : undefined}>{dur.text}</span>}
           {(run.commits ?? 0) > 0 && (
             <span className="text-bone">
               +{run.commits} commit{run.commits === 1 ? "" : "s"}
@@ -97,7 +111,7 @@ export function Turn({ run, selected, latest }: { run: Run; selected: boolean; l
           )}
         </div>
         {run.status === "queued" ? (
-          <p className="text-[14px] text-fog">Waiting for a free slot. It starts as soon as another run finishes.</p>
+          <p className="text-[14px] text-fog">{queuedMessage(run, now)}</p>
         ) : run.status === "running" ? (
           <p className="text-[14px] text-fog">
             {release ? (run.stage === "production" ? "Promoting…" : "Releasing…") : "Working on it…"}{" "}
@@ -108,11 +122,16 @@ export function Turn({ run, selected, latest }: { run: Run; selected: boolean; l
             )}
           </p>
         ) : report ? (
-          <div className={expanded ? "" : "turn-collapsed"}>
-            <Markdown text={report} />
-          </div>
-        ) : run.error ? (
-          <p className="text-[14px] text-red">{run.error}</p>
+          <>
+            {(run.status === "failed" || run.status === "timed_out") && (run.failureSummary ?? run.error) && (
+              <p className="text-[14px] text-red">{run.failureSummary ?? run.error}</p>
+            )}
+            <div className={expanded ? "" : "turn-collapsed"}>
+              <Markdown text={report} />
+            </div>
+          </>
+        ) : run.failureSummary ?? run.error ? (
+          <p className="text-[14px] text-red">{run.failureSummary ?? run.error}</p>
         ) : (
           <p className="text-[14px] text-fog">{active ? "" : "The agent printed no report."}</p>
         )}
@@ -134,6 +153,7 @@ function ScriptReleaseTurn({ run, selected }: { run: Run; selected: boolean }) {
   const now = useNow(1000);
   const active = isActive(run.status);
   const output = (run.summary ?? "").split("\n").slice(-SHIP_TAIL_LINES).join("\n");
+  const dur = runDuration(run, now);
   return (
     <div className="grid gap-3">
       <div className="turn-you">
@@ -150,11 +170,11 @@ function ScriptReleaseTurn({ run, selected }: { run: Run; selected: boolean }) {
           <Link to={`/runs/${run.id}`} className="font-mono hover:text-bone" title="Select this run for its details and log">
             #{run.id}
           </Link>
-          {run.startedAt && <span>{duration(run.startedAt, run.finishedAt, now)}</span>}
+          {run.startedAt && <span className={dur.slept ? "text-amber" : undefined}>{dur.text}</span>}
           {run.baseCommit && <span className="font-mono">{run.baseCommit.slice(0, 12)}</span>}
         </div>
         {run.status === "queued" ? (
-          <p className="text-[14px] text-fog">Waiting for a free slot. It starts as soon as another run finishes.</p>
+          <p className="text-[14px] text-fog">{queuedMessage(run, now)}</p>
         ) : run.status === "running" ? (
           <p className="text-[14px] text-fog">
             Releasing…{" "}
@@ -166,7 +186,7 @@ function ScriptReleaseTurn({ run, selected }: { run: Run; selected: boolean }) {
           </p>
         ) : (
           <>
-            {run.error && <p className="text-[14px] text-red">{run.error}</p>}
+            {(run.failureSummary ?? run.error) && <p className="text-[14px] text-red">{run.failureSummary ?? run.error}</p>}
             {output ? (
               <pre className="log-view max-h-80 overflow-auto px-4 py-3 whitespace-pre-wrap text-bone">{output}</pre>
             ) : (
@@ -193,10 +213,14 @@ function CommandTurn({ run, selected }: { run: Run; selected: boolean }) {
   const now = useNow(1000);
   const active = isActive(run.status);
   const output = (run.summary ?? "").split("\n").slice(-SHIP_TAIL_LINES).join("\n");
+  const delay = runDelaySummary(run, now);
+  const dur = runDuration(run, now);
+  const cause = run.failureSummary ?? run.error;
   return (
     <div className="grid gap-3">
       <p className="text-[12px] text-fog">
         {run.retryOf !== null ? `Retry of #${run.retryOf} (attempt ${run.attempt})` : `${STARTED_BY[run.trigger]} · ${relativeTime(run.createdAt, now)}`}
+        {delay && <span className="ml-2 text-amber">· {delay}</span>}
       </p>
       <div className={`turn-agent ${selected ? "turn-selected" : ""}`} aria-current={selected ? "true" : undefined}>
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-[12px] text-fog">
@@ -205,13 +229,11 @@ function CommandTurn({ run, selected }: { run: Run; selected: boolean }) {
           <Link to={`/runs/${run.id}`} className="font-mono hover:text-bone" title="Select this run for its details and log">
             #{run.id}
           </Link>
-          {run.startedAt && <span>{duration(run.startedAt, run.finishedAt, now)}</span>}
+          {run.startedAt && <span className={dur.slept ? "text-amber" : undefined}>{dur.text}</span>}
           {run.exitCode !== null && <span className="font-mono">exit {run.exitCode}</span>}
         </div>
         {run.status === "queued" ? (
-          <p className="text-[14px] text-fog">
-            {run.notBefore && Date.parse(run.notBefore) > now ? `Retrying at ${dateTime(run.notBefore)}.` : "Waiting for a free slot. It starts as soon as another run finishes."}
-          </p>
+          <p className="text-[14px] text-fog">{queuedMessage(run, now)}</p>
         ) : run.status === "running" ? (
           <p className="text-[14px] text-fog">
             Running…{" "}
@@ -223,7 +245,7 @@ function CommandTurn({ run, selected }: { run: Run; selected: boolean }) {
           </p>
         ) : (
           <>
-            {run.error && <p className="text-[14px] text-red">{run.error}</p>}
+            {cause && <p className="text-[14px] text-red">{cause}</p>}
             {output ? (
               <pre className="log-view max-h-80 overflow-auto px-4 py-3 whitespace-pre-wrap text-bone">{output}</pre>
             ) : (

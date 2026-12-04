@@ -1,5 +1,6 @@
-import { ACTIVE_STATUSES, RELEASE_MODES, type Job, type Run } from "./store.ts";
-import { RELEASABLE_VERDICTS, explicitVerdict, parseVerdict, summaryHeadline, summaryVerdict, type Verdict } from "./report.ts";
+import type { RepoState } from "./changes.ts";
+import { ACTIVE_STATUSES, RELEASE_MODES, type Job, type Run, type Store } from "./store.ts";
+import { RELEASABLE_VERDICTS, explicitVerdict, extractFailureReason, extractFixCommand, parseVerdict, summaryHeadline, summaryVerdict, type Verdict } from "./report.ts";
 
 /**
  * Why a run that succeeded with changes isn't released automatically, or null when it is: its check
@@ -26,10 +27,35 @@ export type ItemState = "approval" | "running" | "decision" | "review" | "staged
 /** States that wait on the owner: they head the Inbox and count in its badge. */
 export const WAITING_STATES: readonly ItemState[] = ["approval", "decision", "review", "staged", "failed"];
 
-/** A run as the API shows it: with its report's headline, verdict line and verdict, and whether it is merged. */
-export type RunView = Run & { summaryHeadline: string | null; summaryVerdict: string | null; verdict: Verdict; merged: boolean };
+export type WaitReason = "sleep_settle" | "retry_backoff" | "slot";
 
-export function runView(run: Run, merged: boolean): RunView {
+/** A run as the API shows it: with its report's headline, verdict line and verdict, failure diagnosis, live wait reason, and whether it is merged. */
+export type RunView = Run & {
+  summaryHeadline: string | null;
+  summaryVerdict: string | null;
+  verdict: Verdict;
+  merged: boolean;
+  /** Extracted root-cause line for failed runs (computed live from summary when error is generic). */
+  failureSummary: string | null;
+  /** Copyable shell command to resolve the failure or decision, if one was found in the output or payload. */
+  fixCommand: string | null;
+  /** Why a currently queued run has not started yet; null when not queued. */
+  waitReason: WaitReason | null;
+};
+
+/** Whether a persisted error string is only the generic exit-code placeholder, so an extracted cause is more informative. */
+const isGenericExitError = (error: string | null) =>
+  !error || /^The (?:command|release script) exited with (?:code \d+|a signal)$/.test(error);
+
+export function runView(run: Run, merged: boolean, waitReason: WaitReason | null = null): RunView {
+  const failed = run.status === "failed" || run.status === "timed_out";
+  const extracted = failed ? extractFailureReason(run.summary) : null;
+  const failureSummary = failed
+    ? isGenericExitError(run.error)
+      ? extracted ?? run.error
+      : run.error
+    : null;
+  const fixCommand = extractFixCommand(run.summary ?? run.error, run.payload);
   return {
     ...run,
     summaryHeadline: summaryHeadline(run.summary),
@@ -37,12 +63,15 @@ export function runView(run: Run, merged: boolean): RunView {
     // A command prints output, not a verdict.
     verdict: run.mode === "command" ? "unknown" : parseVerdict(run.summary),
     merged,
+    failureSummary,
+    fixCommand,
+    waitReason,
   };
 }
 
-/** A run for lists: the report itself left out (its headline, verdict line and verdict stay). */
-export function listRunView(run: Run, merged: boolean): Omit<RunView, "summary"> {
-  const { summary: _summary, ...view } = runView(run, merged);
+/** A run for lists: the report itself left out (its headline, verdict line, failure summary and verdict stay). */
+export function listRunView(run: Run, merged: boolean, waitReason: WaitReason | null = null): Omit<RunView, "summary"> {
+  const { summary: _summary, ...view } = runView(run, merged, waitReason);
   return view;
 }
 
@@ -68,6 +97,8 @@ export function promotableStage<R extends Pick<Run, "mode" | "stage" | "status">
   return null;
 }
 
+export type ListedRun = Omit<RunView, "summary">;
+
 export interface ItemView<R extends Omit<RunView, "summary">> {
   /** The id of its first run. */
   id: number;
@@ -90,8 +121,13 @@ export interface ItemView<R extends Omit<RunView, "summary">> {
 
 const isOpen = (run: Pick<Run, "status">) => ACTIVE_STATUSES.includes(run.status);
 
-/** An item from its runs (oldest first) and its job. */
-export function itemView<R extends Omit<RunView, "summary">>(runs: R[], job: Job | null): ItemView<R> {
+/**
+ * An item from its runs (oldest first) and its job. `succeededItem` is the job's newest item whose own
+ * run succeeded (`Store.succeededItems`): a failed run of the job's recurring work (from the schedule
+ * or Run now, with its retries) that left no commits stops waiting for the owner once a later one
+ * succeeded, since the job works again. A failed follow-up still waits: it was the owner's own request.
+ */
+export function itemView<R extends Omit<RunView, "summary">>(runs: R[], job: Job | null, succeededItem: number | null = null): ItemView<R> {
   const latest = runs.at(-1)!;
   // Questions answer; they don't change what the item came to, so its verdict and state skip them.
   const work = runs.filter((run) => run.mode !== "ask");
@@ -104,7 +140,13 @@ export function itemView<R extends Omit<RunView, "summary">>(runs: R[], job: Job
   return {
     id: runs[0]!.itemId,
     jobId: runs[0]!.jobId,
-    state: stateOf(runs, latestWork, verdict, withChanges),
+    state: stateOf(
+      runs,
+      latestWork,
+      verdict,
+      withChanges,
+      succeededItem !== null && succeededItem > runs[0]!.itemId && RECURRING.includes(runs[0]!.trigger) && latestWork.followUpOf === null && withChanges === null,
+    ),
     verdict,
     runs,
     latestWorkId: latestWork.id,
@@ -121,9 +163,10 @@ export function itemView<R extends Omit<RunView, "summary">>(runs: R[], job: Job
   };
 }
 
-type ListedRun = Omit<RunView, "summary">;
+/** Triggers that repeat the job's own work; a webhook's or a watch's run is about its own report. */
+const RECURRING: readonly Run["trigger"][] = ["schedule", "manual"];
 
-function stateOf(runs: ListedRun[], latestWork: ListedRun, verdict: Verdict, withChanges: ListedRun | null): ItemState {
+function stateOf(runs: ListedRun[], latestWork: ListedRun, verdict: Verdict, withChanges: ListedRun | null, superseded: boolean): ItemState {
   if (runs.some((run) => run.status === "awaiting_approval")) return "approval";
   if (runs.some(isOpen)) return "running";
   // A promotion canceled before it started leaves the item on staging.
@@ -137,10 +180,46 @@ function stateOf(runs: ListedRun[], latestWork: ListedRun, verdict: Verdict, wit
   if (RELEASE_MODES.includes(latestWork.mode) && latestWork.status !== "canceled") return "failed";
   if (withChanges?.merged) return "merged";
   if (latestWork.closedAt !== null) return "closed";
-  if (latestWork.status === "failed" || latestWork.status === "timed_out") return "failed";
+  if (latestWork.status === "failed" || latestWork.status === "timed_out") return superseded ? "closed" : "failed";
   if (latestWork.status === "canceled") return "closed";
   if (verdict === "needs_decision") return "decision";
   if (verdict === "cant_reproduce" || verdict === "duplicate" || verdict === "not_actionable") return "closed";
   if (withChanges) return "review";
   return "closed";
+}
+
+/** The newest 500 items (one job's, or every job's), newest activity first, as lists show them: without reports. */
+export async function listItems(
+  store: Store,
+  repos: Pick<RepoState, "mergedRuns">,
+  jobId?: number,
+  waitReasonOf?: (run: Run) => WaitReason | null,
+): Promise<ItemView<ListedRun>[]> {
+  const ids = store.itemIds({ jobId, limit: 500 });
+  const runs = store.runsOfItems(ids);
+  const merged = await repos.mergedRuns(runs);
+  const byItem = new Map<number, ListedRun[]>();
+  for (const run of runs) {
+    byItem.set(run.itemId, [...(byItem.get(run.itemId) ?? []), listRunView(run, merged.has(run.id), waitReasonOf?.(run) ?? null)]);
+  }
+  const succeeded = store.succeededItems();
+  return ids.flatMap((id) => {
+    const itemRuns = byItem.get(id);
+    return itemRuns ? [itemView(itemRuns, store.getJob(itemRuns[0]!.jobId), succeeded.get(itemRuns[0]!.jobId) ?? null)] : [];
+  });
+}
+
+/** Items closed or reopened in one request, or one chat action, at most. */
+export const MAX_BULK_ITEMS = 200;
+
+/**
+ * The run that closing an item acts on (its newest work, as on the item's page), from its runs, oldest
+ * first; or why the item can't be closed in bulk: it is still going, or it ended with a release, whose
+ * outcome closing wouldn't settle.
+ */
+export function closableWork<R extends Pick<Run, "mode" | "status">>(runs: R[]): { work: R } | { reason: string } {
+  if (runs.some(isOpen)) return { reason: "It has a run in progress or waiting for approval" };
+  const work = runs.filter((run) => run.mode !== "ask").at(-1) ?? runs.at(-1)!;
+  if (RELEASE_MODES.includes(work.mode)) return { reason: "It ended with a release: open the item" };
+  return { work };
 }
