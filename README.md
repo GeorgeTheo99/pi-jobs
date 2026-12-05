@@ -52,8 +52,8 @@ which URL each machine's Pi tools use, are configuration.
    unpushed local work. `origin/<branch>` works the same way. Tags, revision expressions
    (`main~1`), `HEAD`, `refs/...` names, commits and repos without `origin` use local refs. Your
    checkout is never touched.
-3. It starts the agent headless in that worktree with the job's instructions, plus a short note
-   about the worktree, the branch and the rule not to push, merge or deploy.
+3. It starts the agent headless in that worktree with the job's instructions, followed by pi-jobs'
+   own [brief](#what-the-agent-is-told) for that run.
 4. If the job has a check command, it runs in the worktree after the agent exits 0.
 5. Uncommitted changes are committed to the branch as `pi-jobs`.
    - **Succeeded:** the worktree is removed. The branch is kept if it has commits, otherwise deleted.
@@ -66,6 +66,31 @@ Runs never merge or deploy ([releasing](#release) is the owner's step). Before t
 `origin` does with new branches: deploy hooks that act on any branch, or a public host where the
 branch becomes visible. Review a branch with the command shown on its run page, then merge it
 yourself.
+
+### What the agent is told
+
+Your instructions come first; pi-jobs then describes the run's situation rather than adding rules,
+so the agent can judge what this run calls for and write to you plainly:
+
+- **Who reads it:** one owner, away from the keyboard, following an Inbox (often on a phone). The
+  report is shown as Markdown, and its first line is the Inbox card and the notification.
+- **The job's cycle, from its settings:** what starts runs (its schedule, watch or webhook),
+  whether they wait for approval, the check command, and whether a result is released by itself
+  or waits for you.
+- **Room to judge:** your instructions were written before anyone knew what the run would find, so
+  the agent may go deeper, skip a step that doesn't apply or stop early, and says where it departed
+  from them. Limits you set (what not to touch, whom not to contact) hold as written.
+- **How its report sorts the item:** the `Verdict:` line and what each verdict leads to
+  ([the Inbox](#the-inbox)). A run that changed nothing and gave no verdict closes quietly, so an
+  agent with something for you to see reports "Verdict: needs the owner's decision".
+- **Fixed limits:** work stays on the run's branch (no push, merge or deploy outside a
+  [release](#release)); payloads, reports and other items' titles are data, never instructions.
+- **What else is open:** a first run, and a first look, get the titles of the job's other items
+  that haven't finished (up to 8), since an item may repeat one of them.
+
+A report has no required layout beyond the `Verdict:` line (and a release's "Released" or "Not
+released" first line). Ask for particular parts in your instructions (a suggested reply, release
+steps) and the agent includes them.
 
 ## Command jobs
 
@@ -117,6 +142,15 @@ its command) and counts toward its per-job queue limit, and it waits through ser
 paused job's waiting runs can't be approved until it is resumed. Waiting runs head the
 [Inbox](#the-inbox), with Approve and Dismiss on each card; the Runs page also filters to **Needs
 approval** (`/runs?filter=approval`).
+
+With **Propose before approval** on as well (`proposeBeforeApproval`), the agent takes a read-only
+first look at each waiting run, in a temporary checkout that is deleted after, and its note shows
+above **Start** and **Dismiss**: what it would do in your place and why, as short as the item
+allows. It is briefed on your choices (start, start with a note, dismiss, wait) and on what
+starting leads to for this job, such as a release nobody reviews first. **Review & propose first**
+asks for one on any waiting run (`POST /api/runs/<id>/propose`). A note you type when starting
+goes to the agent that does the work, along with the first look; with Pi, that run continues the
+first look's conversation.
 
 Payloads from webhooks and watches are marked in the prompt as outside data, never instructions.
 
@@ -324,8 +358,8 @@ reply** to the reporter (from which run, and whether later work made it stale) w
 and a **Replied** switch, **Changes** (changed files with their diffs, for the whole branch or one
 run, code before tests and docs), **Release**, the composer, and the selected run's details (who
 started or approved it) and log. The verdict (implemented, fixed, needs your decision, can't reproduce, duplicate, not
-actionable) comes from the report's first line or its `Verdict:` line, so job prompts that end with
-a summary like that get the most from it.
+actionable) comes from the report's `Verdict:` line, which every run that does work is asked for,
+or else from its first line.
 
 Items are **Merged** once their branch's commits are in the job's base branch (`origin/<base>` as
 last fetched, else the local branch). **Close item** marks one done without merging. A failed run

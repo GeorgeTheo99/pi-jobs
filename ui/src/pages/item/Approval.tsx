@@ -82,7 +82,7 @@ export function Approval({
             <LoaderCircle aria-hidden className="size-4 animate-spin motion-reduce:animate-none" />
             {proposal.status === "queued"
               ? "Queued for read-only review & proposal…"
-              : "Reviewing the request and writing a proposal of what Start will do…"}
+              : "Taking a read-only first look, to say what it would do here and why…"}
           </span>
           <Link to={`/runs/${proposal.id}`} className="text-[12.5px] font-semibold text-bone underline hover:text-amber">
             Watch log #{proposal.id}

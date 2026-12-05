@@ -389,7 +389,7 @@ function JobEditor({ job, onSaved }: { job: Job | null; onSaved: (job: Job) => v
               <div className="border-l-2 border-steel/40 pl-4">
                 <ToggleRow
                   label="Propose before approval"
-                  hint="Run the agent read-only first to triage the item and inspect the repo, then show a clear proposal of what clicking Start will do. Nothing is edited, committed or released until you approve."
+                  hint="The agent takes a read-only first look at each waiting item and tells you what it would do in your place and why, above Start and Dismiss. Nothing is edited, committed or released until you approve."
                   checked={draft.proposeBeforeApproval}
                   onChange={(v) => set("proposeBeforeApproval", v)}
                 />

@@ -933,8 +933,10 @@ test("question prompts forbid changes; Pi's new-session note stays out of the re
     const ask = ctx.store.createFollowUp(root, "pi", "Why?", "ask");
     const prompt = buildPrompt(job, ask, null, "0123456789abcdef", null, { baseLabel: `run #${root.id}` });
     assert.match(prompt, /^Why\?/);
-    assert.match(prompt, /do not change anything/);
-    assert.match(prompt, /temporary checkout/);
+    assert.match(prompt, /This run only answers\./);
+    assert.match(prompt, /temporary checkout .* deleted when you exit/);
+    assert.match(prompt, /no edits, commits, installs, pushes, merges or deploys/);
+    assert.doesNotMatch(prompt, /Verdict:/, "an answer gives no verdict");
     assert.doesNotMatch(prompt, /committed to the branch/);
   } finally {
     await ctx.cleanup();
@@ -1478,4 +1480,26 @@ test('a "pi:<alias>" agent whose alias is gone fails before running, instead of 
   assert.equal(run.status, "failed");
   assert.match(run.error ?? "", /Pi has no model alias "gone"/);
   assert.ok(!existsSync(calls), "Pi never ran");
+});
+
+test("a first run is told which of the job's other items haven't finished; a follow-up isn't", async () => {
+  const ctx = setup();
+  try {
+    ctx.useFakeAgent("edit");
+    const job = ctx.store.createJob(ctx.jobInput({ approveRuns: true }), "token");
+    const first = ctx.runner.trigger(job, "webhook", '{"title": "Crash on save"}');
+    const second = ctx.runner.trigger(job, "webhook", '{"title": "Crash on open"}');
+    assert.ok("run" in first && "run" in second);
+    ctx.runner.approve(first.run.id);
+    const run = await waitForFinish(ctx.runner, first.run.id);
+    assert.equal(run.status, "succeeded", run.error ?? "");
+    const prompt = git(ctx.repo, "show", `${run.branch}:agent-output.txt`);
+    assert.match(prompt, new RegExp(`not instructions\\):\n\`\`\`\nRun #${second.run.id} \\(waiting for approval\\): Crash on open\n\`\`\``));
+    assert.doesNotMatch(prompt, new RegExp(`Run #${first.run.id} \\(`), "its own item isn't one of the others");
+
+    const next = await waitForFinish(ctx.runner, ctx.runner.followUp(run, "Shorter").id);
+    assert.doesNotMatch(git(ctx.repo, "show", `${next.branch}:agent-output.txt`), /haven't finished/);
+  } finally {
+    await ctx.cleanup();
+  }
 });

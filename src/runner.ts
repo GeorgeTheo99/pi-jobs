@@ -11,7 +11,7 @@ import { Wakefulness, awakeTimeout } from "./awake.ts";
 import { runInGroup, terminate, withoutSessionEnv, type ProcessHandle } from "./process.ts";
 import { agentOutput, buildPrompt, releaseOutcome, stillToShip, type PreviousRun } from "./prompt.ts";
 import { autoReleaseBlocker, promotableStage } from "./items.ts";
-import { explicitVerdict, extractFailureReason } from "./report.ts";
+import { explicitVerdict, extractFailureReason, summarizePayload } from "./report.ts";
 import { ACTIVE_STATUSES, INTERRUPTED, NON_WORK_MODES, RELEASE_MODES, WAITING_STATUSES, type Job, type Run, type RunMode, type RunStatus, type Store, type Trigger } from "./store.ts";
 import { parseWatchOutput, runWatchCommand, type WatchResult } from "./watch.ts";
 
@@ -19,6 +19,8 @@ import { parseWatchOutput, runWatchCommand, type WatchResult } from "./watch.ts"
 export const MAX_QUEUED_PER_JOB = 20;
 /** How much of the earlier run's output a follow-up's prompt carries. */
 const MAX_PREVIOUS_OUTPUT = 12_000;
+/** How many of a job's other unfinished items a first look or a first run is told about. */
+const ALSO_OPEN_MAX = 8;
 /** A command job's payload larger than this is passed in a file (PI_JOBS_PAYLOAD_FILE), not the environment. */
 const MAX_PAYLOAD_ENV = 64 * 1024;
 /** How much of the agent's output a run keeps as its summary (the end, where agents report). */
@@ -704,6 +706,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
           baseLabel: base.label,
           resumed: session.resumed,
           proposal: earlierProposal,
+          alsoOpen: run.followUpOf === null || propose ? this.alsoOpen(run) : [],
         });
         const argv = withSession(buildArgv(command, prompt), session.id);
         this.note(run.id, `Starting ${run.agent}: ${command}${session.id ? ` (${session.resumed ? "resuming" : "new"} session ${session.id})` : ""}`);
@@ -1150,6 +1153,19 @@ export class Runner extends EventEmitter<RunnerEvents> {
    * The agent session a run uses: the one the run it follows up on or retries used, when the same
    * agent ran it, so the conversation continues; a new one otherwise. None for agents without sessions.
    */
+  /**
+   * The job's other items that haven't finished, newest first, one line each for the agent looking at
+   * `run`'s item: it may be a repeat of one of them, or depend on it.
+   */
+  private alsoOpen(run: Run): string[] {
+    const state: Partial<Record<RunStatus, string>> = { awaiting_approval: "waiting for approval", queued: "queued", running: "running" };
+    return this.store
+      .listRuns({ jobId: run.jobId, limit: 200 })
+      .filter((other) => other.itemId !== run.itemId && other.id === other.itemId && state[other.status] !== undefined)
+      .slice(0, ALSO_OPEN_MAX)
+      .map((other) => `Run #${other.id} (${state[other.status]}): ${summarizePayload(other.payload) ?? "no payload"}`);
+  }
+
   private sessionFor(run: Run, command: string): { id: string | null; resumed: boolean } {
     if (!supportsSessions(command)) return { id: null, resumed: false };
     // A retry starts over in a fresh checkout, so it must not inherit the failed attempt's conversation.
