@@ -99,6 +99,13 @@ export function chatRoutes(ctx: AppContext): Route[] {
         if (body.decision !== "apply" && body.decision !== "dismiss") throw new HttpError(400, 'Send {"decision": "apply"} or {"decision": "dismiss"}');
         if (action.status !== "proposed") throw new HttpError(409, `This action was already ${action.status}`);
         const outcome = body.decision === "apply" ? await applyAction(action, store, ctx.callApi) : { action: { ...action, status: "dismissed" as const } };
+        if (
+          outcome.action.status === "applied" &&
+          outcome.action.resultRunId !== undefined &&
+          ["run_job", "follow_up", "release", "promote"].includes(outcome.action.type)
+        ) {
+          store.updateRun(outcome.action.resultRunId, { sourceChatId: chat.id });
+        }
         // Re-read: another action of the turn may have been decided meanwhile.
         const actions = store.getTurn(turn.id)!.actions.map((a, i) => (i === Number(index) ? outcome.action : a));
         store.updateTurn(turn.id, { actions });

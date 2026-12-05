@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import { isBuiltinAgent } from "./agents.ts";
 import { MAX_BULK_ITEMS, closableWork, itemHeadCommit, promotableStage } from "./items.ts";
 import { parseVerdict, summarizePayload } from "./report.ts";
-import { NON_WORK_MODES, type ChatAction, type Job, type Run, type Settings, type Store } from "./store.ts";
+import { cronError } from "./scheduler.ts";
+import { DEFAULT_RETRIES, MAX_RETRIES, NON_WORK_MODES, RELEASE_MODES, type ChatAction, type Job, type Run, type Settings, type Store } from "./store.ts";
+import { MAX_INSTRUCTIONS } from "./validate.ts";
 
 /**
  * What a chat's agent may propose. Each action is one call to pi-jobs' own API, made only when the
@@ -83,7 +85,7 @@ interface Definition {
   plan(args: Record<string, unknown>, store: Store): Plan;
   request(args: Record<string, unknown>, store: Store): ApiCall;
   /** What applying did; `secret` goes to the owner's card only. */
-  outcome(response: unknown, args: Record<string, unknown>): { text: string; secret?: string };
+  outcome(response: unknown, args: Record<string, unknown>): { text: string; secret?: string; runId?: number; jobId?: number };
 }
 
 function intArg(args: Record<string, unknown>, name: string): number {
@@ -154,6 +156,97 @@ function jobFields(value: unknown, name: string): Partial<Record<JobField, unkno
   return fields;
 }
 
+/** Synchronous field-limit and consistency checks matching `validateJob`, so invalid cards are caught at proposal time. */
+function checkJobFieldsSync(sent: Partial<Record<JobField, unknown>>, existing: Job | null): void {
+  const body: Record<string, unknown> = existing ? { ...jobBody(existing), ...sent } : { ...sent };
+  const text = (key: string) => (typeof body[key] === "string" ? (body[key] as string).trim() : "");
+  const problems: string[] = [];
+
+  const name = text("name");
+  if (!name) problems.push("name: Name is required");
+  else if (name.length > 80) problems.push("name: Keep the name under 80 characters");
+
+  const kind = existing?.kind ?? (body.kind === undefined ? "agent" : body.kind);
+  if (kind !== "agent" && kind !== "command") problems.push('kind: Use "agent" or "command"');
+  else if (existing && sent.kind !== undefined && sent.kind !== existing.kind) {
+    problems.push("kind: A job's kind can't be changed; create a new job");
+  }
+  const isCommand = kind === "command";
+
+  const command = isCommand ? text("command") : null;
+  if (isCommand && !command) problems.push("command: Say what to run");
+  if (!isCommand && text("command")) problems.push("command: Only command jobs run a command");
+  else if (command && command.length > 4000) problems.push("command: Keep the command under 4,000 characters");
+
+  if (!isCommand && !text("prompt")) problems.push("prompt: Tell the agent what to do");
+
+  if (isCommand) {
+    const agentOnly = ["checkCommand", "watchCommand", "shipCommand", "releaseInstructions", "verifyCommand", "promoteInstructions", "promoteVerifyCommand"] as const;
+    for (const key of agentOnly) if (text(key)) problems.push(`${key}: Command jobs don't use this`);
+    if (body.pushBranch === true) problems.push("pushBranch: Command jobs don't use this");
+    if (body.autoRelease === true) problems.push("autoRelease: Command jobs don't use this");
+    if (body.proposeBeforeApproval === true) problems.push("proposeBeforeApproval: Command jobs don't use this");
+    if (body.agent != null) problems.push("agent: Command jobs don't use an agent");
+  }
+
+  const schedule = text("schedule") || null;
+  const scheduleProblem = schedule ? cronError(schedule) : null;
+  if (scheduleProblem) problems.push(`schedule: ${scheduleProblem}`);
+
+  const timeoutMinutes = Number(body.timeoutMinutes ?? 30);
+  if (!Number.isInteger(timeoutMinutes) || timeoutMinutes < 1 || timeoutMinutes > 1440) {
+    problems.push("timeoutMinutes: Use a whole number of minutes from 1 to 1440");
+  }
+
+  const retries = Number(body.retries ?? DEFAULT_RETRIES);
+  if (!Number.isInteger(retries) || retries < 0 || retries > MAX_RETRIES) {
+    problems.push(`retries: Use a whole number from 0 to ${MAX_RETRIES}`);
+  }
+
+  const watchCommand = text("watchCommand") || null;
+  if (watchCommand && watchCommand.length > 4000) problems.push("watchCommand: Keep the watch command under 4,000 characters");
+
+  const shipCommand = text("shipCommand") || null;
+  if (shipCommand && shipCommand.length > 4000) problems.push("shipCommand: Keep the release script under 4,000 characters");
+
+  const releaseInstructions = text("releaseInstructions") || null;
+  if (releaseInstructions && releaseInstructions.length > MAX_INSTRUCTIONS) {
+    problems.push(`releaseInstructions: Keep the release instructions under ${MAX_INSTRUCTIONS.toLocaleString("en-US")} characters`);
+  }
+  if (releaseInstructions && shipCommand) {
+    problems.push("releaseInstructions: Use release instructions or a release script, not both");
+  }
+
+  const verifyCommand = text("verifyCommand") || null;
+  if (verifyCommand && verifyCommand.length > 4000) problems.push("verifyCommand: Keep the verify command under 4,000 characters");
+  if (verifyCommand && !releaseInstructions && !shipCommand) problems.push("verifyCommand: Add release instructions or a release script first");
+
+  const promoteInstructions = text("promoteInstructions") || null;
+  if (promoteInstructions && promoteInstructions.length > MAX_INSTRUCTIONS) {
+    problems.push(`promoteInstructions: Keep the promote instructions under ${MAX_INSTRUCTIONS.toLocaleString("en-US")} characters`);
+  } else if (promoteInstructions && !releaseInstructions && !shipCommand) {
+    problems.push("promoteInstructions: Add release instructions or a release script first: they release to staging");
+  }
+
+  const promoteVerifyCommand = text("promoteVerifyCommand") || null;
+  if (promoteVerifyCommand && promoteVerifyCommand.length > 4000) {
+    problems.push("promoteVerifyCommand: Keep the verify command under 4,000 characters");
+  }
+  if (promoteVerifyCommand && !promoteInstructions) problems.push("promoteVerifyCommand: Add promote instructions first");
+
+  const checkCommand = text("checkCommand") || null;
+  const autoRelease = body.autoRelease === true;
+  if (autoRelease && !releaseInstructions && !shipCommand) {
+    problems.push("autoRelease: Add release instructions or a release script first");
+  } else if (autoRelease && !checkCommand && (!existing || "autoRelease" in sent || "checkCommand" in sent)) {
+    problems.push("autoRelease: Add a check command first: automatic releases need a passing check");
+  } else if (autoRelease && !verifyCommand && (!existing || "autoRelease" in sent || "verifyCommand" in sent)) {
+    problems.push("autoRelease: Add a verify command first: automatic releases need one that checks the release is live");
+  }
+
+  if (problems.length > 0) throw new ActionError(problems.join("; "));
+}
+
 /** Empty strings and null both mean "none" for a job's optional text fields. */
 const same = (a: unknown, b: unknown) => (a ?? "") === (b ?? "");
 
@@ -196,8 +289,11 @@ function settingsChanges(args: Record<string, unknown>, settings: Settings) {
   for (const [field, after] of [["notifyCommand", notifyCommand], ["publicUrl", publicUrl]] as const) {
     if (after === undefined) continue;
     if (after !== null && typeof after !== "string") throw new ActionError(`${field} must be a string or null`);
-    if ((after || null) !== settings[field]) changes.push({ field, before: settings[field], after: after || null });
-    next[field] = (after as string | null) || null;
+    const cleaned = after ? after.trim() || null : null;
+    if (field === "notifyCommand" && cleaned && cleaned.length > 4000) throw new ActionError("notifyCommand: Keep the notify command under 4,000 characters");
+    if (field === "publicUrl" && cleaned && !/^https?:\/\/[^\s]+$/.test(cleaned)) throw new ActionError("publicUrl: Use an http:// or https:// address");
+    if (cleaned !== settings[field]) changes.push({ field, before: settings[field], after: cleaned });
+    next[field] = cleaned;
   }
   if (agents !== undefined) {
     if (!agents || typeof agents !== "object" || Array.isArray(agents)) throw new ActionError("agents must map agent ids to {command} (or null to remove one)");
@@ -269,6 +365,7 @@ const DEFINITIONS: Record<string, Definition> = {
     help: `create_job {"job": {name, repoPath, prompt, ...optional job fields}}: a new agent job; or {"job": {name, "kind": "command", repoPath (any directory), command (a shell command), ...}} for a job that runs the command on its triggers without an agent (no baseRef, prompt, agent, checkCommand, watchCommand, pushBranch or release fields; it has no follow-ups). Job fields: ${JOB_FIELDS.join(", ")}.`,
     plan(args) {
       const fields = jobFields(args.job, "job");
+      checkJobFieldsSync(fields, null);
       const changed = JOB_FIELDS.filter((field) => fields[field] !== undefined);
       return {
         title: `Create job "${String(fields.name ?? "")}"`,
@@ -281,7 +378,7 @@ const DEFINITIONS: Record<string, Definition> = {
     request: (args) => ({ method: "POST", path: "/api/jobs", body: jobFields(args.job, "job") }),
     outcome: (response) => {
       const job = response as Job;
-      return { text: `Created job #${job.id} "${job.name}"` };
+      return { text: `Created job #${job.id} "${job.name}"`, jobId: job.id };
     },
   },
   update_job: {
@@ -289,6 +386,7 @@ const DEFINITIONS: Record<string, Definition> = {
     plan(args, store) {
       const job = findJob(args, store);
       const fields = jobFields(args.changes, "changes");
+      checkJobFieldsSync(fields, job);
       const before = jobBody(job);
       const changed = JOB_FIELDS.filter((field) => fields[field] !== undefined && !same(before[field], fields[field]));
       if (changed.length === 0) throw new ActionError(`${label(job)} already has these settings`);
@@ -305,7 +403,7 @@ const DEFINITIONS: Record<string, Definition> = {
     },
     outcome: (response) => {
       const job = response as Job;
-      return { text: `Saved job #${job.id} "${job.name}"` };
+      return { text: `Saved job #${job.id} "${job.name}"`, jobId: job.id };
     },
   },
   delete_job: {
@@ -324,7 +422,10 @@ const DEFINITIONS: Record<string, Definition> = {
       return { title: `Run ${label(job)} now`, changes: [], risky: false, basis: null };
     },
     request: (args, store) => ({ method: "POST", path: `/api/jobs/${findJob(args, store).id}/run` }),
-    outcome: (response) => ({ text: `Started run #${(response as Run).id}` }),
+    outcome: (response) => {
+      const run = response as Run;
+      return { text: `Started run #${run.id}`, runId: run.id, jobId: run.jobId };
+    },
   },
   check_watch: {
     help: `check_watch {"jobId"}: run a watch job's watch command now.`,
@@ -350,7 +451,12 @@ const DEFINITIONS: Record<string, Definition> = {
     help: `follow_up {"runId", "instructions", "mode"?: "ask"}: continue an item (any of its runs) with a message, as the owner would: its agent answers a question or makes the changes asked for. "mode": "ask" keeps it to an answer, with no changes.`,
     plan(args, store) {
       const run = findRun(args, store);
+      const job = store.getJob(run.jobId);
+      if (job?.kind === "command" || run.mode === "command") throw new ActionError("A command job's runs have no agent to follow up with");
       if (typeof args.instructions !== "string" || !args.instructions.trim()) throw new ActionError("instructions must say what the agent should do");
+      if (args.instructions.trim().length > MAX_INSTRUCTIONS) {
+        throw new ActionError(`instructions: Keep it under ${MAX_INSTRUCTIONS.toLocaleString("en-US")} characters`);
+      }
       const mode = args.mode ?? "change";
       if (mode !== "change" && mode !== "ask") throw new ActionError('mode must be "change" or "ask"');
       return {
@@ -365,7 +471,10 @@ const DEFINITIONS: Record<string, Definition> = {
       const latest = store.itemRuns(findRun(args, store).itemId).at(-1)!;
       return { method: "POST", path: `/api/runs/${latest.id}/follow-up`, body: { instructions: args.instructions, mode: args.mode ?? "change" } };
     },
-    outcome: (response) => ({ text: `Started run #${(response as Run).id}` }),
+    outcome: (response) => {
+      const run = response as Run;
+      return { text: `Started run #${run.id}`, runId: run.id, jobId: run.jobId };
+    },
   },
   approve_run: {
     help: `approve_run {"runId"}: approve a run waiting for approval.`,
@@ -375,7 +484,10 @@ const DEFINITIONS: Record<string, Definition> = {
       return { title: `Approve ${runLabel(run, store)}`, changes: [], risky: false, basis: null };
     },
     request: (args, store) => ({ method: "POST", path: `/api/runs/${findRun(args, store).id}/approve` }),
-    outcome: (response) => ({ text: `Approved run #${(response as Run).id}` }),
+    outcome: (response) => {
+      const run = response as Run;
+      return { text: `Approved run #${run.id}`, runId: run.id, jobId: run.jobId };
+    },
   },
   cancel_run: {
     help: `cancel_run {"runId"}: dismiss a run waiting for approval, cancel a queued one or stop a running one.`,
@@ -409,7 +521,10 @@ const DEFINITIONS: Record<string, Definition> = {
       const head = itemHeadCommit(store.itemRuns(run.itemId));
       return { method: "POST", path: `/api/runs/${run.id}/release`, body: head ? { expectedHead: head } : {} };
     },
-    outcome: (response) => ({ text: `Started release run #${(response as Run).id}` }),
+    outcome: (response) => {
+      const run = response as Run;
+      return { text: `Started release run #${run.id}`, runId: run.id, jobId: run.jobId };
+    },
   },
   promote: {
     help: `promote {"runId"}: promote an item released to staging (any run of the item) to production: the job's agent follows its promote instructions with the staged commit.`,
@@ -432,7 +547,41 @@ const DEFINITIONS: Record<string, Definition> = {
       const head = promotableStage(store.itemRuns(run.itemId))?.headCommit;
       return { method: "POST", path: `/api/runs/${run.id}/promote`, body: head ? { expectedHead: head } : {} };
     },
-    outcome: (response) => ({ text: `Started promotion run #${(response as Run).id}` }),
+    outcome: (response) => {
+      const run = response as Run;
+      return { text: `Started promotion run #${run.id}`, runId: run.id, jobId: run.jobId };
+    },
+  },
+  reverify_run: {
+    help: `reverify_run {"runId", "manual"?: true}: re-run a partly-released item's verify command to see whether what was still to ship has now gone out (or "manual": true to mark it released directly when there is no verify command).`,
+    plan(args, store) {
+      const run = findRun(args, store);
+      const manual = boolArg(args, "manual", false);
+      const target =
+        RELEASE_MODES.includes(run.mode) && run.status === "succeeded" && run.stage !== "staging"
+          ? run
+          : [...store.itemRuns(run.itemId)].reverse().find((r) => RELEASE_MODES.includes(r.mode) && r.status === "succeeded" && r.stage !== "staging");
+      if (!target) throw new ActionError(`Run #${run.id}'s item has no succeeded release to re-verify`);
+      const job = store.getJob(target.jobId);
+      const verifyCmd = target.stage === "production" ? job?.promoteVerifyCommand : job?.verifyCommand;
+      if (!manual && !verifyCmd) throw new ActionError("This job has no verify command; pass manual: true to mark it released directly");
+      return {
+        title: manual ? `Mark ${runLabel(target, store)}'s item fully released` : `Re-verify release of ${runLabel(target, store)}'s item`,
+        changes: [],
+        risky: false,
+        basis: null,
+      };
+    },
+    request(args, store) {
+      const run = findRun(args, store);
+      return { method: "POST", path: `/api/runs/${run.id}/reverify`, body: boolArg(args, "manual", false) ? { manual: true } : {} };
+    },
+    outcome: (response) => {
+      const res = response as { run: Run; stillToShip: string[]; error: string | null };
+      if (res.error) return { text: `Re-verify failed: ${res.error}`, runId: res.run.id, jobId: res.run.jobId };
+      if (res.stillToShip.length === 0) return { text: `Verified run #${res.run.id} as fully released`, runId: res.run.id, jobId: res.run.jobId };
+      return { text: `Still to ship: ${res.stillToShip.join("; ")}`, runId: res.run.id, jobId: res.run.jobId };
+    },
   },
   close_item: {
     help: `close_item {"runId", "closed": true | false}: close an item without merging, or reopen it.`,
@@ -596,8 +745,18 @@ export async function applyAction(action: ChatAction, store: Store, callApi: Cal
     const now = definition.plan(action.args, store);
     if (now.basis !== action.basis) throw new ActionError("Its target changed since this was proposed; ask again for an up-to-date proposal");
     const response = await callApi(definition.request(action.args, store));
-    const { text, secret } = definition.outcome(response, action.args);
-    return { action: { ...action, status: "applied", result: text, error: null }, ...(secret ? { secret } : {}) };
+    const { text, secret, runId, jobId } = definition.outcome(response, action.args);
+    return {
+      action: {
+        ...action,
+        status: "applied",
+        result: text,
+        ...(runId !== undefined ? { resultRunId: runId } : {}),
+        ...(jobId !== undefined ? { resultJobId: jobId } : {}),
+        error: null,
+      },
+      ...(secret ? { secret } : {}),
+    };
   } catch (error) {
     return { action: { ...action, status: "failed", error: errorText(error) } };
   }

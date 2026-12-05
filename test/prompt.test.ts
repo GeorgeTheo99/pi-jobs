@@ -109,3 +109,30 @@ test("a release is told who started it and what pi-jobs checks afterwards", asyn
     await ctx.cleanup();
   }
 });
+
+test("mergeStillToShip deduplicates matching targets and keeps verify output authoritative", async () => {
+  const { mergeStillToShip } = await import("../src/prompt.ts");
+  assert.deepEqual(
+    mergeStillToShip(
+      ["Mac package. The current package (Myai 0.5.9) doesn't have the fix.", "TestFlight build: iOS changed"],
+      ["Mac package (Myai 0.5.9 doesn't have f5171bd; publish-myai.sh releases the next one)"],
+    ),
+    [
+      "Mac package (Myai 0.5.9 doesn't have f5171bd; publish-myai.sh releases the next one)",
+      "TestFlight build: iOS changed",
+    ],
+  );
+});
+
+test("first-look prompt warns against guessing past unread evidence", async () => {
+  const ctx = setup();
+  try {
+    const job = ctx.store.createJob(ctx.jobInput({ approveRuns: true, proposeBeforeApproval: true }), null);
+    const waiting = ctx.store.createRun(job.id, "watch", "pi", '{"description":"Should see attachments"}', "awaiting_approval");
+    const proposal = ctx.store.createProposal(waiting, "pi", "watch");
+    const prompt = buildPrompt(job, proposal, null, COMMIT);
+    assert.match(prompt, /if you couldn't read the underlying message, log or record/);
+  } finally {
+    await ctx.cleanup();
+  }
+});

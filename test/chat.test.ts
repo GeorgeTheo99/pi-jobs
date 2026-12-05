@@ -416,7 +416,7 @@ test("with Pi, a chat's turns continue one session and are told what became of t
   assert.equal(calls[0]![1], calls[1]![1], "in the chat's own directory");
   assert.match(calls[0]![2]!, /^chat-turn-\d+$/, "marked as inside pi-jobs, so Pi's jobs_* tools stay off");
   const second = readFileSync(path.join(app.chats.chatDir(chat.id), "prompt-2.txt"), "utf8");
-  assert.match(second, /This continues your conversation/);
+  assert.match(second, /Continuing pi-jobs chat #\d+/);
   assert.doesNotMatch(second, /The conversation so far/);
   assert.match(second, /What happened to the actions you proposed in your last reply:\n- Pause job #\d+ "Paused soon": dismissed by the owner/);
 });
@@ -509,4 +509,56 @@ test("with Pi, a directory session keeps one session in cwd, sets PI_JOBS_WEB_UI
   assert.equal(turn3.status, "failed");
   assert.match(turn3.error ?? "", /Directory no longer exists/);
   assert.equal(existsSync(workDir), false);
+});
+
+test("chat action pre-validation catches field limits early and applied actions link runs, jobs and chats both ways", async (t) => {
+  const app = await startApp(t);
+  const job = (await app.call("POST", "/api/jobs", { name: "Build", kind: "command", command: "true", repoPath: app.root })).json;
+  const agentJob = (await app.call("POST", "/api/jobs", { name: "Triage", repoPath: app.repo, prompt: "Check", approveRuns: true, proposeBeforeApproval: true })).json;
+  const tooLong = "x".repeat(4001);
+
+  const created = await app.call("POST", "/api/chats", {
+    jobId: job.id,
+    message: actions([
+      { type: "update_job", jobId: agentJob.id, changes: { watchCommand: tooLong } },
+      { type: "update_job", jobId: agentJob.id, changes: { autoRelease: true } },
+      { type: "update_job", jobId: job.id, summary: "Run echo ok.", changes: { command: "echo ok" } },
+      { type: "run_job", jobId: job.id, summary: "Run Build now." },
+    ]),
+  });
+  const turn = await app.replied(created.json.turns[0].id);
+  assert.equal(turn.actions[0]!.status, "invalid");
+  assert.match(turn.actions[0]!.error ?? "", /watchCommand: Keep the watch command under 4,000 characters/);
+  assert.equal(turn.actions[1]!.status, "invalid");
+  assert.match(turn.actions[1]!.error ?? "", /autoRelease:/);
+  assert.equal(turn.actions[2]!.status, "proposed");
+  assert.equal(turn.actions[3]!.status, "proposed");
+
+  // Enriched state snapshot includes proposeBeforeApproval and settings.notifyCommand / publicUrl.
+  const prompt = readFileSync(path.join(app.chats.chatDir(created.json.id), "prompt-1.txt"), "utf8");
+  const state = JSON.parse(prompt.slice(prompt.indexOf("```json\n") + 8, prompt.lastIndexOf("\n```")));
+  assert.equal("notifyCommand" in state.settings, true);
+  assert.equal("publicUrl" in state.settings, true);
+  const triageState = state.jobs.find((j: { id: number }) => j.id === agentJob.id);
+  assert.equal(triageState.proposeBeforeApproval, true);
+  assert.equal("verifyCommand" in triageState, true);
+
+  // Applying update_job + run_job records structured IDs and links the job and run back to the chat.
+  const url = (index: number) => `/api/chats/${created.json.id}/turns/${turn.id}/actions/${index}`;
+  const updated = await app.call("POST", url(2), { decision: "apply" });
+  assert.equal(updated.json.action.resultJobId, job.id);
+  const started = await app.call("POST", url(3), { decision: "apply" });
+  const startedRunId = started.json.action.resultRunId as number;
+  assert.ok(Number.isInteger(startedRunId));
+  await waitForFinish(app.runner, startedRunId);
+
+  const jobDetail = (await app.call("GET", `/api/jobs/${job.id}`)).json;
+  assert.equal(jobDetail.chats.length, 1);
+  assert.equal(jobDetail.chats[0].id, created.json.id);
+  assert.ok(jobDetail.chats[0].actions.some((a: string) => a.includes("command")));
+
+  const itemDetail = (await app.call("GET", `/api/runs/${startedRunId}/item`)).json;
+  assert.equal(itemDetail.runs[0].sourceChatId, created.json.id);
+  assert.equal(itemDetail.chats.length, 1);
+  assert.equal(itemDetail.chats[0].id, created.json.id);
 });

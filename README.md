@@ -211,7 +211,11 @@ package's update feed, an app build) reports against `PI_JOBS_RELEASE_COMMIT`. B
 - **Still to ship.** A release's report or its verify command's output can list what doesn't have the
   change yet, one `Still to ship: <what and why>` line each (a package built from an older commit,
   say). The release succeeds, and the item is **Partly released**, with those lines on its page and
-  in the notification. Ship them separately (a package release job, say).
+  in the notification. Ship them separately (a package release job, say). When another command or
+  release run on the same repository succeeds, pi-jobs automatically re-runs the partly-released
+  item's verify command and marks it **Released** (linked to the run that completed it) once nothing
+  is left to ship. You can also re-check or mark it released directly from its page
+  (`POST /api/runs/<id>/reverify`, with `{"manual": true}` when there is no verify command).
 
 - **What you approve.** The item's page shows a **Release** section after its changes: the commit
   that goes out, its size, how far `origin/<base>` has moved since and whether it merges cleanly
@@ -290,10 +294,11 @@ item starts one with that context, and **Ask about it** on the Inbox opens one
   repositories, and ends its reply with the changes it proposes. Each change is a card; nothing
   happens until you **Apply** it.
 - **Cards are API calls.** Applying a card makes the same request as the matching button, with the
-  same validation: create, change, pause or delete a job, Run now, check a watch, send a
-  message on an item, approve, dismiss, cancel, release, promote, close (one item, or many with one card that lists them) or mark replied, change Settings
+  same validation (field limits and rules are checked when the card is planned too): create, change, pause or delete a job, Run now, check a watch, send a
+  message on an item, approve, dismiss, cancel, release, promote, re-verify a partial release, close (one item, or many with one card that lists them) or mark replied, change Settings
   (agent commands and added agents too), create or revoke an API token, replace a webhook token. A card says what
-  it does and shows the exact old and new value of every field it changes. If its job or the
+  it does and shows the exact old and new value of every field it changes, and links to any run or
+  job it created or changed; job and item pages link back to the chats that touched them. If its job or the
   settings changed since it was proposed, applying it fails and asks for a fresh proposal.
 - **Review carefully.** Cards that set commands (check, watch, release, verify, notify, agent), release or promote instructions or
   automatic release, push branches, turn on a webhook, move a job to another repository, release, promote,

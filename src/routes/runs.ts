@@ -1,7 +1,7 @@
 import { stat } from "node:fs/promises";
 import { HttpError, intParam, readChunk, readJson } from "../http.ts";
 import { MAX_BULK_ITEMS, WAITING_STATES, closableWork, itemView, listItems, listRunView, runView } from "../items.ts";
-import { ACTIVE_STATUSES, type Run } from "../store.ts";
+import { ACTIVE_STATUSES, RELEASE_MODES, type Run } from "../store.ts";
 import { MAX_INSTRUCTIONS } from "../validate.ts";
 import type { AppContext, Route } from "./context.ts";
 
@@ -242,6 +242,25 @@ export function runRoutes(ctx: AppContext): Route[] {
     ],
     [
       "POST",
+      /^\/api\/runs\/(\d+)\/reverify$/,
+      async (req, [id]) => {
+        const run = ctx.findRun(id);
+        const body = await readJson(req);
+        if (body.manual !== undefined && typeof body.manual !== "boolean") {
+          throw new HttpError(400, 'Send {"manual": true} or {}');
+        }
+        // Act on the item's newest succeeded non-staging release, whether called with the item's root or release run.
+        const target =
+          RELEASE_MODES.includes(run.mode) && run.status === "succeeded" && run.stage !== "staging"
+            ? run
+            : [...store.itemRuns(run.itemId)].reverse().find((r) => RELEASE_MODES.includes(r.mode) && r.status === "succeeded" && r.stage !== "staging");
+        if (!target) throw new HttpError(409, "This item has no succeeded release to re-verify");
+        const result = await runner.reverify(target, { manual: body.manual === true });
+        return { ...result, item: await itemOf(target) };
+      },
+    ],
+    [
+      "POST",
       /^\/api\/runs\/(\d+)\/cancel$/,
       async (_req, [id]) => {
         const run = runner.cancel(Number(id));
@@ -251,14 +270,26 @@ export function runRoutes(ctx: AppContext): Route[] {
     ],
   ];
 
-  /** A run's item, with every run's full report. */
+  /** A run's item, with every run's full report, related chats, and any partial releases this item's runs verified. */
   async function itemOf(run: Run) {
     const runs = store.itemRuns(run.itemId);
     const merged = await runner.repos.mergedRuns(runs);
-    return itemView(
-      runs.map((r) => runView(r, merged.has(r.id), runner.waitReason(r))),
-      store.getJob(run.jobId),
-      store.succeededItems().get(run.jobId) ?? null,
+    const verifiedReleases = runs.flatMap((r) =>
+      store.verifiedByRun(r.id).map((v) => ({
+        runId: v.id,
+        itemId: v.itemId,
+        jobId: v.jobId,
+        jobName: store.getJob(v.jobId)?.name ?? `Job #${v.jobId}`,
+      })),
     );
+    return {
+      ...itemView(
+        runs.map((r) => runView(r, merged.has(r.id), runner.waitReason(r))),
+        store.getJob(run.jobId),
+        store.succeededItems().get(run.jobId) ?? null,
+      ),
+      chats: store.chatsForItem(run.itemId),
+      verifiedReleases,
+    };
   }
 }

@@ -1,4 +1,4 @@
-import { isReleaseMode, type ItemData, type ItemState, type Run, type Verdict } from "./api";
+import { isReleaseMode, type ItemData, type ItemState, type RelatedChat, type Run, type Verdict, type VerifiedReleaseLink } from "./api";
 import { summarizePayload } from "./format";
 
 export type { ItemState } from "./api";
@@ -26,6 +26,10 @@ export interface Item {
   canRelease: boolean;
   /** Approve & promote can start now. */
   canPromote: boolean;
+  /** Chats connected to this item (on single-item responses). */
+  chats?: RelatedChat[];
+  /** Partial releases verified as fully shipped after one of this item's runs succeeded. */
+  verifiedReleases?: VerifiedReleaseLink[];
 }
 
 export const ITEM_STATE_LABELS: Record<ItemState, string> = {
@@ -58,6 +62,8 @@ export function toItem(data: ItemData): Item {
     replied: data.replied,
     canRelease: data.canRelease,
     canPromote: data.canPromote,
+    chats: data.chats,
+    verifiedReleases: data.verifiedReleases,
   };
 }
 

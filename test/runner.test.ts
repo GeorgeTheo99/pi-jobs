@@ -303,7 +303,7 @@ test("on a Mac that just woke, runs and watch checks wait until it has stayed aw
   assert.ok(Date.parse(run.startedAt!) - Date.parse(run.createdAt) >= 900, "it started before the Mac had stayed awake");
   const { runs } = await check.watch;
   assert.equal(runs.length, 1, "the check ran once the Mac was awake to stay");
-  if (runs[0]!.status !== "succeeded") await waitForFinish(ctx.runner, runs[0]!.id);
+  if (ctx.store.getRun(runs[0]!.id)?.status !== "succeeded") await waitForFinish(ctx.runner, runs[0]!.id);
 });
 
 test("telling a process to stop again replaces the first escalation instead of leaving it to fire", async (t) => {
@@ -1332,6 +1332,58 @@ test("stillToShip reads a release's Still to ship lines", async () => {
   const { stillToShip } = await import("../src/prompt.ts");
   assert.deepEqual(stillToShip("Released\n- **Still to ship:** Mac package 0.5.2\nStill to ship: none\nstill to ship: TestFlight build"), ["Mac package 0.5.2", "TestFlight build"]);
   assert.deepEqual(stillToShip("Released\nnothing left"), []);
+});
+
+test("a partial release is automatically re-verified and marked Released when another job on the same repo finishes shipping", async (t) => {
+  const ctx = setup();
+  t.after(ctx.cleanup);
+  const remote = path.join(ctx.root, "remote.git");
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
+  git(ctx.repo, "remote", "add", "origin", remote);
+  git(ctx.repo, "push", "-q", "origin", "main");
+  const record = path.join(ctx.root, "release.json");
+  const shippedFlag = path.join(ctx.root, "pkg-shipped");
+  const verifyCommand = `if [ -f "${shippedFlag}" ]; then echo "All shipped"; else echo "Still to ship: Mac package (0.5.9 is older)"; fi`;
+  const triage = ctx.store.createJob(ctx.jobInput({ name: "Triage", releaseInstructions: "Release it", verifyCommand }), null);
+  const pkgJob = ctx.store.createJob(
+    ctx.jobInput({ name: "Mac release", kind: "command", command: `touch "${shippedFlag}"`, repoPath: ctx.repo, baseRef: "", prompt: "" }),
+    null,
+  );
+
+  ctx.useFakeAgent("commit");
+  const started = ctx.runner.trigger(triage, "manual");
+  assert.ok("run" in started);
+  const changed = await waitForFinish(ctx.runner, started.run.id);
+  ctx.useFakeAgent(`release:${record}`);
+  const released = await waitForFinish(ctx.runner, (await ctx.runner.release(changed)).id);
+  assert.equal(released.status, "succeeded");
+  assert.equal(released.stillToShip, "Mac package (0.5.9 is older)");
+  assert.equal(itemView(ctx.store.itemRuns(changed.itemId).map((r) => runView(r, false)), triage).state, "partial");
+
+  // Running the Mac release command job on the same repo triggers automatic re-verification of the partial release.
+  const reverified = new Promise<void>((resolve) => {
+    const onReverified = (res: { run: { id: number } }) => {
+      if (res.run.id !== released.id) return;
+      ctx.runner.off("reverified", onReverified);
+      resolve();
+    };
+    ctx.runner.on("reverified", onReverified);
+  });
+  const pkgRun = ctx.runner.trigger(pkgJob, "manual");
+  assert.ok("run" in pkgRun);
+  const finishedPkg = await waitForFinish(ctx.runner, pkgRun.run.id);
+  assert.equal(finishedPkg.status, "succeeded");
+  await reverified;
+
+  const updated = ctx.store.getRun(released.id)!;
+  assert.equal(updated.stillToShip, null);
+  assert.ok(updated.verifiedAt !== null);
+  assert.equal(updated.verifiedByRunId, finishedPkg.id);
+  assert.equal(itemView(ctx.store.itemRuns(changed.itemId).map((r) => runView(r, false)), triage).state, "released");
+  assert.deepEqual(
+    ctx.store.verifiedByRun(finishedPkg.id).map((r) => r.id),
+    [released.id],
+  );
 });
 
 test("releaseOutcome reads the report's Released line", async () => {

@@ -1,5 +1,6 @@
 import { Check, ChevronRight, ShieldAlert, X } from "lucide-react";
 import { Fragment, useMemo, useState } from "react";
+import { Link, useInRouterContext } from "react-router-dom";
 import { CopyButton } from "@/components/ui";
 import { agentLabel, type ChatAction } from "@/lib/api";
 import { diffLines } from "@/lib/diff";
@@ -272,6 +273,28 @@ function ExpandableChange({
   );
 }
 
+function ActionResult({ action }: { action: ChatAction }) {
+  const inRouter = useInRouterContext();
+  if (!action.result) return null;
+  const runId = action.resultRunId ?? (/\brun #(\d+)\b/.exec(action.result)?.[1] ? Number(/\brun #(\d+)\b/.exec(action.result)![1]) : undefined);
+  const jobId =
+    runId === undefined
+      ? (action.resultJobId ?? (/\bjob #(\d+)\b/.exec(action.result)?.[1] ? Number(/\bjob #(\d+)\b/.exec(action.result)![1]) : undefined))
+      : undefined;
+  const to = runId !== undefined ? `/runs/${runId}` : jobId !== undefined ? `/jobs/${jobId}` : null;
+  const linkLabel = runId !== undefined ? `Open run #${runId}` : jobId !== undefined ? `Open job #${jobId}` : null;
+  return (
+    <p className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[13px] text-green">
+      <span>{action.result}</span>
+      {to && linkLabel && inRouter && (
+        <Link to={to} className="text-[12px] font-semibold text-bone underline decoration-steel hover:text-amber hover:decoration-amber">
+          {linkLabel} →
+        </Link>
+      )}
+    </p>
+  );
+}
+
 /**
  * One proposed change: human-readable summary and fields by default, with one-click expansion
  * for diffs and full code/instructions. Risky ones are marked for a careful read.
@@ -389,7 +412,7 @@ export function ActionCard({
         </div>
       )}
 
-      {action.result && <p className="text-[13px] text-green">{action.result}</p>}
+      <ActionResult action={action} />
       {action.error && <p className="text-[13px] text-red">{action.error}</p>}
       {secret && (
         <div className="grid gap-1.5 rounded-[8px] border border-amber/50 px-3 py-2">

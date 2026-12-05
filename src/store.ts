@@ -146,6 +146,12 @@ export interface Run {
   pushedTo: string | null;
   /** What a release left for later, by its report's or verify command's "Still to ship:" lines; null when nothing. */
   stillToShip: string | null;
+  /** When a partial release was later re-verified (or marked) as fully shipped; null otherwise. */
+  verifiedAt: string | null;
+  /** Another run whose completion triggered the re-verification that cleared `stillToShip`; null otherwise. */
+  verifiedByRunId: number | null;
+  /** Chat whose applied action started this run; null for runs not started from Chat. */
+  sourceChatId: number | null;
   /** When a scheduled run was originally due to fire (before a sleep/downtime delay); null for non-scheduled runs. */
   scheduledFor: string | null;
   /** True when a scheduled run caught up after the Mac was asleep or the server was down. */
@@ -208,7 +214,20 @@ export interface ChatAction {
   status: ChatActionStatus;
   /** What applying it did, without secrets. */
   result: string | null;
+  /** Run created or started by applying this action, when applicable. */
+  resultRunId?: number;
+  /** Job created or changed by applying this action, when applicable. */
+  resultJobId?: number;
   error: string | null;
+}
+
+/** A chat connected to a job or item (started from it, or applied actions touching it). */
+export interface RelatedChat {
+  id: number;
+  title: string;
+  updatedAt: string;
+  /** Applied actions from this chat that touched the target job or item. */
+  actions: string[];
 }
 
 /** One message from the owner and the agent's reply, with the actions it proposed. */
@@ -395,6 +414,9 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ["runs", "auto_release_note", "TEXT"],
   ["jobs", "propose_before_approval", "INTEGER NOT NULL DEFAULT 0"],
   ["chats", "cwd", "TEXT"],
+  ["runs", "verified_at", "TEXT"],
+  ["runs", "verified_by_run_id", "INTEGER"],
+  ["runs", "source_chat_id", "INTEGER"],
 ];
 
 type Row = Record<string, SQLInputValue>;
@@ -418,6 +440,9 @@ const RUN_COLUMNS: Record<keyof RunPatch, string> = {
   checkStatus: "check_status",
   pushedTo: "pushed_to",
   stillToShip: "still_to_ship",
+  verifiedAt: "verified_at",
+  verifiedByRunId: "verified_by_run_id",
+  sourceChatId: "source_chat_id",
   scheduledFor: "scheduled_for",
   caughtUp: "caught_up",
   delayedReason: "delayed_reason",
@@ -549,6 +574,9 @@ function toRun(row: Row): Run {
     checkStatus: row.check_status as Run["checkStatus"],
     pushedTo: (row.pushed_to as string | null) ?? null,
     stillToShip: (row.still_to_ship as string | null) ?? null,
+    verifiedAt: (row.verified_at as string | null) ?? null,
+    verifiedByRunId: num(row.verified_by_run_id),
+    sourceChatId: num(row.source_chat_id),
     scheduledFor: (row.scheduled_for as string | null) ?? null,
     caughtUp: row.caught_up === 1,
     delayedReason: (row.delayed_reason as string | null) ?? null,
@@ -1039,6 +1067,94 @@ export class Store {
       .prepare("SELECT * FROM runs WHERE mode = 'release' AND status = 'failed' AND error = ? AND finished_at >= ? ORDER BY id")
       .all(INTERRUPTED, since)
       .map((r) => toRun(r as Row));
+  }
+
+  /**
+   * Succeeded non-staging release runs that still have items left to ship and remain the latest
+   * work of their item (newest first, capped at 50).
+   */
+  partialReleases(limit = 50): Run[] {
+    const candidates = this.db
+      .prepare(
+        `SELECT * FROM runs
+         WHERE mode IN ('release', 'ship') AND status = 'succeeded' AND (stage IS NULL OR stage != 'staging') AND still_to_ship IS NOT NULL
+         ORDER BY id DESC LIMIT ?`,
+      )
+      .all(limit)
+      .map((r) => toRun(r as Row));
+    return candidates.filter((run) => {
+      const work = this.itemRuns(run.itemId).filter((r) => !NON_WORK_MODES.includes(r.mode));
+      return work.at(-1)?.id === run.id;
+    });
+  }
+
+  /** Release runs whose partial `stillToShip` state was cleared after `runId` completed. */
+  verifiedByRun(runId: number): Run[] {
+    return this.db
+      .prepare("SELECT * FROM runs WHERE verified_by_run_id = ? ORDER BY id DESC")
+      .all(runId)
+      .map((r) => toRun(r as Row));
+  }
+
+  /** Chats connected to an item: started from any of its runs, started one of its runs, or applied actions touching it. */
+  chatsForItem(itemId: number, limit = 10): RelatedChat[] {
+    const runs = this.itemRuns(itemId);
+    const runIds = new Set(runs.map((r) => r.id));
+    const sourceChats = new Set(runs.map((r) => r.sourceChatId).filter((id): id is number => id !== null));
+    const related: RelatedChat[] = [];
+    for (const chat of this.listChats(100)) {
+      if (chat.cwd !== null) continue;
+      const direct = (chat.runId !== null && runIds.has(chat.runId)) || sourceChats.has(chat.id);
+      const actions: string[] = [];
+      for (const turn of this.chatTurns(chat.id)) {
+        for (const action of turn.actions) {
+          if (action.status !== "applied") continue;
+          const touches =
+            (action.resultRunId !== undefined && runIds.has(action.resultRunId)) ||
+            (typeof action.args.runId === "number" && runIds.has(action.args.runId)) ||
+            (Array.isArray(action.args.runIds) && action.args.runIds.some((id) => typeof id === "number" && runIds.has(id))) ||
+            (action.result !== null && [...runIds].some((id) => new RegExp(`\\brun #${id}\\b`).test(action.result!)));
+          if (touches) actions.push(action.result ?? action.title);
+        }
+      }
+      if (direct || actions.length > 0) {
+        related.push({ id: chat.id, title: chat.title, updatedAt: chat.updatedAt, actions });
+        if (related.length >= limit) break;
+      }
+    }
+    return related;
+  }
+
+  /** Chats connected to a job: scoped to the job or one of its runs, or applied actions creating/changing/running it. */
+  chatsForJob(jobId: number, limit = 10): RelatedChat[] {
+    const runIds = new Set(this.runIdsForJob(jobId));
+    const related: RelatedChat[] = [];
+    for (const chat of this.listChats(100)) {
+      if (chat.cwd !== null) continue;
+      const direct = chat.jobId === jobId || (chat.runId !== null && runIds.has(chat.runId));
+      const actions: string[] = [];
+      for (const turn of this.chatTurns(chat.id)) {
+        for (const action of turn.actions) {
+          if (action.status !== "applied") continue;
+          const touches =
+            action.resultJobId === jobId ||
+            action.args.jobId === jobId ||
+            (action.resultRunId !== undefined && runIds.has(action.resultRunId)) ||
+            (typeof action.args.runId === "number" && runIds.has(action.args.runId)) ||
+            (action.result !== null &&
+              (new RegExp(`\\bjob #${jobId}\\b`).test(action.result) || [...runIds].some((id) => new RegExp(`\\brun #${id}\\b`).test(action.result!))));
+          if (touches) {
+            const label = action.type === "update_job" ? action.title : (action.result ?? action.title);
+            actions.push(label);
+          }
+        }
+      }
+      if (direct || actions.length > 0) {
+        related.push({ id: chat.id, title: chat.title, updatedAt: chat.updatedAt, actions });
+        if (related.length >= limit) break;
+      }
+    }
+    return related;
   }
 
   /** Runs that were mid-flight when the server stopped cannot be resumed; returns them, now failed. */

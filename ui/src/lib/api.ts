@@ -40,6 +40,22 @@ export interface PromotePreview {
   verifyCommand: string | null;
 }
 
+/** A chat connected to a job or item (started from it, or applied actions touching it). */
+export interface RelatedChat {
+  id: number;
+  title: string;
+  updatedAt: string;
+  actions: string[];
+}
+
+/** A partial release that was verified as fully shipped after one of this item's runs succeeded. */
+export interface VerifiedReleaseLink {
+  runId: number;
+  itemId: number;
+  jobId: number;
+  jobName: string;
+}
+
 /** An item as the server sends it: its runs (oldest first) and what it needs next. */
 export interface ItemData {
   id: number;
@@ -52,6 +68,8 @@ export interface ItemData {
   replied: boolean;
   canRelease: boolean;
   canPromote: boolean;
+  chats?: RelatedChat[];
+  verifiedReleases?: VerifiedReleaseLink[];
 }
 export type Trigger = "manual" | "schedule" | "webhook" | "watch";
 /**
@@ -139,6 +157,12 @@ export interface Run {
   pushedTo: string | null;
   /** What a release left for later (its "Still to ship:" lines, one a line); null when nothing. */
   stillToShip: string | null;
+  /** When a partial release was later verified (or marked) as fully shipped; null otherwise. */
+  verifiedAt?: string | null;
+  /** Another run whose completion triggered the re-verification that cleared `stillToShip`. */
+  verifiedByRunId?: number | null;
+  /** Chat whose applied action started this run; null otherwise. */
+  sourceChatId?: number | null;
   /** When a scheduled run was originally due before a sleep/downtime delay. */
   scheduledFor?: string | null;
   /** True when a scheduled run caught up after sleep or downtime. */
@@ -197,6 +221,8 @@ export interface Job {
   nextRunAt: string | null;
   lastRun: Run | null;
   webhookPath: string;
+  /** Chats connected to this job (only on single-job responses). */
+  chats?: RelatedChat[];
 }
 
 export interface JobDraft {
@@ -243,6 +269,8 @@ export interface ChatAction {
   basis: string | null;
   status: ChatActionStatus;
   result: string | null;
+  resultRunId?: number;
+  resultJobId?: number;
   error: string | null;
 }
 
@@ -482,6 +510,9 @@ export const api = {
   promote: (id: number, expectedHead: string) => request<Run>("POST", `/api/runs/${id}/promote`, { expectedHead }),
   /** What promoting the run's item would ship, for the confirmation. */
   promotePreview: (id: number) => request<PromotePreview>("GET", `/api/runs/${id}/promote-preview`),
+  /** Re-runs a partly-released item's verify command (or marks it released directly with `manual: true`). */
+  reverify: (id: number, manual = false) =>
+    request<{ run: Run; stillToShip: string[]; error: string | null; item: ItemData }>("POST", `/api/runs/${id}/reverify`, manual ? { manual: true } : {}),
   /** Every run of the run's item, oldest first, with their reports. */
   thread: (id: number) => request<Run[]>("GET", `/api/runs/${id}/thread`),
   /** Items, newest activity first, optionally one job's or only those waiting on the owner. */

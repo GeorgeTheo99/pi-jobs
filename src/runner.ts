@@ -9,7 +9,7 @@ import { PiModels } from "./models.ts";
 import { NETWORK_TIMEOUT_MS, REMOTE, baseBranch, git, isFetchableBranch, resolvesToCommit } from "./git.ts";
 import { Wakefulness, awakeTimeout } from "./awake.ts";
 import { runInGroup, terminate, withoutSessionEnv, type ProcessHandle } from "./process.ts";
-import { agentOutput, buildPrompt, releaseOutcome, stillToShip, type PreviousRun } from "./prompt.ts";
+import { agentOutput, buildPrompt, mergeStillToShip, releaseOutcome, stillToShip, type PreviousRun } from "./prompt.ts";
 import { autoReleaseBlocker, promotableStage } from "./items.ts";
 import { explicitVerdict, extractFailureReason, summarizePayload } from "./report.ts";
 import { ACTIVE_STATUSES, INTERRUPTED, NON_WORK_MODES, RELEASE_MODES, WAITING_STATUSES, type Job, type Run, type RunMode, type RunStatus, type Store, type Trigger } from "./store.ts";
@@ -84,6 +84,14 @@ export interface RunnerEvents {
   autoReleaseFailed: [run: Run, error: string];
   /** A job's watch command started failing (it had worked, or not run, before). */
   watchFailed: [job: Job, error: string];
+  /** A partial release was re-verified (either manually or after another run on the same repo succeeded). */
+  reverified: [result: ReverifyResult];
+}
+
+export interface ReverifyResult {
+  run: Run;
+  stillToShip: string[];
+  error: string | null;
 }
 
 export class Runner extends EventEmitter<RunnerEvents> {
@@ -103,6 +111,8 @@ export class Runner extends EventEmitter<RunnerEvents> {
   private wakeTimer: NodeJS.Timeout | null = null;
   /** Jobs whose watch command is running, so checks of one job never overlap. */
   private readonly watching = new Map<number, Promise<WatchResult>>();
+  /** Partial releases currently being re-verified, so concurrent checks of one run share one execution. */
+  private readonly reverifying = new Map<number, Promise<ReverifyResult>>();
   readonly logDir: string;
   readonly worktreeDir: string;
   /** What runs changed and which are merged, from git. */
@@ -768,7 +778,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
         if (!releaseError) {
           const verified = await this.verify(job, run, active, trusted!, releaseEnv(job, run, production ? baseCommit : headCommit, branch));
           releaseError = verified.error;
-          leftToShip = [...new Set([...stillToShip(this.readSummary(run.id)), ...verified.stillToShip])];
+          leftToShip = mergeStillToShip(stillToShip(this.readSummary(run.id)), verified.stillToShip);
         }
       } else if (release && !staging && active.stopReason === "timed_out" && (await this.releasedCheck(job, run.id, baseCommit, production)) === null) {
         // Cut off by its timeout after its result went out: the owner must check before releasing again.
@@ -839,7 +849,10 @@ export class Runner extends EventEmitter<RunnerEvents> {
         retryable,
       );
       if (finished.status === "succeeded" && finished.mode === "change" && (finished.commits ?? 0) > 0) await this.autoRelease(job, finished);
-      if (finished.status === "succeeded" && release && !staging) await this.pruneItemBranches(job, finished);
+      if (finished.status === "succeeded" && release && !staging) {
+        await this.pruneItemBranches(job, finished);
+        this.reverifyPartialForRepo(job.repoPath, finished.id);
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.note(run.id, `Error: ${message}`);
@@ -898,7 +911,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       const verified = exitCode === 0 ? await this.verify(job, run, active, trusted, releaseEnv(job, run, released, head.branch)) : null;
       const verifyError = verified?.error ?? null;
       const summaryText = this.readSummary(run.id);
-      const leftToShip = verified ? [...new Set([...stillToShip(summaryText), ...verified.stillToShip])] : [];
+      const leftToShip = verified ? mergeStillToShip(stillToShip(summaryText), verified.stillToShip) : [];
       await this.removeWorktree(job, dir);
       worktree = null;
       const status: RunStatus = runStatus(active.stopReason, exitCode === 0 && !verifyError);
@@ -914,7 +927,8 @@ export class Runner extends EventEmitter<RunnerEvents> {
                 (scriptReason
                   ? `The release script exited with ${exitCode === null ? "a signal" : `code ${exitCode}`}: ${scriptReason}`
                   : `The release script exited with ${exitCode === null ? "a signal" : `code ${exitCode}`}`));
-      this.finish(run.id, { status, worktree: null, error, awakeMs: getAwakeMs(), stillToShip: status === "succeeded" && leftToShip.length > 0 ? leftToShip.join("\n") : null });
+      const finished = this.finish(run.id, { status, worktree: null, error, awakeMs: getAwakeMs(), stillToShip: status === "succeeded" && leftToShip.length > 0 ? leftToShip.join("\n") : null });
+      if (finished.status === "succeeded" && run.stage !== "staging") this.reverifyPartialForRepo(job.repoPath, finished.id);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.note(run.id, `Error: ${message}`);
@@ -964,7 +978,8 @@ export class Runner extends EventEmitter<RunnerEvents> {
               ? `The command exited with ${exitCode === null ? "a signal" : `code ${exitCode}`}: ${reason}`
               : `The command exited with ${exitCode === null ? "a signal" : `code ${exitCode}`}`
             : null;
-    this.finish(run.id, { status, error, awakeMs: getAwakeMs() }, status === "timed_out" || (status === "failed" && active.stopReason !== "canceled"));
+    const finished = this.finish(run.id, { status, error, awakeMs: getAwakeMs() }, status === "timed_out" || (status === "failed" && active.stopReason !== "canceled"));
+    if (finished.status === "succeeded") this.reverifyPartialForRepo(job.repoPath, finished.id);
   }
 
   /**
@@ -1068,6 +1083,117 @@ export class Runner extends EventEmitter<RunnerEvents> {
     const last = output.split("\n").map((line) => line.trim()).filter(Boolean).at(-1);
     const why = `The verify command failed${code === null ? "" : ` with code ${code}`}`;
     return { error: last ? `${why}: ${last.slice(0, 300)}` : why, stillToShip: [] };
+  }
+
+  /**
+   * Re-runs a succeeded release's verify command to see whether what was "Still to ship" has now
+   * gone out (for example after a Mac package release job finished). With `manual: true`, marks it
+   * fully released directly without running a command.
+   */
+  async reverify(run: Run, options: { triggerRunId?: number; manual?: boolean } = {}): Promise<ReverifyResult> {
+    if (!RELEASE_MODES.includes(run.mode) || run.status !== "succeeded" || run.stage === "staging") {
+      throw new ReleaseRefusedError("Only a succeeded release can be re-verified");
+    }
+    if (options.manual) {
+      const updated = this.store.updateRun(run.id, {
+        stillToShip: null,
+        verifiedAt: new Date().toISOString(),
+        verifiedByRunId: options.triggerRunId ?? null,
+      });
+      this.note(run.id, "Marked fully released by owner");
+      const result: ReverifyResult = { run: updated, stillToShip: [], error: null };
+      this.emit("reverified", result);
+      return result;
+    }
+    const job = this.store.getJob(run.jobId);
+    const command = run.stage === "production" ? job?.promoteVerifyCommand : job?.verifyCommand;
+    if (!job || !command) throw new ReleaseRefusedError("This job has no verify command; mark it released directly instead");
+    const running = this.reverifying.get(run.id);
+    if (running) return running;
+    const task = (async (): Promise<ReverifyResult> => {
+      const active: ActiveRun = {
+        jobId: job.id,
+        itemId: run.itemId,
+        mode: run.mode,
+        token: randomUUID(),
+        child: null,
+        killTimer: null,
+        stopReason: null,
+        stop: (reason) => {
+          if (active.stopReason) return;
+          active.stopReason = reason;
+          if (active.child?.pid !== undefined) terminate(active, this.killGraceMs);
+        },
+      };
+      const timer = awakeTimeout(() => active.stop("timed_out"), Math.min(job.timeoutMinutes, 10) * 60_000);
+      try {
+        const trusted = (await this.resolveBase(job, run.id)).commit;
+        const commit = run.headCommit ?? run.baseCommit ?? trusted;
+        const verified = await this.verify(job, run, active, trusted, releaseEnv(job, run, commit, run.branch));
+        const by = options.triggerRunId ? ` after run #${options.triggerRunId}` : "";
+        if (verified.error) {
+          this.note(run.id, `Re-verify failed${by}: ${verified.error}`);
+          const result: ReverifyResult = {
+            run: this.store.getRun(run.id)!,
+            stillToShip: run.stillToShip ? run.stillToShip.split("\n") : [],
+            error: verified.error,
+          };
+          this.emit("reverified", result);
+          return result;
+        }
+        if (verified.stillToShip.length === 0) {
+          const updated = this.store.updateRun(run.id, {
+            stillToShip: null,
+            verifiedAt: new Date().toISOString(),
+            verifiedByRunId: options.triggerRunId ?? null,
+          });
+          this.note(run.id, `Re-verified release${by}: everything is now shipped`);
+          if (options.triggerRunId) {
+            this.note(options.triggerRunId, `Verified partial release run #${run.id} (item #${run.itemId} of "${job.name}"): now fully released`);
+          }
+          const result: ReverifyResult = { run: updated, stillToShip: [], error: null };
+          this.emit("reverified", result);
+          return result;
+        }
+        const updated = this.store.updateRun(run.id, { stillToShip: verified.stillToShip.join("\n") });
+        this.note(run.id, `Re-verified release${by}: still to ship: ${verified.stillToShip.join("; ")}`);
+        const result: ReverifyResult = { run: updated, stillToShip: verified.stillToShip, error: null };
+        this.emit("reverified", result);
+        return result;
+      } finally {
+        timer.clear();
+      }
+    })();
+    this.reverifying.set(run.id, task);
+    const tracked = task.then(() => undefined, () => undefined).finally(() => {
+      this.reverifying.delete(run.id);
+      this.executions.delete(tracked);
+    });
+    this.executions.add(tracked);
+    return task;
+  }
+
+  /**
+   * When a command or release run succeeds on `repoPath`, re-checks any partly-released items of
+   * jobs on the same repository (for example a package-release job completing a triage release).
+   */
+  private reverifyPartialForRepo(repoPath: string, triggerRunId: number): void {
+    if (this.stopping) return;
+    const targetRepo = path.resolve(repoPath);
+    const matches = this.store.partialReleases().filter((partial) => {
+      if (partial.id === triggerRunId) return false;
+      const job = this.store.getJob(partial.jobId);
+      if (!job || path.resolve(job.repoPath) !== targetRepo) return false;
+      return Boolean(partial.stage === "production" ? job.promoteVerifyCommand : job.verifyCommand);
+    });
+    if (matches.length === 0) return;
+    const task = (async () => {
+      for (const partial of matches) {
+        if (this.stopping) break;
+        await this.reverify(partial, { triggerRunId }).catch(() => undefined);
+      }
+    })().finally(() => this.executions.delete(task));
+    this.executions.add(task);
   }
 
   /** Commits on HEAD that the base branch on origin doesn't have (as last fetched or pushed), else since `baseCommit`. */

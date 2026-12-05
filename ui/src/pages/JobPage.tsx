@@ -171,6 +171,7 @@ function JobEditor({ job, onSaved }: { job: Job | null; onSaved: (job: Job) => v
 
       <div className="grid gap-8">
         {job && <JobItems job={job} />}
+        {job && job.chats && job.chats.length > 0 && <JobChats job={job} />}
         <EditSection open={!job}>
         <form onSubmit={(e) => void submit(e)} className="grid max-w-[760px] gap-7" noValidate>
           <Section title="What">
@@ -710,6 +711,30 @@ function ScheduleField({ value, error, onChange }: { value: string; error?: stri
         </div>
       )}
     </Field>
+  );
+}
+
+function JobChats({ job }: { job: Job }) {
+  const now = useNow(30_000);
+  const chats = job.chats ?? [];
+  if (chats.length === 0) return null;
+  return (
+    <section aria-label="Related chats" className="grid max-w-[760px] gap-2">
+      <h2 className="section-label">Related chats &amp; changes</h2>
+      <ul className="grid gap-1.5">
+        {chats.map((c) => (
+          <li key={c.id} className="flex flex-wrap items-baseline justify-between gap-2 rounded-[10px] border border-steel/30 bg-inkwell/40 px-3.5 py-2 text-[13px]">
+            <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+              <Link to={`/chats/${c.id}`} className="font-semibold text-bone hover:text-amber">
+                Chat #{c.id}: {c.title}
+              </Link>
+              {c.actions.length > 0 && <span className="text-[12px] text-fog">· {c.actions.join(" · ")}</span>}
+            </div>
+            <span className="shrink-0 text-[12px] text-fog">{relativeTime(c.updatedAt, now)}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 

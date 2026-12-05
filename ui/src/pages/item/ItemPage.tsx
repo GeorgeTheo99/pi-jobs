@@ -1,11 +1,11 @@
-import { AlertTriangle, ArrowUpCircle, MessagesSquare, Play, Rocket, Sparkles, Square } from "lucide-react";
+import { AlertTriangle, ArrowUpCircle, CheckCircle2, MessagesSquare, Play, RefreshCw, Rocket, Sparkles, Square } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { Changes } from "@/components/Changes";
 import { ItemPill } from "@/components/Items";
 import { CopyButton, Disclosure, ErrorNote, Skeleton } from "@/components/ui";
 import { agentLabel, api, isActive, type Job } from "@/lib/api";
-import { repoName, runDelaySummary } from "@/lib/format";
+import { relativeTime, repoName, runDelaySummary } from "@/lib/format";
 import { itemFields, itemTitle, latestProposal, toItem, type Item } from "@/lib/items";
 import { splitReply } from "@/lib/report";
 import { useNow, usePoll, useRefreshOnChange } from "@/lib/usePoll";
@@ -38,6 +38,8 @@ export function ItemPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [diagnosing, setDiagnosing] = useState(false);
   const [runningAgain, setRunningAgain] = useState(false);
+  const [reverifying, setReverifying] = useState(false);
+  const [reverifyNote, setReverifyNote] = useState<string | null>(null);
   const jobId = run?.jobId;
 
   useEffect(() => {
@@ -93,13 +95,30 @@ export function ItemPage() {
     setActionError(null);
     try {
       const prompt = itemFailed
-        ? `Explain what happened in run #${latestWork.id}, why it failed, and how to resolve it. Propose any safe job or retry actions I can apply.`
-        : `Explain what run #${latestWork.id} needs from me and how to resolve it.`;
+        ? `What went wrong in run #${latestWork.id} and what's the cleanest way to fix it? Only propose a pi-jobs change or retry if that's actually the right fix (if the real fix belongs in the repo or on this machine, say so first).`
+        : `What does run #${latestWork.id} need from me and how should I handle it?`;
       const chat = await api.createChat(prompt, { runId: latestWork.id });
       navigate(`/chats/${chat.id}`);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
       setDiagnosing(false);
+    }
+  };
+
+  const reverifyRelease = async (manual = false) => {
+    setReverifying(true);
+    setActionError(null);
+    setReverifyNote(null);
+    try {
+      const res = await api.reverify(latestWork.id, manual);
+      if (res.error) setActionError(res.error);
+      else if (res.stillToShip.length === 0) setReverifyNote("Verified: everything is now shipped.");
+      else setReverifyNote(`Still to ship: ${res.stillToShip.join("; ")}`);
+      await poll.refresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setReverifying(false);
     }
   };
 
@@ -237,11 +256,64 @@ export function ItemPage() {
       )}
 
       {item.state === "partial" && item.latestWork.stillToShip && (
-        <section aria-label="Still to ship" className="rounded-[10px] border border-amber/40 bg-amber/10 px-3.5 py-2.5 text-[13px]">
-          <p className="font-semibold text-amber">Partly released: still to ship</p>
-          <ul className="mt-1 list-disc pl-5">
-            {item.latestWork.stillToShip.split("\n").map((line) => (
-              <li key={line}>{line}</li>
+        <section aria-label="Still to ship" className="grid gap-2.5 rounded-[10px] border border-amber/40 bg-amber/10 px-3.5 py-2.5 text-[13px]">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="grid min-w-0 gap-1">
+              <p className="font-semibold text-amber">Partly released: still to ship</p>
+              <ul className="list-disc pl-5">
+                {item.latestWork.stillToShip.split("\n").map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {Boolean(item.latestWork.stage === "production" ? job?.promoteVerifyCommand : job?.verifyCommand) && (
+                <button type="button" className="btn btn-primary btn-sm" disabled={reverifying} onClick={() => void reverifyRelease(false)}>
+                  <RefreshCw aria-hidden className="size-3.5" />
+                  {reverifying ? "Checking…" : "Re-check now"}
+                </button>
+              )}
+              <button type="button" className="btn btn-ghost btn-sm" disabled={reverifying} onClick={() => void reverifyRelease(true)}>
+                <CheckCircle2 aria-hidden className="size-3.5" />
+                Mark released
+              </button>
+            </div>
+          </div>
+          {reverifyNote && <p className="text-[12px] text-fog">{reverifyNote}</p>}
+        </section>
+      )}
+
+      {item.state === "released" && item.latestWork.verifiedAt && (
+        <section aria-label="Release verified" className="flex flex-wrap items-center gap-2 rounded-[10px] border border-green/35 bg-green/10 px-3.5 py-2.5 text-[13px] text-green">
+          <CheckCircle2 aria-hidden className="size-4 shrink-0" />
+          <span>
+            Fully released · verified {relativeTime(item.latestWork.verifiedAt, now)}
+            {item.latestWork.verifiedByRunId !== null && item.latestWork.verifiedByRunId !== undefined && (
+              <>
+                {" "}
+                after{" "}
+                <Link to={`/runs/${item.latestWork.verifiedByRunId}`} className="font-semibold text-bone underline decoration-steel hover:text-amber">
+                  run #{item.latestWork.verifiedByRunId}
+                </Link>
+              </>
+            )}
+          </span>
+        </section>
+      )}
+
+      {item.verifiedReleases && item.verifiedReleases.length > 0 && (
+        <section aria-label="Completed releases" className="grid gap-1 rounded-[10px] border border-green/35 bg-green/10 px-3.5 py-2.5 text-[13px]">
+          <p className="flex items-center gap-2 font-semibold text-green">
+            <CheckCircle2 aria-hidden className="size-4 shrink-0" />
+            Completed release for {item.verifiedReleases.length === 1 ? "1 partly-released item" : `${item.verifiedReleases.length} partly-released items`}
+          </p>
+          <ul className="list-disc pl-6 text-bone">
+            {item.verifiedReleases.map((v) => (
+              <li key={v.runId}>
+                <Link to={`/runs/${v.runId}`} className="underline decoration-steel hover:text-amber">
+                  {v.jobName} · item #{v.itemId}
+                </Link>
+              </li>
             ))}
           </ul>
         </section>
@@ -299,6 +371,25 @@ export function ItemPage() {
         />
       )}
 
+      {item.chats && item.chats.length > 0 && (
+        <section aria-label="Related chats" className="grid gap-2">
+          <h2 className="section-label">Related chats</h2>
+          <ul className="grid gap-1.5">
+            {item.chats.map((c) => (
+              <li key={c.id} className="flex flex-wrap items-baseline justify-between gap-2 rounded-[10px] border border-steel/30 bg-inkwell/40 px-3.5 py-2 text-[13px]">
+                <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+                  <Link to={`/chats/${c.id}`} className="font-semibold text-bone hover:text-amber">
+                    Chat #{c.id}: {c.title}
+                  </Link>
+                  {c.actions.length > 0 && <span className="text-[12px] text-fog">· {c.actions.join(" · ")}</span>}
+                </div>
+                <span className="shrink-0 text-[12px] text-fog">{relativeTime(c.updatedAt, now)}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       <section aria-label={`Run #${run.id}`} className="grid gap-2">
         <h2 className="section-label">
           Run #{run.id}
@@ -333,6 +424,11 @@ function ItemHeader({ item, job, actions }: { item: Item; job: Job | null; actio
         {job && (
           <Link to={`/jobs/${job.id}`} className="hover:text-bone">
             {job.name}
+          </Link>
+        )}
+        {item.root.sourceChatId !== null && item.root.sourceChatId !== undefined && (
+          <Link to={`/chats/${item.root.sourceChatId}`} className="chip hover:text-bone">
+            From Chat #{item.root.sourceChatId}
           </Link>
         )}
       </div>

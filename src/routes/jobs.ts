@@ -26,7 +26,14 @@ export function jobRoutes(ctx: AppContext): Route[] {
         return jobView(job);
       },
     ],
-    ["GET", /^\/api\/jobs\/(\d+)$/, async (_req, [id]) => jobView(findJob(id))],
+    [
+      "GET",
+      /^\/api\/jobs\/(\d+)$/,
+      async (_req, [id]) => {
+        const job = findJob(id);
+        return { ...jobView(job), chats: store.chatsForJob(job.id) };
+      },
+    ],
     [
       "PUT",
       /^\/api\/jobs\/(\d+)$/,

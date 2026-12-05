@@ -1,4 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import type { ChatAction } from "@/lib/api";
 import { ActionCard } from "./ActionCard";
 
@@ -150,4 +151,27 @@ test("an applied card keeps its details tucked behind a Details toggle", () => {
 
   fireEvent.click(screen.getByRole("button", { name: "Details" }));
   expect(screen.getByText("Enable Qwen4 Max.")).toBeTruthy();
+});
+
+test("an applied card inside a router links to the created run or updated job", () => {
+  render(
+    <MemoryRouter>
+      <ActionCard
+        action={action({
+          type: "run_job",
+          title: 'Run job #11 "Myai Mac release" now',
+          risky: false,
+          changes: [],
+          status: "applied",
+          result: "Started run #62",
+          resultRunId: 62,
+        })}
+        busy={false}
+        onDecide={() => {}}
+      />
+    </MemoryRouter>,
+  );
+
+  const link = screen.getByRole("link", { name: /Open run #62/ });
+  expect(link.getAttribute("href")).toBe("/runs/62");
 });
