@@ -433,8 +433,8 @@ test("a directory session runs in the chosen cwd with web-UI awareness, ignores 
   assert.equal((await app.call("POST", "/api/chats", { message: "Hi", cwd: "relative/dir" })).status, 400);
   assert.equal((await app.call("POST", "/api/chats", { message: "Hi", cwd: path.join(app.root, "does-not-exist") })).status, 400);
   assert.equal((await app.call("POST", "/api/chats", { message: "Hi", cwd: keepFile })).status, 400);
-  assert.equal((await app.call("POST", "/api/chats", { message: "Hi", cwd: workDir, inbox: true })).status, 400);
-  assert.equal((await app.call("POST", "/api/chats", { message: "Hi", cwd: workDir, jobId: job.id })).status, 400);
+  assert.equal((await app.call("POST", "/api/chats", { message: "Hi", cwd: workDir, mode: "directory", inbox: true })).status, 400);
+  assert.equal((await app.call("POST", "/api/chats", { message: "Hi", cwd: workDir, mode: "directory", jobId: job.id })).status, 400);
 
   const created = await app.call("POST", "/api/chats", {
     cwd: `${workDir}/`,
@@ -442,6 +442,8 @@ test("a directory session runs in the chosen cwd with web-UI awareness, ignores 
   });
   assert.equal(created.status, 200, JSON.stringify(created.json));
   assert.equal(created.json.cwd, workDir);
+  assert.deepEqual(created.json.allowedDirs, [workDir]);
+  assert.equal(created.json.mode, "directory");
   const first = await app.replied(created.json.turns[0].id);
   assert.equal(first.status, "succeeded", first.error ?? "");
   assert.deepEqual(first.actions, [], "directory sessions never parse pi-jobs-actions blocks");
@@ -561,4 +563,223 @@ test("chat action pre-validation catches field limits early and applied actions 
   assert.equal(itemDetail.runs[0].sourceChatId, created.json.id);
   assert.equal(itemDetail.chats.length, 1);
   assert.equal(itemDetail.chats[0].id, created.json.id);
+});
+
+test("folder access supports multiple folders, combines with job context, updates mid-chat with session rotation, and start_session launches a directory chat", async (t) => {
+  const app = await startApp(t);
+  const dirA = path.join(app.root, "repo-a");
+  const dirB = path.join(app.root, "repo-b");
+  mkdirSync(dirA, { recursive: true });
+  mkdirSync(dirB, { recursive: true });
+
+  const bin = path.join(app.root, "bin");
+  const callsLog = path.join(app.root, "multi-dir-calls.txt");
+  mkdirSync(bin);
+  writeFileSync(
+    path.join(bin, "pi"),
+    `#!/bin/sh\ncase "$1" in models|claude) exit 1;; esac\nmode=$1; shift\nif [ "$1" = "--session-id" ]; then echo "$2|$(pwd)|$PI_JOBS_RUN_ID|$PI_JOBS_WEB_UI" >> '${callsLog}'; shift 2; fi\nexec '${process.execPath}' '${FAKE_CHAT}' "$mode" "$@"\n`,
+  );
+  chmodSync(path.join(bin, "pi"), 0o755);
+  const settings = app.store.getSettings();
+  settings.agents.pi!.command = `${path.join(bin, "pi")} reply {prompt}`;
+  app.store.saveSettings(settings);
+
+  const job = (await app.call("POST", "/api/jobs", { name: "Release", kind: "command", command: "true", repoPath: dirA })).json;
+
+  // 1. Start a read-only management chat about the job; agent proposes a start_session card.
+  const chat = (
+    await app.call("POST", "/api/chats", {
+      jobId: job.id,
+      message: actions([
+        {
+          type: "start_session",
+          allowedDirs: [dirA, dirB],
+          summary: "Fix the script across both repos.",
+          message: "Fix publish script in repo-a and verify repo-b.",
+        },
+        {
+          type: "start_session",
+          cwd: path.join(app.root, "missing-dir"),
+          message: "Should be invalid.",
+        },
+        {
+          type: "start_session",
+          cwd: dirA,
+          agent: "nonexistent-agent",
+          message: "Should reject unknown agent.",
+        },
+      ]),
+    })
+  ).json;
+  assert.equal(chat.mode, "manage");
+  assert.deepEqual(chat.allowedDirs, []);
+  const first = await app.replied(chat.turns[0].id);
+  assert.equal(first.status, "succeeded", first.error ?? "");
+  assert.equal(first.actions[0]!.status, "proposed");
+  assert.equal(first.actions[0]!.risky, true);
+  assert.equal(first.actions[0]!.title, "Start session in 2 folders");
+  assert.equal(first.actions[1]!.status, "invalid");
+  assert.match(first.actions[1]!.error ?? "", /Not an existing directory/);
+  assert.equal(first.actions[2]!.status, "invalid");
+  assert.match(first.actions[2]!.error ?? "", /Choose one of/);
+
+  // Applying start_session creates a standalone directory chat with both allowedDirs and links its chat id.
+  const applied = await app.call("POST", `/api/chats/${chat.id}/turns/${first.id}/actions/0`, { decision: "apply" });
+  assert.equal(applied.status, 200, JSON.stringify(applied.json));
+  assert.equal(applied.json.action.status, "applied");
+  const startedChatId = applied.json.action.resultChatId as number;
+  assert.ok(Number.isInteger(startedChatId));
+  const startedChat = (await app.call("GET", `/api/chats/${startedChatId}`)).json;
+  assert.equal(startedChat.mode, "directory");
+  assert.deepEqual(startedChat.allowedDirs, [dirA, dirB]);
+  await app.replied(startedChat.turns[0].id);
+  const startedPrompt = readFileSync(path.join(dirA, "prompt-1.txt"), "utf8");
+  assert.match(startedPrompt, new RegExp(`${dirA.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}, ${dirB.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+
+  // 2. Grant dirA mid-conversation to the management chat: cwd changes -> rotates Pi sessionId and replays context.
+  const granted = await app.call("PATCH", `/api/chats/${chat.id}`, { allowedDirs: [dirA] });
+  assert.equal(granted.status, 200, JSON.stringify(granted.json));
+  assert.equal(granted.json.mode, "manage");
+  assert.equal(granted.json.cwd, dirA);
+  assert.deepEqual(granted.json.allowedDirs, [dirA]);
+  assert.notEqual(granted.json.sessionId, chat.sessionId, "changing cwd rotates Pi session id");
+
+  const turn2 = await app.replied(
+    (await app.call("POST", `/api/chats/${chat.id}/messages`, { message: actions([{ type: "run_job", jobId: job.id }]) })).json.turns[1].id,
+  );
+  assert.equal(turn2.status, "succeeded", turn2.error ?? "");
+  assert.equal(turn2.actions.length, 1, "management chat with folder access still parses pi-jobs action cards");
+  const prompt2 = readFileSync(path.join(dirA, "prompt-2.txt"), "utf8");
+  assert.match(prompt2, /the owner has granted you direct read\/write\/command access to/);
+  assert.match(prompt2, /The conversation so far/, "replays prior conversation after cwd changed");
+
+  // 3. Adding a second folder without changing primary cwd keeps the same Pi session and updates resumed prompt.
+  const expanded = await app.call("PATCH", `/api/chats/${chat.id}`, { allowedDirs: [dirA, dirB] });
+  assert.equal(expanded.status, 200);
+  assert.equal(expanded.json.sessionId, granted.json.sessionId, "same primary cwd preserves Pi session");
+  const turn3 = await app.replied((await app.call("POST", `/api/chats/${chat.id}/messages`, { message: "Check repo-b too" })).json.turns[2].id);
+  assert.equal(turn3.status, "succeeded", turn3.error ?? "");
+  const prompt3 = readFileSync(path.join(dirA, "prompt-3.txt"), "utf8");
+  assert.match(prompt3, /Continuing pi-jobs chat #\d+/);
+  assert.match(prompt3, new RegExp(`direct read/write/command access to ${dirA.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}, ${dirB.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+  assert.doesNotMatch(prompt3, /The conversation so far/);
+
+  // 4. Management chat with folder access still appears in the job's related chats.
+  const jobDetail = (await app.call("GET", `/api/jobs/${job.id}`)).json;
+  assert.ok(jobDetail.chats.some((c: { id: number }) => c.id === chat.id));
+
+  // 5. Revoking folder access returns to read-only mode in the chat's private directory.
+  const revoked = await app.call("PATCH", `/api/chats/${chat.id}`, { allowedDirs: [] });
+  assert.equal(revoked.status, 200);
+  assert.equal(revoked.json.cwd, null);
+  assert.deepEqual(revoked.json.allowedDirs, []);
+  assert.notEqual(revoked.json.sessionId, expanded.json.sessionId);
+
+  const calls = readFileSync(callsLog, "utf8").trim().split("\n").map((line) => line.split("|"));
+  // Calls: chat#1 turn1 (chatDir), startedChat turn1 (dirA, WEB_UI=1), chat#1 turn2 (dirA, RUN_ID), chat#1 turn3 (dirA, same session)
+  assert.equal(calls.length, 4);
+  assert.equal(calls[1]![1], realpathSync(dirA));
+  assert.equal(calls[1]![3], "1");
+  assert.equal(calls[2]![1], realpathSync(dirA));
+  assert.ok(calls[2]![2]!.startsWith("chat-turn-"));
+  assert.equal(calls[3]![0], calls[2]![0], "turn 3 reused turn 2's Pi session");
+
+  // 6. Revoking a secondary folder in a resumed directory session explicitly tells the agent only the primary folder remains,
+  // and equivalent paths with .. segments are canonicalized and deduped.
+  const shrunk = await app.call("PATCH", `/api/chats/${startedChatId}`, {
+    allowedDirs: [dirA, path.join(dirA, "..", path.basename(dirA))],
+  });
+  assert.equal(shrunk.status, 200);
+  assert.deepEqual(shrunk.json.allowedDirs, [dirA]);
+  assert.equal(shrunk.json.sessionId, startedChat.sessionId, "same primary cwd preserves session");
+  const shrunkTurn = await app.replied(
+    (await app.call("POST", `/api/chats/${startedChatId}/messages`, { message: "Check scope" })).json.turns[1].id,
+  );
+  assert.equal(shrunkTurn.status, "succeeded", shrunkTurn.error ?? "");
+  const shrunkPrompt = readFileSync(path.join(dirA, "prompt-4.txt"), "utf8");
+  assert.match(shrunkPrompt, new RegExp(`Granted directory: ${dirA.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} only\\.`));
+
+  // 7. Switching mode mid-chat keeps granted folders, rotates the Pi session, and replays context with the new mode's rules.
+  const toManage = await app.call("PATCH", `/api/chats/${startedChatId}`, { mode: "manage" });
+  assert.equal(toManage.status, 200, JSON.stringify(toManage.json));
+  assert.equal(toManage.json.mode, "manage");
+  assert.deepEqual(toManage.json.allowedDirs, [dirA]);
+  assert.notEqual(toManage.json.sessionId, shrunk.json.sessionId, "changing mode rotates Pi session id");
+  const switchedTurn = await app.replied(
+    (await app.call("POST", `/api/chats/${startedChatId}/messages`, { message: actions([{ type: "run_job", jobId: job.id }]) })).json.turns[2].id,
+  );
+  assert.equal(switchedTurn.status, "succeeded", switchedTurn.error ?? "");
+  assert.equal(switchedTurn.actions.length, 1, "switched chat now parses pi-jobs action cards");
+  const switchedPrompt = readFileSync(path.join(dirA, "prompt-5.txt"), "utf8");
+  assert.match(switchedPrompt, /The conversation so far/, "mode switch replays prior conversation instead of falsely resuming");
+  assert.match(switchedPrompt, /Available actions:/, "mode switch gives full manage-mode instructions");
+
+  // Scoped chats and folderless chats reject switching to directory mode.
+  assert.equal((await app.call("PATCH", `/api/chats/${chat.id}`, { mode: "directory" })).status, 400);
+  const emptyUnscoped = (await app.call("POST", "/api/chats", { message: "Hello" })).json;
+  await app.replied(emptyUnscoped.turns[0].id);
+  assert.equal((await app.call("PATCH", `/api/chats/${emptyUnscoped.id}`, { mode: "directory" })).status, 400);
+});
+
+test("chat_turns.session_id backfills once on migration and never overwrites legitimate null turns on later restarts", async (t) => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { Store } = await import("../src/store.ts");
+  const app = await startApp(t);
+  const dirA = path.join(app.root, "migrated-repo");
+  mkdirSync(dirA, { recursive: true });
+
+  // Build a pre-migration database whose chat_turns table lacks the session_id column.
+  const preDbPath = path.join(app.root, "pre-migration.db");
+  const rawDb = new DatabaseSync(preDbPath);
+  rawDb.exec(`
+    CREATE TABLE settings (id INTEGER PRIMARY KEY, json TEXT NOT NULL);
+    CREATE TABLE tokens (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, last_used_at TEXT);
+    CREATE TABLE jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, repo_path TEXT NOT NULL, base_ref TEXT NOT NULL, prompt TEXT NOT NULL, agent TEXT, schedule TEXT, webhook_token TEXT, timeout_minutes INTEGER NOT NULL, retries INTEGER NOT NULL DEFAULT 2, check_command TEXT, enabled INTEGER NOT NULL DEFAULT 1, last_fired_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+    CREATE TABLE runs (id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER NOT NULL, trigger TEXT NOT NULL, status TEXT NOT NULL, agent TEXT NOT NULL, payload TEXT, attempt INTEGER NOT NULL DEFAULT 1, retry_of INTEGER, not_before TEXT, follow_up_of INTEGER, instructions TEXT, summary TEXT, replied_at TEXT, closed_at TEXT, branch TEXT, worktree TEXT, base_commit TEXT, head_commit TEXT, commits INTEGER, exit_code INTEGER, check_status TEXT, error TEXT, created_at TEXT NOT NULL, started_at TEXT, finished_at TEXT);
+    CREATE TABLE watch_items (job_id INTEGER NOT NULL, item_id TEXT NOT NULL, first_seen_at TEXT NOT NULL, PRIMARY KEY (job_id, item_id));
+    CREATE TABLE chats (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, job_id INTEGER, run_id INTEGER, inbox INTEGER NOT NULL DEFAULT 0, cwd TEXT, agent TEXT NOT NULL, session_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+    CREATE TABLE chat_turns (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, message TEXT NOT NULL, reply TEXT, actions_json TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL, error TEXT, exit_code INTEGER, created_at TEXT NOT NULL, started_at TEXT, finished_at TEXT);
+    INSERT INTO chats (id, title, agent, session_id, created_at, updated_at) VALUES (1, 'Old chat', 'pi', 'legacy-session-1', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z');
+    INSERT INTO chat_turns (id, chat_id, message, reply, status, exit_code, created_at, started_at, finished_at) VALUES (1, 1, 'Before upgrade', 'Old reply', 'succeeded', 0, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', '2026-12-01T00:01:00Z');
+  `);
+  rawDb.close();
+
+  // First open adds chat_turns.session_id and backfills the pre-migration turn.
+  const migrated = new Store(preDbPath);
+  assert.equal(migrated.chatTurns(1)[0]!.sessionId, "legacy-session-1");
+
+  // A new turn from a non-session agent finishes with session_id = NULL; a later restart must keep it NULL.
+  const nonSessionTurn = migrated.createTurn(1, "Non-session turn");
+  migrated.updateTurn(nonSessionTurn.id, { status: "succeeded", exitCode: 0, sessionId: null, finishedAt: "2026-12-01T00:02:00Z" });
+  migrated.close();
+
+  const restarted = new Store(preDbPath);
+  assert.equal(restarted.chatTurns(1)[0]!.sessionId, "legacy-session-1");
+  assert.equal(restarted.chatTurns(1)[1]!.sessionId, null, "later restarts must not backfill legitimate null session_id turns");
+  restarted.close();
+
+  // End-to-end check: a chat whose earlier turn has session_id = NULL (non-session agent) does not falsely resume on Pi.
+  const bin = path.join(app.root, "bin-migrate");
+  mkdirSync(bin);
+  writeFileSync(
+    path.join(bin, "pi"),
+    `#!/bin/sh\ncase "$1" in models|claude) exit 1;; esac\nmode=$1; shift\nif [ "$1" = "--session-id" ]; then shift 2; fi\nexec '${process.execPath}' '${FAKE_CHAT}' "$mode" "$@"\n`,
+  );
+  chmodSync(path.join(bin, "pi"), 0o755);
+  const settings = app.store.getSettings();
+  settings.agents.pi!.command = `${path.join(bin, "pi")} reply {prompt}`;
+  app.store.saveSettings(settings);
+
+  const chat = (await app.call("POST", "/api/chats", { message: "Original question before upgrade" })).json;
+  const turn1 = await app.replied(chat.turns[0].id);
+  assert.equal(turn1.status, "succeeded", turn1.error ?? "");
+  const granted = await app.call("PATCH", `/api/chats/${chat.id}`, { allowedDirs: [dirA] });
+  assert.equal(granted.status, 200);
+  assert.notEqual(granted.json.sessionId, chat.sessionId);
+
+  const turn2 = await app.replied((await app.call("POST", `/api/chats/${chat.id}/messages`, { message: "Now fix it in migrated-repo" })).json.turns[1].id);
+  assert.equal(turn2.status, "succeeded", turn2.error ?? "");
+  const prompt2 = readFileSync(path.join(dirA, "prompt-1.txt"), "utf8");
+  assert.match(prompt2, /The conversation so far/, "must replay earlier transcript after session rotation");
+  assert.match(prompt2, /Original question before upgrade/);
 });

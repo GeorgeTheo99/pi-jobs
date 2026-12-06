@@ -26,9 +26,12 @@ const FIELD_META: Record<string, FieldMeta> = {
   name: { label: "Name", kind: "scalar" },
   kind: { label: "Kind", kind: "scalar" },
   repoPath: { label: "Repository", kind: "scalar", mono: true },
+  cwd: { label: "Folder", kind: "scalar", mono: true },
+  allowedDirs: { label: "Folders", kind: "code", mono: true },
   baseRef: { label: "Base branch", kind: "scalar", mono: true },
   prompt: { label: "Instructions", kind: "prose" },
   instructions: { label: "Message", kind: "prose" },
+  message: { label: "Message", kind: "prose" },
   items: { label: "Items", kind: "prose" },
   command: { label: "Command", kind: "code", mono: true },
   agent: { label: "Agent", kind: "scalar" },
@@ -164,12 +167,14 @@ function ExpandableChange({
   change,
   meta,
   isNew,
+  defaultOpen = false,
 }: {
   change: ChatAction["changes"][number];
   meta: FieldMeta;
   isNew: boolean;
+  defaultOpen?: boolean;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const before = rawString(change.before);
   const after = rawString(change.after);
   const isUpdate = !isNew && before.length > 0 && after.length > 0;
@@ -276,13 +281,18 @@ function ExpandableChange({
 function ActionResult({ action }: { action: ChatAction }) {
   const inRouter = useInRouterContext();
   if (!action.result) return null;
-  const runId = action.resultRunId ?? (/\brun #(\d+)\b/.exec(action.result)?.[1] ? Number(/\brun #(\d+)\b/.exec(action.result)![1]) : undefined);
+  const chatId = action.resultChatId ?? (/\bchat #(\d+)\b/.exec(action.result)?.[1] ? Number(/\bchat #(\d+)\b/.exec(action.result)![1]) : undefined);
+  const runId =
+    chatId === undefined
+      ? (action.resultRunId ?? (/\brun #(\d+)\b/.exec(action.result)?.[1] ? Number(/\brun #(\d+)\b/.exec(action.result)![1]) : undefined))
+      : undefined;
   const jobId =
-    runId === undefined
+    chatId === undefined && runId === undefined
       ? (action.resultJobId ?? (/\bjob #(\d+)\b/.exec(action.result)?.[1] ? Number(/\bjob #(\d+)\b/.exec(action.result)![1]) : undefined))
       : undefined;
-  const to = runId !== undefined ? `/runs/${runId}` : jobId !== undefined ? `/jobs/${jobId}` : null;
-  const linkLabel = runId !== undefined ? `Open run #${runId}` : jobId !== undefined ? `Open job #${jobId}` : null;
+  const to = chatId !== undefined ? `/chats/${chatId}` : runId !== undefined ? `/runs/${runId}` : jobId !== undefined ? `/jobs/${jobId}` : null;
+  const linkLabel =
+    chatId !== undefined ? `Open chat #${chatId}` : runId !== undefined ? `Open run #${runId}` : jobId !== undefined ? `Open job #${jobId}` : null;
   return (
     <p className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[13px] text-green">
       <span>{action.result}</span>
@@ -403,7 +413,13 @@ export function ActionCard({
               {blockChanges.length > 0 && (
                 <div className="grid gap-2">
                   {blockChanges.map(({ change, meta }) => (
-                    <ExpandableChange key={change.field} change={change} meta={meta} isNew={isNew} />
+                    <ExpandableChange
+                      key={change.field}
+                      change={change}
+                      meta={meta}
+                      isNew={isNew}
+                      defaultOpen={action.type === "start_session" && action.status === "proposed"}
+                    />
                   ))}
                 </div>
               )}

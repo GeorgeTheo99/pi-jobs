@@ -61,7 +61,8 @@ export function createApp(deps: AppDeps) {
   const callApi: CallApi = async ({ method, path: pathname, body }) => {
     const url = new URL(pathname, "http://localhost");
     const route = routes.find(([m, pattern]) => m === method && pattern.test(url.pathname));
-    if (!route || url.pathname.startsWith("/api/chats")) throw new HttpError(404, "Not found");
+    const allowedChatRoute = method === "POST" && url.pathname === "/api/chats";
+    if (!route || (url.pathname.startsWith("/api/chats") && !allowedChatRoute)) throw new HttpError(404, "Not found");
     const req = Object.assign(Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]), {
       method,
       url: pathname,

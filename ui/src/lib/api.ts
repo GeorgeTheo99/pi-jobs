@@ -254,6 +254,7 @@ export interface JobDraft {
 
 export type ChatTurnStatus = "running" | "succeeded" | "failed" | "canceled";
 export type ChatActionStatus = "proposed" | "applied" | "failed" | "dismissed" | "invalid";
+export type ChatMode = "manage" | "directory";
 
 /** A change the chat's agent proposed; nothing happens until the owner applies it. */
 export interface ChatAction {
@@ -271,6 +272,7 @@ export interface ChatAction {
   result: string | null;
   resultRunId?: number;
   resultJobId?: number;
+  resultChatId?: number;
   error: string | null;
 }
 
@@ -283,6 +285,7 @@ export interface ChatTurn {
   status: ChatTurnStatus;
   error: string | null;
   exitCode: number | null;
+  sessionId?: string | null;
   createdAt: string;
   startedAt: string | null;
   finishedAt: string | null;
@@ -295,8 +298,12 @@ export interface Chat {
   runId: number | null;
   /** About the Inbox: its agent sees everything waiting for the owner. */
   inbox: boolean;
-  /** Working directory for a normal agent session in that folder; null for a pi-jobs management chat. */
+  /** "manage" includes pi-jobs state & action cards; "directory" runs a normal standalone agent session. */
+  mode?: ChatMode;
+  /** Primary working directory when folder access is granted; null for a read-only management chat. */
   cwd: string | null;
+  /** Directories granted for direct read/write/command access; empty for read-only management chats. */
+  allowedDirs?: string[];
   agent: AgentId;
   sessionId: string | null;
   createdAt: string;
@@ -534,9 +541,14 @@ export const api = {
   /** Closes (or reopens) the items of these runs at once; ones that can't be are skipped with the reason. */
   closeItems: (runIds: number[], value: boolean) =>
     request<{ changed: number[]; skipped: { runId: number; reason: string }[] }>("POST", "/api/items/closed", { runIds, value }),
-  /** Starts a chat: either managing pi-jobs (optionally scoped to a job, item, or Inbox) or a normal session in `cwd`. */
-  createChat: (message: string, about: { jobId?: number; runId?: number; inbox?: boolean; cwd?: string; agent?: AgentId } = {}) =>
-    request<ChatWithTurns>("POST", "/api/chats", { message, ...about }),
+  /** Starts a chat: managing pi-jobs (optionally scoped to a job, item, or Inbox) and/or with direct access to `allowedDirs`/`cwd`. */
+  createChat: (
+    message: string,
+    about: { jobId?: number; runId?: number; inbox?: boolean; mode?: ChatMode; cwd?: string; allowedDirs?: string[]; agent?: AgentId } = {},
+  ) => request<ChatWithTurns>("POST", "/api/chats", { message, ...about }),
+  /** Grants, changes, or revokes folder access or chat mode on an existing chat. */
+  updateChat: (id: number, patch: { allowedDirs?: string[]; cwd?: string | null; mode?: ChatMode }) =>
+    request<ChatWithTurns>("PATCH", `/api/chats/${id}`, patch),
   sendChat: (id: number, message: string) => request<ChatWithTurns>("POST", `/api/chats/${id}/messages`, { message }),
   cancelChat: (id: number) => request<ChatWithTurns>("POST", `/api/chats/${id}/cancel`),
   deleteChat: (id: number) => request<{ ok: true }>("DELETE", `/api/chats/${id}`),

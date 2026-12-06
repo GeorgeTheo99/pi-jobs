@@ -3,6 +3,7 @@ import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import { ChatComposer, ChatTurnView } from "@/components/Chat";
+import { FolderAccessPicker } from "@/components/FolderAccessPicker";
 import { ErrorNote, Skeleton } from "@/components/ui";
 import { ApiError, api } from "@/lib/api";
 import { DockContext, useDockBeside } from "@/lib/dock";
@@ -54,6 +55,7 @@ function Conversation({
   }, [turnCount]);
 
   if (!chat) return <div className="p-4">{error && !gone ? <ErrorNote error={error} /> : <Skeleton rows={2} />}</div>;
+  const dirs = chat.allowedDirs ?? (chat.cwd ? [chat.cwd] : []);
   const send = async (message: string) => setData(await api.sendChat(chat.id, message));
   return (
     <>
@@ -85,7 +87,25 @@ function Conversation({
         ) : (
           <Suggestions questions={questions.slice(0, 2)} disabled={false} onAsk={(q) => void send(q).catch((err: Error) => setActionError(err.message))} />
         )}
-        <ChatComposer compact busy={chat.busy} placeholder="Ask a follow-up, or for a change…" onSend={send} />
+        <FolderAccessPicker
+          compact
+          dirs={dirs}
+          disabled={chat.busy}
+          onChange={async (next) => {
+            setData(await api.updateChat(chat.id, { allowedDirs: next }));
+          }}
+        />
+        <ChatComposer
+          compact
+          busy={chat.busy}
+          placeholder="Ask a follow-up, or for a change…"
+          hint={
+            dirs.length > 0
+              ? "Inbox items carry outside payloads; the agent can edit files in granted folder(s) and proposes pi-jobs changes as cards."
+              : undefined
+          }
+          onSend={send}
+        />
       </div>
     </>
   );
@@ -113,6 +133,7 @@ export function InboxChat({
   const beside = useDockBeside();
   const [startError, setStartError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  const [allowedDirs, setAllowedDirs] = useState<string[]>([]);
   // The dock closes it on Escape, or a click outside, while it is over the page.
   useEffect(() => occupy(onClose), [occupy, onClose]);
   // Nothing stays pointed at once the panel is gone.
@@ -124,7 +145,7 @@ export function InboxChat({
     setStarting(true);
     setStartError(null);
     try {
-      setChatId((await api.createChat(message, { inbox: true })).id);
+      setChatId((await api.createChat(message, { inbox: true, ...(allowedDirs.length > 0 ? { allowedDirs } : {}) })).id);
     } finally {
       setStarting(false);
     }
@@ -156,8 +177,20 @@ export function InboxChat({
           </p>
           <Suggestions questions={questions} disabled={starting} onAsk={(q) => void start(q).catch((err: Error) => setStartError(err.message))} />
           {startError && <ErrorNote error={startError} />}
+          <FolderAccessPicker compact dirs={allowedDirs} disabled={starting} onChange={setAllowedDirs} />
           {/* Beside the page the message box takes the focus; over it (a phone), that would raise the keyboard over the suggestions. */}
-          <ChatComposer compact autoFocus={beside} busy={starting} placeholder="Ask about what's waiting, or say what to clean up…" onSend={start} />
+          <ChatComposer
+            compact
+            autoFocus={beside}
+            busy={starting}
+            placeholder="Ask about what's waiting, or say what to clean up…"
+            hint={
+              allowedDirs.length > 0
+                ? "Inbox items carry outside payloads; the agent can edit files in granted folder(s) and proposes pi-jobs changes as cards."
+                : undefined
+            }
+            onSend={start}
+          />
         </div>
       ) : (
         <Conversation key={chatId} chatId={chatId} questions={questions} onGone={forget} onPoint={onPoint} />

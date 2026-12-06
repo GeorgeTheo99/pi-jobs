@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
-import { isBuiltinAgent } from "./agents.ts";
+import { statSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { agentCommand, isBuiltinAgent } from "./agents.ts";
 import { MAX_BULK_ITEMS, closableWork, itemHeadCommit, promotableStage } from "./items.ts";
 import { parseVerdict, summarizePayload } from "./report.ts";
 import { cronError } from "./scheduler.ts";
-import { DEFAULT_RETRIES, MAX_RETRIES, NON_WORK_MODES, RELEASE_MODES, type ChatAction, type Job, type Run, type Settings, type Store } from "./store.ts";
+import { DEFAULT_RETRIES, MAX_RETRIES, NON_WORK_MODES, RELEASE_MODES, type Chat, type ChatAction, type Job, type Run, type Settings, type Store } from "./store.ts";
 import { MAX_INSTRUCTIONS } from "./validate.ts";
 
 /**
@@ -85,7 +88,7 @@ interface Definition {
   plan(args: Record<string, unknown>, store: Store): Plan;
   request(args: Record<string, unknown>, store: Store): ApiCall;
   /** What applying did; `secret` goes to the owner's card only. */
-  outcome(response: unknown, args: Record<string, unknown>): { text: string; secret?: string; runId?: number; jobId?: number };
+  outcome(response: unknown, args: Record<string, unknown>): { text: string; secret?: string; runId?: number; jobId?: number; chatId?: number };
 }
 
 function intArg(args: Record<string, unknown>, name: string): number {
@@ -359,6 +362,42 @@ const watchSummary = (response: unknown) => {
   const started = result.runs.length ? `started run${result.runs.length > 1 ? "s" : ""} ${result.runs.map((r) => `#${r.id}`).join(", ")}` : "no new items";
   return `Checked the watch: ${started}${result.error ? `; ${result.error}` : ""}`;
 };
+
+const MAX_SESSION_DIRS = 20;
+
+function sessionDirs(args: Record<string, unknown>): string[] {
+  const raw: unknown[] = [];
+  if (args.allowedDirs !== undefined) {
+    if (!Array.isArray(args.allowedDirs)) throw new ActionError("allowedDirs must be an array of directory paths");
+    raw.push(...args.allowedDirs);
+  }
+  if (args.cwd !== undefined && args.cwd !== null) {
+    if (typeof args.cwd !== "string") throw new ActionError("cwd must be a directory path");
+    raw.unshift(args.cwd);
+  }
+  const dirs: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== "string" || !item.trim()) throw new ActionError("Each folder path must be a non-empty string");
+    const expanded = item.trim().replace(/^~(?=$|\/)/, os.homedir());
+    if (!path.isAbsolute(expanded)) throw new ActionError(`Use an absolute path: ${item}`);
+    const normalized = path.resolve(expanded);
+    let isDir = false;
+    try {
+      isDir = statSync(normalized).isDirectory();
+    } catch {
+      isDir = false;
+    }
+    if (!isDir) throw new ActionError(`Not an existing directory: ${normalized}`);
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      dirs.push(normalized);
+    }
+  }
+  if (dirs.length === 0) throw new ActionError("Provide cwd or allowedDirs with at least one existing directory");
+  if (dirs.length > MAX_SESSION_DIRS) throw new ActionError(`At most ${MAX_SESSION_DIRS} folders at once`);
+  return dirs;
+}
 
 const DEFINITIONS: Record<string, Definition> = {
   create_job: {
@@ -689,6 +728,52 @@ const DEFINITIONS: Record<string, Definition> = {
     },
     outcome: (_response, args) => ({ text: `Revoked API token "${String(args.name)}"` }),
   },
+  start_session: {
+    help: `start_session {"cwd"?: dir, "allowedDirs"?: [dir, ...], "message", "agent"?: agentId}: start a new agent session with direct read/write/command access in one or more local repositories or folders (working directory is the first folder), for fixes that belong in a repo rather than in pi-jobs config.`,
+    plan(args, store) {
+      const dirs = sessionDirs(args);
+      const message = typeof args.message === "string" ? args.message.trim() : "";
+      if (!message) throw new ActionError("message must tell the session what to do");
+      if (message.length > MAX_INSTRUCTIONS) {
+        throw new ActionError(`message: Keep it under ${MAX_INSTRUCTIONS.toLocaleString("en-US")} characters`);
+      }
+      let agent: string | undefined;
+      if (args.agent !== undefined && args.agent !== null) {
+        const settings = store.getSettings();
+        if (typeof args.agent !== "string" || !args.agent.trim() || agentCommand(settings.agents, args.agent.trim()) === null) {
+          throw new ActionError(
+            `Choose one of ${Object.keys(settings.agents).join(", ")}, "pi:<model alias>", or omit agent for the default`,
+          );
+        }
+        agent = args.agent.trim();
+      }
+      const changes: ChatAction["changes"] = [
+        { field: dirs.length === 1 ? "cwd" : "allowedDirs", before: null, after: dirs.length === 1 ? dirs[0] : dirs.join("\n") },
+        { field: "message", before: null, after: message },
+        ...(agent ? [{ field: "agent", before: null, after: agent }] : []),
+      ];
+      return {
+        title: dirs.length === 1 ? `Start session in ${dirs[0]}` : `Start session in ${plural(dirs.length, "folder")}`,
+        changes,
+        risky: true,
+        basis: null,
+      };
+    },
+    request(args) {
+      const dirs = sessionDirs(args);
+      const message = String(args.message).trim();
+      const agent = typeof args.agent === "string" && args.agent.trim() ? args.agent.trim() : undefined;
+      return {
+        method: "POST",
+        path: "/api/chats",
+        body: { allowedDirs: dirs, mode: "directory", message, ...(agent ? { agent } : {}) },
+      };
+    },
+    outcome(response) {
+      const chat = response as Chat;
+      return { text: `Started chat #${chat.id}`, chatId: chat.id };
+    },
+  },
 };
 
 // The name from before releases; agents that learned it still get a card.
@@ -745,7 +830,7 @@ export async function applyAction(action: ChatAction, store: Store, callApi: Cal
     const now = definition.plan(action.args, store);
     if (now.basis !== action.basis) throw new ActionError("Its target changed since this was proposed; ask again for an up-to-date proposal");
     const response = await callApi(definition.request(action.args, store));
-    const { text, secret, runId, jobId } = definition.outcome(response, action.args);
+    const { text, secret, runId, jobId, chatId } = definition.outcome(response, action.args);
     return {
       action: {
         ...action,
@@ -753,6 +838,7 @@ export async function applyAction(action: ChatAction, store: Store, callApi: Cal
         result: text,
         ...(runId !== undefined ? { resultRunId: runId } : {}),
         ...(jobId !== undefined ? { resultJobId: jobId } : {}),
+        ...(chatId !== undefined ? { resultChatId: chatId } : {}),
         error: null,
       },
       ...(secret ? { secret } : {}),

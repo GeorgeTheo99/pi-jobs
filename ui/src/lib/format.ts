@@ -97,6 +97,12 @@ export function repoName(repoPath: string): string {
   return repoPath.replace(/\/+$/, "").split("/").pop() || repoPath;
 }
 
+/** Compact display for a directory path: the last two segments, with the full path in `title`. */
+export function shortDirPath(fullPath: string): string {
+  const parts = fullPath.split("/").filter(Boolean);
+  return parts.length <= 2 ? fullPath : parts.slice(-2).join("/");
+}
+
 export const SCHEDULE_PRESETS: { label: string; expression: string }[] = [
   { label: "Hourly", expression: "0 * * * *" },
   { label: "Daily 6:00", expression: "0 6 * * *" },

@@ -182,11 +182,11 @@ export function ChatTurnView({
         {running ? (
           <div className="grid gap-2">
             <p className="text-[14px] text-fog">
-              {chat.cwd !== null
-                ? "Working… the agent is running in this directory."
+              {(chat.allowedDirs?.length ?? (chat.cwd ? 1 : 0)) > 0
+                ? "Working… the agent is running in the granted folder(s)."
                 : "Thinking… it can take a minute or two while the agent reads."}
             </p>
-            <LiveLog chatId={chat.id} turnId={turn.id} parseActions={chat.cwd === null} />
+            <LiveLog chatId={chat.id} turnId={turn.id} parseActions={(chat.mode ?? (chat.cwd ? "directory" : "manage")) !== "directory"} />
           </div>
         ) : (
           <>

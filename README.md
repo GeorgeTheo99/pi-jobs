@@ -314,10 +314,10 @@ item starts one with that context, and **Ask about it** on the Inbox opens one
   written at a time per chat (at most 4 at once), for up to 15 minutes;
   **Stop** ends one. Pi's `jobs_*` tools aren't loaded in a chat's agent: it proposes, never acts.
 
-- **Directory sessions.** Switch New Chat to **Directory session** (or pass `"cwd"` to `POST /api/chats`) to pick any repository or folder and run a normal, persistent agent session directly in that directory—with access to its files, tools and `AGENTS.md`, plus a brief note that it is replying via the pi-jobs web UI (non-interactive turns, Markdown replies). Unlike management chats, directory sessions don't propose action cards, don't disable Pi's `jobs_*` tools, and never sweep unrelated processes or delete the target directory when the chat is deleted.
+- **Folder & repository access.** Every chat (New chat, job/item chats, the Inbox chat, and active chats mid-conversation) includes a **Folder access** bar. By default, chats start in **Manage pi-jobs** mode (read-only); grant one or more repositories, arbitrary folders, or a whole root (such as `~/local_code`) to let the agent work directly in those folders (reading, editing files, running commands, and creating branches/commits) while keeping pi-jobs context and action cards. Unscoped chats also have a **Manage pi-jobs** / **Standalone session** switch (works on New chat and mid-conversation once a folder is granted): **Standalone session** runs a normal directory session with no pi-jobs action cards and Pi's `jobs_*` tools enabled. Read-only management chats can also propose a **Start session** (`start_session`, marked **Review carefully**) card to launch a standalone directory session with fix instructions pre-filled. Deleting a chat never touches files in granted folders, and pi-jobs never sweeps unrelated processes by working directory.
 
-The API: `GET`/`POST /api/chats` (`{"message", "jobId"?, "runId"?, "inbox"?: true, "cwd"?}`), `GET`/`DELETE
-/api/chats/<id>`, `POST /api/chats/<id>/messages` and `/cancel`, `GET
+The API: `GET`/`POST /api/chats` (`{"message", "jobId"?, "runId"?, "inbox"?: true, "cwd"?, "allowedDirs"?: [...], "mode"?: "manage" | "directory"}`), `GET`/`PATCH`/`DELETE
+/api/chats/<id>` (`PATCH` with `{"allowedDirs"?: [...], "mode"?: "manage" | "directory"}` updates folder access or chat mode), `POST /api/chats/<id>/messages` and `/cancel`, `GET
 /api/chats/<id>/turns/<turn>/log`, and `POST /api/chats/<id>/turns/<turn>/actions/<index>` with
 `{"decision": "apply" | "dismiss"}` (the response carries a created token's value, once).
 

@@ -3,10 +3,55 @@ import { stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { applyAction } from "../actions.ts";
-import type { Chat } from "../store.ts";
+import type { Chat, ChatMode } from "../store.ts";
 import { HttpError, readChunk, readJson } from "../http.ts";
 import { MAX_INSTRUCTIONS, agentError } from "../validate.ts";
 import type { AppContext, Route } from "./context.ts";
+
+const MAX_ALLOWED_DIRS = 20;
+
+async function parseAllowedDirs(body: Record<string, unknown>): Promise<string[]> {
+  const field = body.allowedDirs !== undefined ? "allowedDirs" : "cwd";
+  const raw: unknown[] = [];
+  if (body.cwd !== undefined && body.cwd !== null) {
+    if (typeof body.cwd !== "string") {
+      throw new HttpError(400, "Fix the highlighted fields", { [field]: "Use an absolute path to an existing directory" });
+    }
+    if (body.cwd.trim()) raw.push(body.cwd);
+  }
+  if (body.allowedDirs !== undefined) {
+    if (!Array.isArray(body.allowedDirs)) {
+      throw new HttpError(400, "Fix the highlighted fields", { allowedDirs: "Send a list of directory paths" });
+    }
+    for (const entry of body.allowedDirs) {
+      if (typeof entry !== "string") {
+        throw new HttpError(400, "Fix the highlighted fields", { allowedDirs: "Use absolute paths to existing directories" });
+      }
+      if (entry.trim()) raw.push(entry);
+    }
+  }
+  const dirs: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const trimmed = (item as string).trim();
+    const expanded = trimmed.replace(/^~(?=$|\/)/, os.homedir());
+    if (!path.isAbsolute(expanded)) {
+      throw new HttpError(400, "Fix the highlighted fields", { [field]: `Use an absolute path to an existing directory: ${trimmed}` });
+    }
+    const normalized = path.resolve(expanded);
+    if (!(await stat(normalized).then((s) => s.isDirectory(), () => false))) {
+      throw new HttpError(400, "Fix the highlighted fields", { [field]: `Not a directory: ${normalized}` });
+    }
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      dirs.push(normalized);
+    }
+  }
+  if (dirs.length > MAX_ALLOWED_DIRS) {
+    throw new HttpError(400, "Fix the highlighted fields", { [field]: `At most ${MAX_ALLOWED_DIRS} folders at once` });
+  }
+  return dirs;
+}
 
 export function chatRoutes(ctx: AppContext): Route[] {
   const { store, chats, runner, findJob } = ctx;
@@ -23,24 +68,20 @@ export function chatRoutes(ctx: AppContext): Route[] {
         if (body.runId != null && runId === null) throw new HttpError(404, "Run not found");
         if (body.inbox !== undefined && typeof body.inbox !== "boolean") throw new HttpError(400, "inbox must be true or false");
         if (body.inbox === true && (jobId !== null || runId !== null)) throw new HttpError(400, "A chat is about the Inbox, a job or an item: send one of them");
-        let cwd: string | null = null;
-        if (body.cwd !== undefined && body.cwd !== null) {
-          if (typeof body.cwd !== "string") throw new HttpError(400, "Fix the highlighted fields", { cwd: "Use an absolute path to an existing directory" });
-          const trimmed = body.cwd.trim();
-          if (trimmed) {
-            const expanded = trimmed.replace(/^~(?=$|\/)/, os.homedir());
-            const normalized = expanded.length > 1 ? expanded.replace(/\/+$/, "") : expanded;
-            if (!path.isAbsolute(normalized)) {
-              throw new HttpError(400, "Fix the highlighted fields", { cwd: "Use an absolute path to an existing directory" });
-            }
-            if (!(await stat(normalized).then((s) => s.isDirectory(), () => false))) {
-              throw new HttpError(400, "Fix the highlighted fields", { cwd: "Not a directory" });
-            }
-            cwd = normalized;
+        const allowedDirs = await parseAllowedDirs(body);
+        const scoped = body.inbox === true || jobId !== null || runId !== null;
+        let mode: ChatMode;
+        if (body.mode !== undefined) {
+          if (body.mode !== "manage" && body.mode !== "directory") throw new HttpError(400, 'mode must be "manage" or "directory"');
+          if (body.mode === "directory" && scoped) {
+            throw new HttpError(400, "A directory session can't also be scoped to the Inbox, a job or an item");
           }
-        }
-        if (cwd !== null && (body.inbox === true || jobId !== null || runId !== null)) {
-          throw new HttpError(400, "A directory session can't also be scoped to the Inbox, a job or an item");
+          if (body.mode === "directory" && allowedDirs.length === 0) {
+            throw new HttpError(400, "Fix the highlighted fields", { allowedDirs: "Choose at least one folder for a directory session" });
+          }
+          mode = body.mode;
+        } else {
+          mode = allowedDirs.length > 0 && !scoped ? "directory" : "manage";
         }
         const settings = store.getSettings();
         const agent = body.agent == null ? settings.defaultAgent : body.agent;
@@ -48,11 +89,64 @@ export function chatRoutes(ctx: AppContext): Route[] {
         if (agentProblem) throw new HttpError(400, "Fix the highlighted fields", { agent: agentProblem });
         const line = message.split("\n")[0]!.trim();
         const title = line.length > 80 ? `${line.slice(0, 79).trimEnd()}…` : line;
-        const chat = store.createChat({ title, jobId, runId, inbox: body.inbox === true, cwd, agent: agent as string, sessionId: randomUUID() });
+        const chat = store.createChat({
+          title,
+          jobId,
+          runId,
+          inbox: body.inbox === true,
+          mode,
+          cwd: allowedDirs[0] ?? null,
+          allowedDirs,
+          agent: agent as string,
+          sessionId: randomUUID(),
+        });
         return sendMessage(chat, message);
       },
     ],
     ["GET", /^\/api\/chats\/(\d+)$/, async (_req, [id]) => chatView(findChat(id))],
+    [
+      "PATCH",
+      /^\/api\/chats\/(\d+)$/,
+      async (req, [id]) => {
+        const initial = findChat(id);
+        if (chats.isBusy(initial.id)) throw new HttpError(409, "Wait for the reply, or stop it, before changing chat access or mode");
+        const body = await readJson(req);
+        const updatingDirs = body.allowedDirs !== undefined || body.cwd !== undefined;
+        const updatingMode = body.mode !== undefined;
+        if (!updatingDirs && !updatingMode) {
+          throw new HttpError(400, "Send allowedDirs, cwd, or mode to update the chat");
+        }
+        const parsedDirs = updatingDirs ? await parseAllowedDirs(body) : null;
+        // Re-read and re-check synchronously after async stat/body reads so a turn starting concurrently cannot race.
+        const chat = findChat(id);
+        if (chats.isBusy(chat.id)) throw new HttpError(409, "Wait for the reply, or stop it, before changing chat access or mode");
+        const allowedDirs = parsedDirs ?? chat.allowedDirs;
+        const scoped = chat.inbox || chat.jobId !== null || chat.runId !== null;
+        let nextMode: ChatMode;
+        if (updatingMode) {
+          if (body.mode !== "manage" && body.mode !== "directory") throw new HttpError(400, 'mode must be "manage" or "directory"');
+          if (body.mode === "directory" && scoped) {
+            throw new HttpError(400, "A directory session can't also be scoped to the Inbox, a job or an item");
+          }
+          if (body.mode === "directory" && allowedDirs.length === 0) {
+            throw new HttpError(400, "Fix the highlighted fields", { allowedDirs: "Choose at least one folder for a directory session" });
+          }
+          nextMode = body.mode;
+        } else {
+          // Revoking the last folder from a directory session turns it into a read-only management chat.
+          nextMode = chat.mode === "directory" && allowedDirs.length === 0 ? "manage" : chat.mode;
+        }
+        const nextCwd = allowedDirs[0] ?? null;
+        const cwdChanged = nextCwd !== chat.cwd;
+        const modeChanged = nextMode !== chat.mode;
+        const updated = store.updateChat(chat.id, {
+          ...(updatingDirs ? { allowedDirs } : {}),
+          ...(modeChanged ? { mode: nextMode } : {}),
+          ...(cwdChanged || modeChanged ? { sessionId: randomUUID() } : {}),
+        })!;
+        return chatView(updated);
+      },
+    ],
     [
       "DELETE",
       /^\/api\/chats\/(\d+)$/,

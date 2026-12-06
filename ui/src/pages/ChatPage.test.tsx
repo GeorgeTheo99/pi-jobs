@@ -151,11 +151,13 @@ test("loading a chat restores saved scroll instead of forcing scrollIntoView to 
   expect(scrollIntoView).not.toHaveBeenCalled();
 });
 
-test("starting a directory session lets the owner pick a repository and shows directory-session UI", async () => {
+test("New chat keeps Manage pi-jobs when picking folders and supports switching to Standalone session", async () => {
   const dirChat = sampleChat({
     id: 12,
     title: "Inspect failing tests",
+    mode: "directory",
     cwd: "/Users/me/local_code/demo",
+    allowedDirs: ["/Users/me/local_code/demo", "/Users/me/local_code"],
     turns: [
       {
         id: 21,
@@ -173,44 +175,131 @@ test("starting a directory session lets the owner pick a repository and shows di
     ],
   });
   vi.spyOn(api, "repos").mockResolvedValue({
-    repos: [{ path: "/Users/me/local_code/demo", label: "demo" }],
+    repos: [
+      { path: "/Users/me/local_code/demo", label: "demo" },
+      { path: "/Users/me/local_code/my-ai", label: "my-ai" },
+    ],
     roots: ["/Users/me/local_code"],
   });
   const createChat = vi.spyOn(api, "createChat").mockResolvedValue(dirChat);
   vi.spyOn(api, "chat").mockResolvedValue(dirChat);
 
   const { router } = renderApp(["/chats"]);
-  fireEvent.click(screen.getByRole("radio", { name: "Directory session" }));
 
-  // Send stays disabled until a directory is selected.
+  // Starts in Manage pi-jobs (read-only) with folder access immediately visible.
+  expect(screen.getByText("Read-only")).toBeTruthy();
   const box = screen.getByRole("textbox", { name: "Message" });
   fireEvent.change(box, { target: { value: "Inspect failing tests" } });
-  expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(true);
-  expect(screen.getByText(/Choose a repository or directory above/i)).toBeTruthy();
 
-  // Open the path picker (defaults to Repositories tab) and choose demo.
-  fireEvent.click(screen.getByRole("button", { name: /Choose/ }));
+  // Switching to Standalone session before choosing a folder disables Send.
+  fireEvent.click(screen.getByRole("radio", { name: "Standalone session" }));
+  expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByText(/Choose at least one repo or folder above to start a standalone session/i)).toBeTruthy();
+
+  // Switch back to Manage pi-jobs and pick repos: stays in manage mode (cards + folder access).
+  fireEvent.click(screen.getByRole("radio", { name: "Manage pi-jobs" }));
+  fireEvent.click(screen.getByRole("button", { name: /Choose repo \/ folder/ }));
   const repoBtn = await screen.findByRole("button", { name: /demo/ });
   fireEvent.click(repoBtn);
+  fireEvent.click(screen.getByRole("button", { name: /^me\/local_code$/ }));
+  expect(screen.getByText(/proposes pi-jobs changes as cards/i)).toBeTruthy();
 
+  // Explicitly choose Standalone session to launch a directory chat.
+  fireEvent.click(screen.getByRole("radio", { name: "Standalone session" }));
   expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(false);
-  expect(screen.getByText(/Runs a normal agent session directly in this directory/i)).toBeTruthy();
+  expect(screen.getByText(/Runs a standalone agent session directly in the granted folder\(s\)/i)).toBeTruthy();
 
   fireEvent.click(screen.getByRole("button", { name: "Send" }));
-  await waitFor(() => expect(createChat).toHaveBeenCalledWith("Inspect failing tests", { cwd: "/Users/me/local_code/demo" }));
+
+  await waitFor(() =>
+    expect(createChat).toHaveBeenCalledWith("Inspect failing tests", {
+      mode: "directory",
+      allowedDirs: ["/Users/me/local_code/demo", "/Users/me/local_code"],
+    }),
+  );
   await waitFor(() => expect(router.state.location.pathname).toBe("/chats/12"));
 
-  // Single-chat header shows the directory chip and directory-session composer copy.
-  expect(screen.getByText("/Users/me/local_code/demo")).toBeTruthy();
-  expect(screen.getByText(/Continues this session directly in the directory/i)).toBeTruthy();
-  expect(screen.queryByText(/nothing runs until you click Apply/i)).toBeNull();
+  // Single-chat page shows granted folders, standalone copy, and mid-chat mode switch.
+  expect(screen.getAllByText(/local_code\/demo/).length).toBeGreaterThan(0);
+  expect(screen.getByText(/Continues this standalone session directly in the granted folder\(s\)/i)).toBeTruthy();
+
+  // Switching mode mid-chat keeps granted folders intact.
+  const switchedChat: ChatWithTurns = { ...dirChat, mode: "manage" };
+  vi.spyOn(api, "chat").mockResolvedValue(switchedChat);
+  const updateChat = vi.spyOn(api, "updateChat").mockResolvedValue(switchedChat);
+  fireEvent.click(screen.getByRole("radio", { name: "Manage pi-jobs" }));
+  await waitFor(() => expect(updateChat).toHaveBeenCalledWith(12, { mode: "manage" }));
+  expect(await screen.findByText(/proposes pi-jobs changes as cards/i)).toBeTruthy();
+});
+
+test("an active job chat offers one-click access to the job's repo and updates folder access mid-conversation", async () => {
+  const jobChat = sampleChat({
+    id: 20,
+    title: "Why did run #62 fail?",
+    jobId: 11,
+    mode: "manage",
+    cwd: null,
+    allowedDirs: [],
+  });
+  const grantedChat: ChatWithTurns = {
+    ...jobChat,
+    cwd: "/Users/me/local_code/my-ai",
+    allowedDirs: ["/Users/me/local_code/my-ai"],
+  };
+  vi.spyOn(api, "chat").mockResolvedValue(jobChat);
+  vi.spyOn(api, "job").mockResolvedValue({
+    id: 11,
+    name: "Publish my-ai",
+    kind: "command",
+    repoPath: "/Users/me/local_code/my-ai",
+    baseRef: "",
+    prompt: "",
+    command: "scripts/publish-myai.sh",
+    agent: null,
+    schedule: null,
+    webhookToken: null,
+    timeoutMinutes: 30,
+    checkCommand: null,
+    pushBranch: false,
+    catchUp: true,
+    retries: 0,
+    watchCommand: null,
+    watchCheckedAt: null,
+    watchError: null,
+    approveRuns: false,
+    proposeBeforeApproval: false,
+    shipCommand: null,
+    releaseInstructions: null,
+    verifyCommand: null,
+    promoteInstructions: null,
+    promoteVerifyCommand: null,
+    autoRelease: false,
+    enabled: true,
+    lastFiredAt: null,
+    effectiveAgent: "pi",
+    nextRunAt: null,
+    lastRun: null,
+    webhookPath: "/api/hooks/11",
+    createdAt: "2026-12-04T18:00:00.000Z",
+    updatedAt: "2026-12-04T18:00:00.000Z",
+  });
+  const updateChat = vi.spyOn(api, "updateChat").mockResolvedValue(grantedChat);
+
+  renderApp(["/chats/20"]);
+  const allowBtn = await screen.findByRole("button", { name: /Allow my-ai/ });
+  fireEvent.click(allowBtn);
+
+  await waitFor(() => expect(updateChat).toHaveBeenCalledWith(20, { allowedDirs: ["/Users/me/local_code/my-ai"] }));
+  expect(await screen.findByText(/The agent can edit files and run commands in the granted folder\(s\), and proposes pi-jobs changes as cards/i)).toBeTruthy();
 });
 
 test("directory chats show their folder in Recent chats and confirm that files stay untouched on delete", async () => {
   const dirChat = sampleChat({
     id: 15,
     title: "Refactor parser",
+    mode: "directory",
     cwd: "/Users/me/local_code/demo",
+    allowedDirs: ["/Users/me/local_code/demo"],
   });
   vi.spyOn(api, "chats").mockResolvedValue([{ ...dirChat, lastTurn: dirChat.turns[0]! }]);
   vi.spyOn(api, "chat").mockResolvedValue(dirChat);
@@ -223,5 +312,5 @@ test("directory chats show their folder in Recent chats and confirm that files s
   fireEvent.click(screen.getByRole("link", { name: /Refactor parser/ }));
   await screen.findByText("/Users/me/local_code/demo");
   fireEvent.click(screen.getByRole("button", { name: /Delete/ }));
-  expect(confirm).toHaveBeenCalledWith("Delete this chat? Files in the directory stay untouched.");
+  expect(confirm).toHaveBeenCalledWith("Delete this chat? Files in the granted folders stay untouched.");
 });

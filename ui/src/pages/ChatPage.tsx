@@ -1,10 +1,10 @@
-import { ArrowLeft, Folder, MessagesSquare, Plus, Square, Trash2 } from "lucide-react";
+import { ArrowLeft, Folder, Lock, MessagesSquare, Plus, Square, Trash2 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ChatComposer, ChatTurnView } from "@/components/Chat";
-import { PathPicker } from "@/components/PathPicker";
-import { ErrorNote, Field, PageHeader, Skeleton } from "@/components/ui";
-import { ApiError, agentLabel, api, type ChatWithTurns } from "@/lib/api";
+import { FolderAccessPicker } from "@/components/FolderAccessPicker";
+import { ErrorNote, PageHeader, Skeleton } from "@/components/ui";
+import { ApiError, agentLabel, api, type Chat, type ChatMode, type ChatWithTurns } from "@/lib/api";
 import {
   chatDraftKey,
   clearCachedChat,
@@ -16,14 +16,49 @@ import {
   setChatScroll,
   setLastChatId,
 } from "@/lib/chatState";
-import { relativeTime } from "@/lib/format";
+import { relativeTime, shortDirPath } from "@/lib/format";
 import { useChat } from "@/lib/useChat";
 import { useNow, usePoll, useRefreshOnChange } from "@/lib/usePoll";
 
-/** Compact display for a directory path in lists: the last two segments, with the full path in `title`. */
-function shortPath(fullPath: string): string {
-  const parts = fullPath.split("/").filter(Boolean);
-  return parts.length <= 2 ? fullPath : parts.slice(-2).join("/");
+function chatDirs(chat: Pick<Chat, "cwd" | "allowedDirs">): string[] {
+  if (chat.allowedDirs && chat.allowedDirs.length > 0) return chat.allowedDirs;
+  return chat.cwd ? [chat.cwd] : [];
+}
+
+function chatMode(chat: Pick<Chat, "mode" | "cwd">): "manage" | "directory" {
+  return chat.mode ?? (chat.cwd ? "directory" : "manage");
+}
+
+/** Resolves the repository/folder of a chat's job or run so FolderAccessPicker can offer a one-click grant. */
+function useSuggestedRepo(jobId: number | null | undefined, runId: number | null | undefined): string | null {
+  const [repoPath, setRepoPath] = useState<string | null>(null);
+  useEffect(() => {
+    let stale = false;
+    const load = async () => {
+      try {
+        if (jobId != null && Number.isInteger(jobId) && jobId > 0) {
+          const job = await api.job(jobId);
+          if (!stale) setRepoPath(job.repoPath || null);
+          return;
+        }
+        if (runId != null && Number.isInteger(runId) && runId > 0) {
+          const run = await api.run(runId);
+          if (stale) return;
+          const job = await api.job(run.jobId);
+          if (!stale) setRepoPath(job.repoPath || null);
+          return;
+        }
+      } catch {
+        // Optional convenience suggestion; ignore lookup errors.
+      }
+      if (!stale) setRepoPath(null);
+    };
+    void load();
+    return () => {
+      stale = true;
+    };
+  }, [jobId, runId]);
+  return repoPath;
 }
 
 /** What a chat is about, as a link: the Inbox, a job or an item. */
@@ -49,7 +84,7 @@ function About({ jobId, runId, inbox = false }: { jobId: number | null; runId: n
   return null;
 }
 
-/** Chats, newest first, and a box to start one (managing pi-jobs, or a normal session in a directory). */
+/** Chats, newest first, and a box to start one (read-only management, or with direct access to any repos/folders). */
 export function ChatsPage() {
   const [params] = useSearchParams();
   const jobId = params.get("jobId") ? Number(params.get("jobId")) : undefined;
@@ -66,21 +101,22 @@ export function ChatsPage() {
   });
   const { data: settings } = usePoll(api.settings, null);
   const { data: piModels } = usePoll(api.piModels, null);
-  const [mode, setMode] = useState<"manage" | "directory">(() => (!scopedToItem && urlCwd ? "directory" : "manage"));
-  const [cwd, setCwd] = useState(urlCwd);
+  const [mode, setMode] = useState<ChatMode>(() => (!scopedToItem && urlCwd.trim() ? "directory" : "manage"));
+  const [allowedDirs, setAllowedDirs] = useState<string[]>(() => (urlCwd.trim() ? [urlCwd.trim()] : []));
   const [prevUrlCwd, setPrevUrlCwd] = useState(urlCwd);
-  const [cwdError, setCwdError] = useState<string | null>(null);
+  const [dirsError, setDirsError] = useState<string | null>(null);
   const [agent, setAgent] = useState<string>("");
+  const suggestedDir = useSuggestedRepo(jobId, runId);
   useRefreshOnChange(refresh);
   const navigate = useNavigate();
   const now = useNow();
 
   if (urlCwd !== prevUrlCwd) {
     setPrevUrlCwd(urlCwd);
-    if (!scopedToItem && urlCwd) {
-      setMode("directory");
-      setCwd(urlCwd);
-      setCwdError(null);
+    if (urlCwd.trim()) {
+      setAllowedDirs([urlCwd.trim()]);
+      if (!scopedToItem) setMode("directory");
+      setDirsError(null);
     }
   }
 
@@ -88,24 +124,34 @@ export function ChatsPage() {
     if (jobId === undefined && runId === undefined) setLastChatId(null);
   }, [jobId, runId]);
 
-  const isDirectoryMode = !scopedToItem && mode === "directory";
+  const hasFolders = allowedDirs.length > 0;
+  const isDirectory = !scopedToItem && mode === "directory";
+  const missingRequiredDir = isDirectory && !hasFolders;
   const placeholder =
     runId !== undefined
-      ? "Ask about this item, or say what to do with it…"
+      ? hasFolders
+        ? "Ask about this item, or tell the agent what to fix in the granted folder(s)…"
+        : "Ask about this item, or say what to do with it…"
       : jobId !== undefined
-        ? "Ask about this job, or say what to change…"
-        : isDirectoryMode
-          ? "Ask a question, investigate a bug, or ask the agent to make changes in this directory…"
-          : "Set up a job, change one, ask why a run failed, approve what's waiting…";
-  const composerHint = isDirectoryMode
-    ? cwd.trim()
-      ? "Runs a normal agent session directly in this directory — the agent can edit files and run commands."
-      : "Choose a repository or directory above to start a session."
-    : undefined;
+        ? hasFolders
+          ? "Ask about this job, or tell the agent what to fix in the granted folder(s)…"
+          : "Ask about this job, or say what to change…"
+        : isDirectory
+          ? "Ask a question, investigate a bug, or ask the agent to make changes in the granted folder(s)…"
+          : hasFolders
+            ? "Set up or update jobs, or ask the agent to edit files in the granted folder(s)…"
+            : "Set up a job, change one, ask why a run failed, approve what's waiting…";
+  const composerHint = isDirectory
+    ? hasFolders
+      ? "Runs a standalone agent session directly in the granted folder(s) — edits files and runs commands (no pi-jobs action cards)."
+      : "Choose at least one repo or folder above to start a standalone session."
+    : hasFolders
+      ? "The agent can edit files and run commands in the granted folder(s), and proposes pi-jobs changes as cards."
+      : "Read-only — the agent proposes changes as cards; choose a repo or folder above to let it edit files directly.";
 
   return (
     <>
-      <PageHeader title="Chat" meta="Manage pi-jobs with proposed cards, or run a normal agent session in any directory." />
+      <PageHeader title="Chat" meta="Manage pi-jobs with proposed cards, or run a standalone session in any repo or folder." />
       <div className="grid max-w-[880px] gap-8">
         <div className="grid gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -120,13 +166,13 @@ export function ChatsPage() {
                     aria-checked={mode === "manage"}
                     onClick={() => {
                       setMode("manage");
-                      setCwdError(null);
+                      setDirsError(null);
                     }}
                   >
                     Manage pi-jobs
                   </button>
                   <button type="button" role="radio" aria-checked={mode === "directory"} onClick={() => setMode("directory")}>
-                    Directory session
+                    Standalone session
                   </button>
                 </div>
               )}
@@ -154,49 +200,39 @@ export function ChatsPage() {
               </label>
             )}
           </div>
-          {isDirectoryMode && (
-            <div className="grid gap-2 rounded-[12px] border border-steel/30 bg-inkwell/40 p-4">
-              <Field
-                label="Working directory"
-                error={cwdError ?? undefined}
-                hint="Runs a normal agent session in this directory with access to its files, tools, and AGENTS.md. The agent knows it is replying via the pi-jobs web UI."
-              >
-                {(p) => (
-                  <PathPicker
-                    {...p}
-                    mode="directory"
-                    defaultTab="repos"
-                    value={cwd}
-                    onChange={(next) => {
-                      setCwd(next);
-                      setCwdError(null);
-                    }}
-                    placeholder="/Users/me/local_code/my-app"
-                  />
-                )}
-              </Field>
-            </div>
-          )}
+          <FolderAccessPicker
+            dirs={allowedDirs}
+            suggestedDir={suggestedDir}
+            error={dirsError}
+            onChange={(next) => {
+              setAllowedDirs(next);
+              setDirsError(null);
+            }}
+          />
           <ChatComposer
             key={newChatDraftKey(jobId, runId)}
             draftKey={newChatDraftKey(jobId, runId)}
             busy={false}
-            disabled={isDirectoryMode && !cwd.trim()}
-            autoFocus={!isDirectoryMode}
+            disabled={missingRequiredDir}
+            autoFocus
             placeholder={placeholder}
             hint={composerHint}
             onSend={async (message) => {
-              setCwdError(null);
+              setDirsError(null);
               try {
                 const chat = await api.createChat(message, {
-                  ...(isDirectoryMode ? { cwd: cwd.trim() } : { jobId, runId }),
+                  ...(scopedToItem ? { jobId, runId } : { mode }),
+                  ...(allowedDirs.length > 0 ? { allowedDirs } : {}),
                   ...(agent ? { agent } : {}),
                 });
                 setCachedChat(chat);
                 setLastChatId(chat.id);
                 navigate(`/chats/${chat.id}`);
               } catch (err) {
-                if (err instanceof ApiError && err.fields.cwd) setCwdError(err.fields.cwd);
+                if (err instanceof ApiError) {
+                  const fieldErr = err.fields.allowedDirs ?? err.fields.cwd;
+                  if (fieldErr) setDirsError(fieldErr);
+                }
                 throw err;
               }
             }}
@@ -213,6 +249,7 @@ export function ChatsPage() {
             <ul className="grid gap-2">
               {chats.map((chat) => {
                 const pending = chat.lastTurn?.actions.filter((a) => a.status === "proposed").length ?? 0;
+                const dirs = chatDirs(chat);
                 return (
                   <li key={chat.id}>
                     <Link
@@ -220,7 +257,7 @@ export function ChatsPage() {
                       className="grid gap-1 rounded-[10px] border border-steel/30 bg-inkwell/40 px-4 py-3 transition-colors duration-150 hover:border-steel/60 hover:bg-inkwell/60"
                     >
                       <span className="flex items-center gap-2 text-[14px] font-semibold text-bone">
-                        {chat.cwd !== null ? (
+                        {dirs.length > 0 ? (
                           <Folder aria-hidden className="size-3.5 shrink-0 text-amber" />
                         ) : (
                           <MessagesSquare aria-hidden className="size-3.5 shrink-0 text-fog" />
@@ -231,10 +268,11 @@ export function ChatsPage() {
                         {relativeTime(chat.updatedAt, now)}
                         {chat.busy && " · replying…"}
                         {pending > 0 && ` · ${pending} change${pending === 1 ? "" : "s"} to review`}
-                        {chat.cwd !== null && (
-                          <span className="font-mono" title={chat.cwd}>
+                        {dirs.length > 0 && (
+                          <span className="font-mono" title={dirs.join(", ")}>
                             {" · "}
-                            {shortPath(chat.cwd)}
+                            {shortDirPath(dirs[0]!)}
+                            {dirs.length > 1 ? ` +${dirs.length - 1}` : ""}
                           </span>
                         )}
                         {chat.inbox && " · the Inbox"}
@@ -253,7 +291,7 @@ export function ChatsPage() {
   );
 }
 
-/** One chat: the conversation, its proposed changes as cards, and the next message. */
+/** One chat: the conversation, its proposed changes as cards, folder access controls, and the next message. */
 export function ChatPage() {
   const chatId = Number(useParams().id);
   const { chat, error, refresh, setData, actionError, setActionError, deciding, secrets, decide } = useChat(chatId);
@@ -263,6 +301,8 @@ export function ChatPage() {
   const scrollToEndRef = useRef(false);
   const hasChat = chat !== null && chat.id === chatId;
   const turnCount = hasChat ? chat.turns.length : 0;
+  const suggestedDir = useSuggestedRepo(hasChat ? chat.jobId : null, hasChat ? chat.runId : null);
+  const [savingMode, setSavingMode] = useState(false);
 
   useEffect(() => {
     if (Number.isInteger(chatId) && chatId > 0) setLastChatId(chatId);
@@ -319,6 +359,27 @@ export function ChatPage() {
     setCachedChat(next);
     setData(next);
   };
+  const dirs = chatDirs(chat);
+  const mode = chatMode(chat);
+  const unscoped = chat.jobId === null && chat.runId === null && !chat.inbox;
+  const isDirectorySession = mode === "directory" && dirs.length > 0;
+  const switchMode = async (next: ChatMode) => {
+    if (next === mode || chat.busy || savingMode) return;
+    setSavingMode(true);
+    setActionError(null);
+    try {
+      updateChat(await api.updateChat(chat.id, { mode: next }));
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingMode(false);
+    }
+  };
+  const composerHint = isDirectorySession
+    ? "Continues this standalone session directly in the granted folder(s) — the agent can edit files and run commands (no pi-jobs cards)."
+    : dirs.length > 0
+      ? "The agent can edit files and run commands in the granted folder(s), and proposes pi-jobs changes as cards."
+      : "Read-only — the agent proposes changes as cards. Grant folder access above to let it edit files directly.";
 
   return (
     <article className="grid max-w-[880px] gap-7">
@@ -330,10 +391,17 @@ export function ChatPage() {
               All chats
             </Link>
             <About jobId={chat.jobId} runId={chat.runId} inbox={chat.inbox} />
-            {chat.cwd !== null && (
-              <span className="chip max-w-full font-mono" title={chat.cwd}>
-                <Folder aria-hidden className="size-3 shrink-0 text-amber" />
-                <span className="truncate">{chat.cwd}</span>
+            {dirs.length > 0 ? (
+              dirs.map((dir) => (
+                <span key={dir} className="chip max-w-full font-mono" title={dir}>
+                  <Folder aria-hidden className="size-3 shrink-0 text-amber" />
+                  <span className="truncate">{dirs.length === 1 ? dir : shortDirPath(dir)}</span>
+                </span>
+              ))
+            ) : (
+              <span className="chip">
+                <Lock aria-hidden className="size-3 shrink-0 text-fog" />
+                Read-only
               </span>
             )}
             <span className="chip">{agentLabel(chat.agent)}</span>
@@ -360,8 +428,8 @@ export function ChatPage() {
               className="btn btn-ghost"
               onClick={() => {
                 const message =
-                  chat.cwd !== null
-                    ? "Delete this chat? Files in the directory stay untouched."
+                  dirs.length > 0
+                    ? "Delete this chat? Files in the granted folders stay untouched."
                     : "Delete this chat? Changes you applied stay.";
                 if (!window.confirm(message)) return;
                 void api.deleteChat(chat.id).then(
@@ -385,25 +453,59 @@ export function ChatPage() {
           <ChatTurnView key={turn.id} chat={chat} turn={turn} secrets={secrets} deciding={deciding} onDecide={(t, i, d) => void decide(t, i, d)} />
         ))}
       </section>
-      <ChatComposer
-        key={chatDraftKey(chat.id)}
-        draftKey={chatDraftKey(chat.id)}
-        busy={chat.busy}
-        placeholder={
-          chat.cwd !== null
-            ? "Reply, ask a follow-up, or give the next instruction…"
-            : "Reply, ask a follow-up, or ask for a change…"
-        }
-        hint={
-          chat.cwd !== null
-            ? "Continues this session directly in the directory — the agent can edit files and run commands."
-            : undefined
-        }
-        onSend={async (message) => {
-          scrollToEndRef.current = true;
-          updateChat(await api.sendChat(chat.id, message));
-        }}
-      />
+      <div className="grid gap-3">
+        {unscoped && (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div role="radiogroup" aria-label="Chat mode" className="segmented">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={mode === "manage"}
+                disabled={chat.busy || savingMode}
+                onClick={() => void switchMode("manage")}
+              >
+                Manage pi-jobs
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={mode === "directory"}
+                disabled={chat.busy || savingMode || dirs.length === 0}
+                title={dirs.length === 0 ? "Grant at least one folder below to switch to Standalone session" : undefined}
+                onClick={() => void switchMode("directory")}
+              >
+                Standalone session
+              </button>
+            </div>
+            <span className="text-[12px] text-fog">
+              {mode === "directory" ? "Standalone session (no pi-jobs cards)" : "Includes pi-jobs state & action cards"}
+            </span>
+          </div>
+        )}
+        <FolderAccessPicker
+          dirs={dirs}
+          suggestedDir={suggestedDir}
+          disabled={chat.busy || savingMode}
+          onChange={async (next) => {
+            updateChat(await api.updateChat(chat.id, { allowedDirs: next }));
+          }}
+        />
+        <ChatComposer
+          key={chatDraftKey(chat.id)}
+          draftKey={chatDraftKey(chat.id)}
+          busy={chat.busy}
+          placeholder={
+            dirs.length > 0
+              ? "Reply, ask a follow-up, or give the next instruction…"
+              : "Reply, ask a follow-up, or ask for a change…"
+          }
+          hint={composerHint}
+          onSend={async (message) => {
+            scrollToEndRef.current = true;
+            updateChat(await api.sendChat(chat.id, message));
+          }}
+        />
+      </div>
       <div ref={endRef} />
     </article>
   );

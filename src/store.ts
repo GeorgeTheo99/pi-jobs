@@ -175,7 +175,9 @@ export type RunPatch = Partial<
 export const DEFAULT_RETRIES = 2;
 export const MAX_RETRIES = 5;
 
-/** A conversation with an agent: managing pi-jobs (optionally about one job, item or Inbox), or a normal session in a directory. */
+export type ChatMode = "manage" | "directory";
+
+/** A conversation with an agent: managing pi-jobs (optionally about one job, item or Inbox), or a normal session in one or more directories. */
 export interface Chat {
   id: number;
   title: string;
@@ -184,8 +186,12 @@ export interface Chat {
   runId: number | null;
   /** About the Inbox: the agent sees everything waiting for the owner. */
   inbox: boolean;
-  /** Working directory for a normal agent session directly in that folder; null for a pi-jobs management chat. */
+  /** "manage" includes pi-jobs state & action cards; "directory" runs a normal standalone agent session. */
+  mode: ChatMode;
+  /** Primary working directory (`allowedDirs[0] ?? null`) when folder access is granted; null when read-only. */
   cwd: string | null;
+  /** Directories granted for direct read/write/command access; empty for read-only management chats. */
+  allowedDirs: string[];
   agent: AgentId;
   /** The agent session every turn continues; null for agents without sessions. */
   sessionId: string | null;
@@ -218,6 +224,8 @@ export interface ChatAction {
   resultRunId?: number;
   /** Job created or changed by applying this action, when applicable. */
   resultJobId?: number;
+  /** Chat started by applying this action, when applicable. */
+  resultChatId?: number;
   error: string | null;
 }
 
@@ -240,12 +248,14 @@ export interface ChatTurn {
   status: ChatTurnStatus;
   error: string | null;
   exitCode: number | null;
+  /** The chat session id this turn executed under, so cwd changes that rotate the session don't falsely resume. */
+  sessionId: string | null;
   createdAt: string;
   startedAt: string | null;
   finishedAt: string | null;
 }
 
-export type ChatTurnPatch = Partial<Pick<ChatTurn, "reply" | "actions" | "status" | "error" | "exitCode" | "startedAt" | "finishedAt">>;
+export type ChatTurnPatch = Partial<Pick<ChatTurn, "reply" | "actions" | "status" | "error" | "exitCode" | "sessionId" | "startedAt" | "finishedAt">>;
 
 export interface Settings {
   defaultAgent: AgentId;
@@ -417,6 +427,9 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ["runs", "verified_at", "TEXT"],
   ["runs", "verified_by_run_id", "INTEGER"],
   ["runs", "source_chat_id", "INTEGER"],
+  ["chats", "allowed_dirs", "TEXT NOT NULL DEFAULT '[]'"],
+  ["chats", "mode", "TEXT"],
+  ["chat_turns", "session_id", "TEXT"],
 ];
 
 type Row = Record<string, SQLInputValue>;
@@ -510,13 +523,27 @@ function toJob(row: Row): Job {
 }
 
 function toChat(row: Row): Chat {
+  const cwd = (row.cwd as string | null) ?? null;
+  let allowedDirs: string[] = [];
+  if (typeof row.allowed_dirs === "string" && row.allowed_dirs) {
+    try {
+      const parsed = JSON.parse(row.allowed_dirs);
+      if (Array.isArray(parsed)) allowedDirs = parsed.filter((d): d is string => typeof d === "string" && d.length > 0);
+    } catch {
+      allowedDirs = [];
+    }
+  }
+  if (allowedDirs.length === 0 && cwd !== null) allowedDirs = [cwd];
+  const mode: ChatMode = row.mode === "directory" || row.mode === "manage" ? row.mode : cwd !== null ? "directory" : "manage";
   return {
     id: Number(row.id),
     title: String(row.title),
     jobId: row.job_id == null ? null : Number(row.job_id),
     runId: row.run_id == null ? null : Number(row.run_id),
     inbox: Boolean(row.inbox),
-    cwd: (row.cwd as string | null) ?? null,
+    mode,
+    cwd: allowedDirs[0] ?? cwd,
+    allowedDirs,
     agent: row.agent as AgentId,
     sessionId: (row.session_id as string | null) ?? null,
     createdAt: String(row.created_at),
@@ -534,6 +561,7 @@ function toTurn(row: Row): ChatTurn {
     status: row.status as ChatTurnStatus,
     error: (row.error as string | null) ?? null,
     exitCode: row.exit_code == null ? null : Number(row.exit_code),
+    sessionId: (row.session_id as string | null) ?? null,
     createdAt: String(row.created_at),
     startedAt: (row.started_at as string | null) ?? null,
     finishedAt: (row.finished_at as string | null) ?? null,
@@ -597,13 +625,31 @@ export class Store {
     this.db = new DatabaseSync(file);
     this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
     this.db.exec(SCHEMA);
-    for (const [table, column, definition] of ADDED_COLUMNS) {
-      const columns = this.db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
-      if (!columns.some((c) => c.name === column)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
-    }
-    this.transaction(() => this.backfillItems());
+    this.transaction(() => {
+      let addedTurnSessionId = false;
+      for (const [table, column, definition] of ADDED_COLUMNS) {
+        const columns = this.db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+        if (!columns.some((c) => c.name === column)) {
+          this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+          if (table === "chat_turns" && column === "session_id") addedTurnSessionId = true;
+        }
+      }
+      this.backfillItems();
+      if (addedTurnSessionId) this.backfillChatTurnSessions();
+    });
     // After the columns exist: databases from before items get item_id from ALTER TABLE above.
     this.db.exec("CREATE INDEX IF NOT EXISTS runs_by_item ON runs(item_id, id)");
+  }
+
+  /** Records each pre-migration turn's chat session id so later cwd/mode changes don't falsely resume a new session. */
+  private backfillChatTurnSessions(): void {
+    this.db.exec(`
+      UPDATE chat_turns
+      SET session_id = (SELECT session_id FROM chats WHERE chats.id = chat_turns.chat_id)
+      WHERE session_id IS NULL
+        AND exit_code IS NOT NULL
+        AND EXISTS (SELECT 1 FROM chats WHERE chats.id = chat_turns.chat_id AND session_id IS NOT NULL)
+    `);
   }
 
   /** Gives runs from before items were stored the item of the run they retry or follow up on. */
@@ -621,12 +667,50 @@ export class Store {
     }
   }
 
-  createChat(input: { title: string; jobId: number | null; runId: number | null; inbox?: boolean; cwd?: string | null; agent: AgentId; sessionId: string | null }): Chat {
+  createChat(input: {
+    title: string;
+    jobId: number | null;
+    runId: number | null;
+    inbox?: boolean;
+    mode?: ChatMode;
+    cwd?: string | null;
+    allowedDirs?: string[];
+    agent: AgentId;
+    sessionId: string | null;
+  }): Chat {
     const ts = now();
+    const allowedDirs = input.allowedDirs ?? (input.cwd ? [input.cwd] : []);
+    const cwd = allowedDirs[0] ?? null;
+    const mode: ChatMode = input.mode ?? (cwd !== null && input.jobId === null && input.runId === null && !input.inbox ? "directory" : "manage");
     const result = this.db
-      .prepare("INSERT INTO chats (title, job_id, run_id, inbox, cwd, agent, session_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(input.title, input.jobId, input.runId, input.inbox ? 1 : 0, input.cwd ?? null, input.agent, input.sessionId, ts, ts);
+      .prepare(
+        "INSERT INTO chats (title, job_id, run_id, inbox, mode, cwd, allowed_dirs, agent, session_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(input.title, input.jobId, input.runId, input.inbox ? 1 : 0, mode, cwd, JSON.stringify(allowedDirs), input.agent, input.sessionId, ts, ts);
     return this.getChat(Number(result.lastInsertRowid))!;
+  }
+
+  updateChat(id: number, patch: { allowedDirs?: string[]; sessionId?: string | null; mode?: ChatMode }): Chat | null {
+    const sets: string[] = [];
+    const values: SQLInputValue[] = [];
+    if (patch.allowedDirs !== undefined) {
+      sets.push("allowed_dirs = ?", "cwd = ?");
+      values.push(JSON.stringify(patch.allowedDirs), patch.allowedDirs[0] ?? null);
+    }
+    if (patch.sessionId !== undefined) {
+      sets.push("session_id = ?");
+      values.push(patch.sessionId);
+    }
+    if (patch.mode !== undefined) {
+      sets.push("mode = ?");
+      values.push(patch.mode);
+    }
+    if (sets.length > 0) {
+      sets.push("updated_at = ?");
+      values.push(now());
+      this.db.prepare(`UPDATE chats SET ${sets.join(", ")} WHERE id = ?`).run(...values, id);
+    }
+    return this.getChat(id);
   }
 
   getChat(id: number): Chat | null {
@@ -679,6 +763,7 @@ export class Store {
       status: "status",
       error: "error",
       exitCode: "exit_code",
+      sessionId: "session_id",
       startedAt: "started_at",
       finishedAt: "finished_at",
     };
@@ -1103,7 +1188,7 @@ export class Store {
     const sourceChats = new Set(runs.map((r) => r.sourceChatId).filter((id): id is number => id !== null));
     const related: RelatedChat[] = [];
     for (const chat of this.listChats(100)) {
-      if (chat.cwd !== null) continue;
+      if (chat.mode === "directory") continue;
       const direct = (chat.runId !== null && runIds.has(chat.runId)) || sourceChats.has(chat.id);
       const actions: string[] = [];
       for (const turn of this.chatTurns(chat.id)) {
@@ -1130,7 +1215,7 @@ export class Store {
     const runIds = new Set(this.runIdsForJob(jobId));
     const related: RelatedChat[] = [];
     for (const chat of this.listChats(100)) {
-      if (chat.cwd !== null) continue;
+      if (chat.mode === "directory") continue;
       const direct = chat.jobId === jobId || (chat.runId !== null && runIds.has(chat.runId));
       const actions: string[] = [];
       for (const turn of this.chatTurns(chat.id)) {

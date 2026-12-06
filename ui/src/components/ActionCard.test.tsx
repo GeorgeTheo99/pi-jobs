@@ -175,3 +175,48 @@ test("an applied card inside a router links to the created run or updated job", 
   const link = screen.getByRole("link", { name: /Open run #62/ });
   expect(link.getAttribute("href")).toBe("/runs/62");
 });
+
+test("an applied start_session card links to the created chat", () => {
+  render(
+    <MemoryRouter>
+      <ActionCard
+        action={action({
+          type: "start_session",
+          title: "Start session in /Users/me/local_code/my-ai",
+          risky: true,
+          changes: [{ field: "cwd", before: null, after: "/Users/me/local_code/my-ai" }],
+          status: "applied",
+          result: "Started chat #31",
+          resultChatId: 31,
+        })}
+        busy={false}
+        onDecide={() => {}}
+      />
+    </MemoryRouter>,
+  );
+
+  const link = screen.getByRole("link", { name: /Open chat #31/ });
+  expect(link.getAttribute("href")).toBe("/chats/31");
+});
+
+test("a proposed start_session card shows every folder and the full message expanded by default", () => {
+  render(
+    <ActionCard
+      action={action({
+        type: "start_session",
+        title: "Start session in 2 folders",
+        risky: true,
+        changes: [
+          { field: "allowedDirs", before: null, after: "/Users/me/local_code/repo-a\n/Users/me/local_code/repo-b" },
+          { field: "message", before: null, after: "Fix scripts/release.sh in repo-a and verify repo-b." },
+        ],
+      })}
+      busy={false}
+      onDecide={() => {}}
+    />,
+  );
+
+  expect(screen.getByText(/\/Users\/me\/local_code\/repo-a/)).toBeTruthy();
+  expect(screen.getByText(/\/Users\/me\/local_code\/repo-b/)).toBeTruthy();
+  expect(screen.getByText("Fix scripts/release.sh in repo-a and verify repo-b.")).toBeTruthy();
+});

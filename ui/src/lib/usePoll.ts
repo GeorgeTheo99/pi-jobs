@@ -90,7 +90,12 @@ export function usePoll<T>(load: () => Promise<T>, interval: Interval<T>, deps: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fetchOnce, ...deps]);
 
-  return { data, error, refresh: fetchOnce, setData };
+  const setLatest = useCallback((value: Parameters<typeof setData>[0]) => {
+    versionRef.current += 1;
+    setData(value);
+  }, []);
+
+  return { data, error, refresh: fetchOnce, setData: setLatest };
 }
 
 /** Calls `refresh` whenever the app changes something on the server. */
