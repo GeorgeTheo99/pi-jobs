@@ -81,7 +81,8 @@ export function chatRoutes(ctx: AppContext): Route[] {
           }
           mode = body.mode;
         } else {
-          mode = allowedDirs.length > 0 && !scoped ? "directory" : "manage";
+          // Unified chat defaults to "manage" (with optional folder access); legacy `cwd`-only callers without `allowedDirs` keep "directory".
+          mode = body.allowedDirs === undefined && allowedDirs.length > 0 && !scoped ? "directory" : "manage";
         }
         const settings = store.getSettings();
         const agent = body.agent == null ? settings.defaultAgent : body.agent;

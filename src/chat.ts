@@ -25,6 +25,7 @@ const MAX_TRANSCRIPT_REPLY = 4_000;
 const MAX_JOB_PROMPT = 6_000;
 const MAX_ITEM_REPORT = 4_000;
 const RECENT_RUNS = 40;
+const COMPACT_RECENT_RUNS = 10;
 const ACTIONS_FENCE = "pi-jobs-actions";
 
 export class ChatBusyError extends Error {}
@@ -120,6 +121,22 @@ function jobState(job: Job, store: Store, nextRun: ChatRunnerOptions["nextRun"],
   };
 }
 
+function compactJobState(job: Job, store: Store, nextRun: ChatRunnerOptions["nextRun"]) {
+  const last = store.latestRuns().get(job.id) ?? null;
+  return {
+    id: job.id,
+    name: job.name,
+    kind: job.kind,
+    repoPath: job.repoPath,
+    baseRef: job.baseRef,
+    enabled: job.enabled,
+    agent: job.kind === "command" ? null : (job.agent ?? `default (${store.getSettings().defaultAgent})`),
+    schedule: job.schedule,
+    nextRunAt: nextRun?.(job.id) ?? null,
+    lastRun: last ? { id: last.id, status: last.status } : null,
+  };
+}
+
 function runState(run: Run) {
   const headline = run.summary?.split("\n").find((line) => line.trim())?.trim().slice(0, 200) ?? null;
   return {
@@ -198,6 +215,8 @@ export function buildState(
   items?: ItemView<ListedRun>[],
 ): string {
   const settings = store.getSettings();
+  // Unscoped chats working directly in user folders get a lean snapshot so coding turns stay fast.
+  const compact = !chat.inbox && chat.jobId === null && chat.runId === null && chat.allowedDirs.length > 0;
   const partialReleases = store.partialReleases().map((run) => ({
     runId: run.id,
     itemId: run.itemId,
@@ -208,6 +227,7 @@ export function buildState(
     finishedAt: run.finishedAt,
   }));
   const state: Record<string, unknown> = {
+    ...(compact ? { note: "Compact snapshot for folder chat (job prompts omitted; use a read-only or job chat to inspect full prompts)." } : {}),
     settings: {
       defaultAgent: settings.defaultAgent,
       maxConcurrent: settings.maxConcurrent,
@@ -217,9 +237,9 @@ export function buildState(
     },
     // Any of these also runs as an agent, "pi:<alias>": Pi on that model.
     ...(piModels ? { piModelAliases: piModels.error ? `unavailable: ${piModels.error}` : piModels.models.map((m) => m.alias) } : {}),
-    jobs: store.listJobs().map((job) => jobState(job, store, nextRun, job.id === chat.jobId)),
+    jobs: store.listJobs().map((job) => (compact ? compactJobState(job, store, nextRun) : jobState(job, store, nextRun, job.id === chat.jobId))),
     apiTokens: store.listTokens().map((token) => ({ name: token.name, lastUsedAt: token.lastUsedAt })),
-    recentRuns: store.listRuns({ limit: RECENT_RUNS }).map(runState),
+    recentRuns: store.listRuns({ limit: compact ? COMPACT_RECENT_RUNS : RECENT_RUNS }).map(runState),
     ...(partialReleases.length > 0 ? { partialReleases } : {}),
     runLogs: `${logDir}/<run id>.log`,
   };

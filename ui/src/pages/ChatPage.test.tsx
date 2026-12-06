@@ -151,11 +151,11 @@ test("loading a chat restores saved scroll instead of forcing scrollIntoView to 
   expect(scrollIntoView).not.toHaveBeenCalled();
 });
 
-test("New chat keeps Manage pi-jobs when picking folders and supports switching to Standalone session", async () => {
-  const dirChat = sampleChat({
+test("New chat uses one unified flow with nested folder tree and starts a chat with granted folders", async () => {
+  const folderChat = sampleChat({
     id: 12,
     title: "Inspect failing tests",
-    mode: "directory",
+    mode: "manage",
     cwd: "/Users/me/local_code/demo",
     allowedDirs: ["/Users/me/local_code/demo", "/Users/me/local_code"],
     turns: [
@@ -181,55 +181,49 @@ test("New chat keeps Manage pi-jobs when picking folders and supports switching 
     ],
     roots: ["/Users/me/local_code"],
   });
-  const createChat = vi.spyOn(api, "createChat").mockResolvedValue(dirChat);
-  vi.spyOn(api, "chat").mockResolvedValue(dirChat);
+  vi.spyOn(api, "dirs").mockResolvedValue({
+    path: "/Users/me/local_code",
+    parent: "/Users/me",
+    isGit: false,
+    roots: [
+      { label: "~/local_code", path: "/Users/me/local_code" },
+      { label: "~", path: "/Users/me" },
+    ],
+    entries: [
+      { name: "demo", path: "/Users/me/local_code/demo", isGit: true },
+      { name: "my-ai", path: "/Users/me/local_code/my-ai", isGit: true },
+    ],
+  });
+  const createChat = vi.spyOn(api, "createChat").mockResolvedValue(folderChat);
+  vi.spyOn(api, "chat").mockResolvedValue(folderChat);
 
   const { router } = renderApp(["/chats"]);
 
-  // Starts in Manage pi-jobs (read-only) with folder access immediately visible.
+  // Single unified chat: no mode toggle, starts Read-only with Folder access bar.
+  expect(screen.queryByRole("radiogroup", { name: "Chat mode" })).toBeNull();
   expect(screen.getByText("Read-only")).toBeTruthy();
-  const box = screen.getByRole("textbox", { name: "Message" });
-  fireEvent.change(box, { target: { value: "Inspect failing tests" } });
 
-  // Switching to Standalone session before choosing a folder disables Send.
-  fireEvent.click(screen.getByRole("radio", { name: "Standalone session" }));
-  expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(true);
-  expect(screen.getByText(/Choose at least one repo or folder above to start a standalone session/i)).toBeTruthy();
-
-  // Switch back to Manage pi-jobs and pick repos: stays in manage mode (cards + folder access).
-  fireEvent.click(screen.getByRole("radio", { name: "Manage pi-jobs" }));
-  fireEvent.click(screen.getByRole("button", { name: /Choose repo \/ folder/ }));
-  const repoBtn = await screen.findByRole("button", { name: /demo/ });
-  fireEvent.click(repoBtn);
-  fireEvent.click(screen.getByRole("button", { name: /^me\/local_code$/ }));
+  fireEvent.click(screen.getByRole("button", { name: /Choose folder/ }));
+  const demoBtn = await screen.findByRole("button", { name: /^demo/ });
+  fireEvent.click(demoBtn);
+  fireEvent.click(screen.getByRole("button", { name: /Allow this folder/ }));
   expect(screen.getByText(/proposes pi-jobs changes as cards/i)).toBeTruthy();
 
-  // Explicitly choose Standalone session to launch a directory chat.
-  fireEvent.click(screen.getByRole("radio", { name: "Standalone session" }));
-  expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(false);
-  expect(screen.getByText(/Runs a standalone agent session directly in the granted folder\(s\)/i)).toBeTruthy();
-
+  const box = screen.getByRole("textbox", { name: "Message" });
+  fireEvent.change(box, { target: { value: "Inspect failing tests" } });
   fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
   await waitFor(() =>
     expect(createChat).toHaveBeenCalledWith("Inspect failing tests", {
-      mode: "directory",
       allowedDirs: ["/Users/me/local_code/demo", "/Users/me/local_code"],
     }),
   );
   await waitFor(() => expect(router.state.location.pathname).toBe("/chats/12"));
 
-  // Single-chat page shows granted folders, standalone copy, and mid-chat mode switch.
+  // Single-chat page shows granted folders and unified composer copy (no mode toggle).
+  expect(screen.queryByRole("radiogroup", { name: "Chat mode" })).toBeNull();
   expect(screen.getAllByText(/local_code\/demo/).length).toBeGreaterThan(0);
-  expect(screen.getByText(/Continues this standalone session directly in the granted folder\(s\)/i)).toBeTruthy();
-
-  // Switching mode mid-chat keeps granted folders intact.
-  const switchedChat: ChatWithTurns = { ...dirChat, mode: "manage" };
-  vi.spyOn(api, "chat").mockResolvedValue(switchedChat);
-  const updateChat = vi.spyOn(api, "updateChat").mockResolvedValue(switchedChat);
-  fireEvent.click(screen.getByRole("radio", { name: "Manage pi-jobs" }));
-  await waitFor(() => expect(updateChat).toHaveBeenCalledWith(12, { mode: "manage" }));
-  expect(await screen.findByText(/proposes pi-jobs changes as cards/i)).toBeTruthy();
+  expect(screen.getByText(/proposes pi-jobs changes as cards/i)).toBeTruthy();
 });
 
 test("an active job chat offers one-click access to the job's repo and updates folder access mid-conversation", async () => {

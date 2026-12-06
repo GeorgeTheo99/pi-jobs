@@ -4,7 +4,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { ChatComposer, ChatTurnView } from "@/components/Chat";
 import { FolderAccessPicker } from "@/components/FolderAccessPicker";
 import { ErrorNote, PageHeader, Skeleton } from "@/components/ui";
-import { ApiError, agentLabel, api, type Chat, type ChatMode, type ChatWithTurns } from "@/lib/api";
+import { ApiError, agentLabel, api, type Chat, type ChatWithTurns } from "@/lib/api";
 import {
   chatDraftKey,
   clearCachedChat,
@@ -101,7 +101,6 @@ export function ChatsPage() {
   });
   const { data: settings } = usePoll(api.settings, null);
   const { data: piModels } = usePoll(api.piModels, null);
-  const [mode, setMode] = useState<ChatMode>(() => (!scopedToItem && urlCwd.trim() ? "directory" : "manage"));
   const [allowedDirs, setAllowedDirs] = useState<string[]>(() => (urlCwd.trim() ? [urlCwd.trim()] : []));
   const [prevUrlCwd, setPrevUrlCwd] = useState(urlCwd);
   const [dirsError, setDirsError] = useState<string | null>(null);
@@ -115,7 +114,6 @@ export function ChatsPage() {
     setPrevUrlCwd(urlCwd);
     if (urlCwd.trim()) {
       setAllowedDirs([urlCwd.trim()]);
-      if (!scopedToItem) setMode("directory");
       setDirsError(null);
     }
   }
@@ -125,8 +123,6 @@ export function ChatsPage() {
   }, [jobId, runId]);
 
   const hasFolders = allowedDirs.length > 0;
-  const isDirectory = !scopedToItem && mode === "directory";
-  const missingRequiredDir = isDirectory && !hasFolders;
   const placeholder =
     runId !== undefined
       ? hasFolders
@@ -136,70 +132,45 @@ export function ChatsPage() {
         ? hasFolders
           ? "Ask about this job, or tell the agent what to fix in the granted folder(s)…"
           : "Ask about this job, or say what to change…"
-        : isDirectory
-          ? "Ask a question, investigate a bug, or ask the agent to make changes in the granted folder(s)…"
-          : hasFolders
-            ? "Set up or update jobs, or ask the agent to edit files in the granted folder(s)…"
-            : "Set up a job, change one, ask why a run failed, approve what's waiting…";
-  const composerHint = isDirectory
-    ? hasFolders
-      ? "Runs a standalone agent session directly in the granted folder(s) — edits files and runs commands (no pi-jobs action cards)."
-      : "Choose at least one repo or folder above to start a standalone session."
-    : hasFolders
-      ? "The agent can edit files and run commands in the granted folder(s), and proposes pi-jobs changes as cards."
-      : "Read-only — the agent proposes changes as cards; choose a repo or folder above to let it edit files directly.";
+        : hasFolders
+          ? "Ask a question, make changes in the granted folder(s), or set up jobs…"
+          : "Set up a job, change one, ask why a run failed, approve what's waiting…";
+  const composerHint = hasFolders
+    ? "The agent can edit files and run commands in the granted folder(s), and proposes pi-jobs changes as cards."
+    : "Read-only — the agent proposes changes as cards; choose a folder above to let it edit files directly.";
 
   return (
     <>
-      <PageHeader title="Chat" meta="Manage pi-jobs with proposed cards, or run a standalone session in any repo or folder." />
+      <PageHeader title="Chat" meta="Ask about pi-jobs, or grant folder access to work directly in a repo." />
       <div className="grid max-w-[880px] gap-8">
         <div className="grid gap-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              {scopedToItem ? (
-                <About jobId={jobId ?? null} runId={runId ?? null} />
-              ) : (
-                <div role="radiogroup" aria-label="Chat mode" className="segmented">
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={mode === "manage"}
-                    onClick={() => {
-                      setMode("manage");
-                      setDirsError(null);
-                    }}
-                  >
-                    Manage pi-jobs
-                  </button>
-                  <button type="button" role="radio" aria-checked={mode === "directory"} onClick={() => setMode("directory")}>
-                    Standalone session
-                  </button>
-                </div>
+          {(scopedToItem || (settings && (Object.keys(settings.agents).length > 1 || (piModels?.models.length ?? 0) > 0))) && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>{scopedToItem && <About jobId={jobId ?? null} runId={runId ?? null} />}</div>
+              {settings && (Object.keys(settings.agents).length > 1 || (piModels?.models.length ?? 0) > 0) && (
+                <label className="flex items-center gap-2 text-[12px] text-fog">
+                  Agent
+                  <select className="field w-auto py-1 text-[13px]" value={agent} onChange={(e) => setAgent(e.target.value)}>
+                    <option value="">Default ({agentLabel(settings.defaultAgent)})</option>
+                    {Object.keys(settings.agents).map((id) => (
+                      <option key={id} value={id}>
+                        {agentLabel(id)}
+                      </option>
+                    ))}
+                    {(piModels?.models.length ?? 0) > 0 && (
+                      <optgroup label="Pi on a model">
+                        {piModels!.models.map((m) => (
+                          <option key={m.alias} value={`pi:${m.alias}`}>
+                            {agentLabel(`pi:${m.alias}`)}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </select>
+                </label>
               )}
             </div>
-            {settings && (Object.keys(settings.agents).length > 1 || (piModels?.models.length ?? 0) > 0) && (
-              <label className="flex items-center gap-2 text-[12px] text-fog">
-                Agent
-                <select className="field w-auto py-1 text-[13px]" value={agent} onChange={(e) => setAgent(e.target.value)}>
-                  <option value="">Default ({agentLabel(settings.defaultAgent)})</option>
-                  {Object.keys(settings.agents).map((id) => (
-                    <option key={id} value={id}>
-                      {agentLabel(id)}
-                    </option>
-                  ))}
-                  {(piModels?.models.length ?? 0) > 0 && (
-                    <optgroup label="Pi on a model">
-                      {piModels!.models.map((m) => (
-                        <option key={m.alias} value={`pi:${m.alias}`}>
-                          {agentLabel(`pi:${m.alias}`)}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                </select>
-              </label>
-            )}
-          </div>
+          )}
           <FolderAccessPicker
             dirs={allowedDirs}
             suggestedDir={suggestedDir}
@@ -213,7 +184,6 @@ export function ChatsPage() {
             key={newChatDraftKey(jobId, runId)}
             draftKey={newChatDraftKey(jobId, runId)}
             busy={false}
-            disabled={missingRequiredDir}
             autoFocus
             placeholder={placeholder}
             hint={composerHint}
@@ -221,7 +191,7 @@ export function ChatsPage() {
               setDirsError(null);
               try {
                 const chat = await api.createChat(message, {
-                  ...(scopedToItem ? { jobId, runId } : { mode }),
+                  ...(scopedToItem ? { jobId, runId } : {}),
                   ...(allowedDirs.length > 0 ? { allowedDirs } : {}),
                   ...(agent ? { agent } : {}),
                 });
@@ -302,7 +272,6 @@ export function ChatPage() {
   const hasChat = chat !== null && chat.id === chatId;
   const turnCount = hasChat ? chat.turns.length : 0;
   const suggestedDir = useSuggestedRepo(hasChat ? chat.jobId : null, hasChat ? chat.runId : null);
-  const [savingMode, setSavingMode] = useState(false);
 
   useEffect(() => {
     if (Number.isInteger(chatId) && chatId > 0) setLastChatId(chatId);
@@ -361,22 +330,9 @@ export function ChatPage() {
   };
   const dirs = chatDirs(chat);
   const mode = chatMode(chat);
-  const unscoped = chat.jobId === null && chat.runId === null && !chat.inbox;
-  const isDirectorySession = mode === "directory" && dirs.length > 0;
-  const switchMode = async (next: ChatMode) => {
-    if (next === mode || chat.busy || savingMode) return;
-    setSavingMode(true);
-    setActionError(null);
-    try {
-      updateChat(await api.updateChat(chat.id, { mode: next }));
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSavingMode(false);
-    }
-  };
-  const composerHint = isDirectorySession
-    ? "Continues this standalone session directly in the granted folder(s) — the agent can edit files and run commands (no pi-jobs cards)."
+  const isLegacyDirectory = mode === "directory" && dirs.length > 0;
+  const composerHint = isLegacyDirectory
+    ? "Continues this session directly in the granted folder(s) — the agent can edit files and run commands."
     : dirs.length > 0
       ? "The agent can edit files and run commands in the granted folder(s), and proposes pi-jobs changes as cards."
       : "Read-only — the agent proposes changes as cards. Grant folder access above to let it edit files directly.";
@@ -454,38 +410,10 @@ export function ChatPage() {
         ))}
       </section>
       <div className="grid gap-3">
-        {unscoped && (
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div role="radiogroup" aria-label="Chat mode" className="segmented">
-              <button
-                type="button"
-                role="radio"
-                aria-checked={mode === "manage"}
-                disabled={chat.busy || savingMode}
-                onClick={() => void switchMode("manage")}
-              >
-                Manage pi-jobs
-              </button>
-              <button
-                type="button"
-                role="radio"
-                aria-checked={mode === "directory"}
-                disabled={chat.busy || savingMode || dirs.length === 0}
-                title={dirs.length === 0 ? "Grant at least one folder below to switch to Standalone session" : undefined}
-                onClick={() => void switchMode("directory")}
-              >
-                Standalone session
-              </button>
-            </div>
-            <span className="text-[12px] text-fog">
-              {mode === "directory" ? "Standalone session (no pi-jobs cards)" : "Includes pi-jobs state & action cards"}
-            </span>
-          </div>
-        )}
         <FolderAccessPicker
           dirs={dirs}
           suggestedDir={suggestedDir}
-          disabled={chat.busy || savingMode}
+          disabled={chat.busy}
           onChange={async (next) => {
             updateChat(await api.updateChat(chat.id, { allowedDirs: next }));
           }}

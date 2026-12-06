@@ -766,7 +766,7 @@ const DEFINITIONS: Record<string, Definition> = {
       return {
         method: "POST",
         path: "/api/chats",
-        body: { allowedDirs: dirs, mode: "directory", message, ...(agent ? { agent } : {}) },
+        body: { allowedDirs: dirs, mode: "manage", message, ...(agent ? { agent } : {}) },
       };
     },
     outcome(response) {

@@ -623,18 +623,20 @@ test("folder access supports multiple folders, combines with job context, update
   assert.equal(first.actions[2]!.status, "invalid");
   assert.match(first.actions[2]!.error ?? "", /Choose one of/);
 
-  // Applying start_session creates a standalone directory chat with both allowedDirs and links its chat id.
+  // Applying start_session creates a unified chat with both allowedDirs (compact pi-jobs state + action cards) and links its chat id.
   const applied = await app.call("POST", `/api/chats/${chat.id}/turns/${first.id}/actions/0`, { decision: "apply" });
   assert.equal(applied.status, 200, JSON.stringify(applied.json));
   assert.equal(applied.json.action.status, "applied");
   const startedChatId = applied.json.action.resultChatId as number;
   assert.ok(Number.isInteger(startedChatId));
   const startedChat = (await app.call("GET", `/api/chats/${startedChatId}`)).json;
-  assert.equal(startedChat.mode, "directory");
+  assert.equal(startedChat.mode, "manage");
   assert.deepEqual(startedChat.allowedDirs, [dirA, dirB]);
   await app.replied(startedChat.turns[0].id);
   const startedPrompt = readFileSync(path.join(dirA, "prompt-1.txt"), "utf8");
   assert.match(startedPrompt, new RegExp(`${dirA.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}, ${dirB.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+  assert.match(startedPrompt, /Compact snapshot for folder chat/, "unscoped folder chats receive lean pi-jobs snapshot");
+  assert.doesNotMatch(startedPrompt, /"command": "true"/, "compact snapshot omits full job commands/prompts");
 
   // 2. Grant dirA mid-conversation to the management chat: cwd changes -> rotates Pi sessionId and replays context.
   const granted = await app.call("PATCH", `/api/chats/${chat.id}`, { allowedDirs: [dirA] });
@@ -676,41 +678,50 @@ test("folder access supports multiple folders, combines with job context, update
   assert.notEqual(revoked.json.sessionId, expanded.json.sessionId);
 
   const calls = readFileSync(callsLog, "utf8").trim().split("\n").map((line) => line.split("|"));
-  // Calls: chat#1 turn1 (chatDir), startedChat turn1 (dirA, WEB_UI=1), chat#1 turn2 (dirA, RUN_ID), chat#1 turn3 (dirA, same session)
+  // Calls: chat#1 turn1 (chatDir), startedChat turn1 (dirA, RUN_ID), chat#1 turn2 (dirA, RUN_ID), chat#1 turn3 (dirA, same session)
   assert.equal(calls.length, 4);
   assert.equal(calls[1]![1], realpathSync(dirA));
-  assert.equal(calls[1]![3], "1");
+  assert.ok(calls[1]![2]!.startsWith("chat-turn-"));
   assert.equal(calls[2]![1], realpathSync(dirA));
   assert.ok(calls[2]![2]!.startsWith("chat-turn-"));
   assert.equal(calls[3]![0], calls[2]![0], "turn 3 reused turn 2's Pi session");
 
-  // 6. Revoking a secondary folder in a resumed directory session explicitly tells the agent only the primary folder remains,
-  // and equivalent paths with .. segments are canonicalized and deduped.
-  const shrunk = await app.call("PATCH", `/api/chats/${startedChatId}`, {
+  // 6. Legacy directory mode via API still supports shrinking folders (with canonicalized/deduped paths) and switching to manage mode.
+  const legacyDir = (
+    await app.call("POST", "/api/chats", {
+      allowedDirs: [dirA, dirB],
+      mode: "directory",
+      message: "Inspect both repos",
+    })
+  ).json;
+  assert.equal(legacyDir.mode, "directory");
+  await app.replied(legacyDir.turns[0].id);
+
+  const shrunk = await app.call("PATCH", `/api/chats/${legacyDir.id}`, {
     allowedDirs: [dirA, path.join(dirA, "..", path.basename(dirA))],
   });
   assert.equal(shrunk.status, 200);
   assert.deepEqual(shrunk.json.allowedDirs, [dirA]);
-  assert.equal(shrunk.json.sessionId, startedChat.sessionId, "same primary cwd preserves session");
+  assert.equal(shrunk.json.sessionId, legacyDir.sessionId, "same primary cwd preserves session");
   const shrunkTurn = await app.replied(
-    (await app.call("POST", `/api/chats/${startedChatId}/messages`, { message: "Check scope" })).json.turns[1].id,
+    (await app.call("POST", `/api/chats/${legacyDir.id}/messages`, { message: "Check scope" })).json.turns[1].id,
   );
   assert.equal(shrunkTurn.status, "succeeded", shrunkTurn.error ?? "");
-  const shrunkPrompt = readFileSync(path.join(dirA, "prompt-4.txt"), "utf8");
+  const shrunkPrompt = readFileSync(path.join(dirA, "prompt-5.txt"), "utf8");
   assert.match(shrunkPrompt, new RegExp(`Granted directory: ${dirA.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} only\\.`));
 
   // 7. Switching mode mid-chat keeps granted folders, rotates the Pi session, and replays context with the new mode's rules.
-  const toManage = await app.call("PATCH", `/api/chats/${startedChatId}`, { mode: "manage" });
+  const toManage = await app.call("PATCH", `/api/chats/${legacyDir.id}`, { mode: "manage" });
   assert.equal(toManage.status, 200, JSON.stringify(toManage.json));
   assert.equal(toManage.json.mode, "manage");
   assert.deepEqual(toManage.json.allowedDirs, [dirA]);
   assert.notEqual(toManage.json.sessionId, shrunk.json.sessionId, "changing mode rotates Pi session id");
   const switchedTurn = await app.replied(
-    (await app.call("POST", `/api/chats/${startedChatId}/messages`, { message: actions([{ type: "run_job", jobId: job.id }]) })).json.turns[2].id,
+    (await app.call("POST", `/api/chats/${legacyDir.id}/messages`, { message: actions([{ type: "run_job", jobId: job.id }]) })).json.turns[2].id,
   );
   assert.equal(switchedTurn.status, "succeeded", switchedTurn.error ?? "");
   assert.equal(switchedTurn.actions.length, 1, "switched chat now parses pi-jobs action cards");
-  const switchedPrompt = readFileSync(path.join(dirA, "prompt-5.txt"), "utf8");
+  const switchedPrompt = readFileSync(path.join(dirA, "prompt-6.txt"), "utf8");
   assert.match(switchedPrompt, /The conversation so far/, "mode switch replays prior conversation instead of falsely resuming");
   assert.match(switchedPrompt, /Available actions:/, "mode switch gives full manage-mode instructions");
 
