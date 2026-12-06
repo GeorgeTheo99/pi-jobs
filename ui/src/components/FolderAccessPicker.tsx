@@ -213,6 +213,13 @@ export function FolderAccessPicker({
     else addDir(cleaned);
   };
 
+  /** Browses into a folder in the tree so its subfolders can be checked before it is allowed. */
+  const openFolder = (target: string) => {
+    setRootPath(normalizeInputPath(target));
+    setQuery("");
+    setActiveIndex(0);
+  };
+
   const toggleOpen = () => {
     setOpen((wasOpen) => {
       if (wasOpen) return false;
@@ -471,17 +478,21 @@ export function FolderAccessPicker({
                     e.preventDefault();
                     setActiveIndex((i) => Math.max(i - 1, 0));
                   } else if (e.key === "Enter") {
+                    // Enter browses into the folder; Cmd/Ctrl+Enter allows it straight away.
                     e.preventDefault();
                     const picked = searchResults[clampedActiveIndex];
-                    if (picked) {
+                    if (!picked) return;
+                    if (e.metaKey || e.ctrlKey) {
                       toggleDir(picked.path);
                       setQuery("");
                       setActiveIndex(0);
+                    } else {
+                      openFolder(picked.path);
                     }
                   }
                 }
               }}
-              placeholder="Search repos & folders, or enter a path (~/… or /…)…"
+              placeholder="Search repos & folders to open, or enter a path (~/… or /…)…"
               spellCheck={false}
               autoCapitalize="off"
               autoFocus={!compact}
@@ -499,10 +510,7 @@ export function FolderAccessPicker({
                   type="button"
                   disabled={busy}
                   className="btn btn-ghost btn-sm"
-                  onClick={() => {
-                    setRootPath(normalizeInputPath(trimmedQuery));
-                    setQuery("");
-                  }}
+                  onClick={() => openFolder(trimmedQuery)}
                 >
                   Open in tree
                 </button>
@@ -531,20 +539,18 @@ export function FolderAccessPicker({
                   const selected = dirs.includes(item.path);
                   const highlighted = idx === clampedActiveIndex;
                   return (
-                    <li key={item.path}>
+                    <li
+                      key={item.path}
+                      onMouseEnter={() => setActiveIndex(idx)}
+                      className={`flex items-center gap-1 rounded-[8px] pr-1 transition-colors duration-150 ${
+                        highlighted ? "bg-channel text-bone" : selected ? "bg-channel/70 text-bone" : "text-bone hover:bg-channel/50"
+                      }`}
+                    >
                       <button
                         type="button"
-                        disabled={busy}
-                        aria-pressed={selected}
-                        onMouseEnter={() => setActiveIndex(idx)}
-                        onClick={() => {
-                          toggleDir(item.path);
-                          setQuery("");
-                          setActiveIndex(0);
-                        }}
-                        className={`flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left transition-colors duration-150 ${
-                          highlighted ? "bg-channel text-bone" : selected ? "bg-channel/70 text-bone" : "text-bone hover:bg-channel/50"
-                        }`}
+                        title={`Open ${item.path}`}
+                        onClick={() => openFolder(item.path)}
+                        className="flex min-w-0 flex-1 items-center gap-2.5 px-2.5 py-2 text-left"
                       >
                         {item.isGit ? (
                           <FolderGit2 aria-hidden className="size-4 shrink-0 text-amber" />
@@ -555,11 +561,22 @@ export function FolderAccessPicker({
                           <span className="block truncate text-[13px] font-semibold">{item.name}</span>
                           <span className="block truncate font-mono text-[11.5px] text-fog">{item.path}</span>
                         </span>
-                        {selected ? (
-                          <Check aria-hidden className="size-4 shrink-0 text-amber" />
-                        ) : (
-                          <Plus aria-hidden className="size-4 shrink-0 text-fog" />
-                        )}
+                        <ChevronRight aria-hidden className="size-3.5 shrink-0 text-fog" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        aria-pressed={selected}
+                        aria-label={`${selected ? "Remove" : "Allow"} ${item.name}`}
+                        title={selected ? `Remove access to ${item.path}` : `Allow ${item.path}`}
+                        onClick={() => {
+                          toggleDir(item.path);
+                          setQuery("");
+                          setActiveIndex(0);
+                        }}
+                        className="inline-flex size-8 shrink-0 items-center justify-center rounded-[6px] text-fog transition-colors hover:bg-abyss/60 hover:text-bone disabled:opacity-40"
+                      >
+                        {selected ? <Check aria-hidden className="size-4 text-amber" /> : <Plus aria-hidden className="size-4" />}
                       </button>
                     </li>
                   );

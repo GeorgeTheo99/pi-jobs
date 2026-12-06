@@ -14,6 +14,7 @@ const sampleChat = (overrides: Partial<ChatWithTurns> = {}): ChatWithTurns => ({
   cwd: null,
   agent: "pi:claude",
   sessionId: "sess-1",
+  scratchDir: "~/.local/state/pi-jobs/chats/chat-7",
   createdAt: "2026-12-04T18:45:44.000Z",
   updatedAt: "2026-12-04T19:07:04.000Z",
   busy: false,
@@ -73,6 +74,7 @@ beforeEach(() => {
     maxConcurrent: 2,
     notifyCommand: null,
     desktopNotifyCommand: null,
+    chatScratchDir: "~/.local/state/pi-jobs/chats",
     publicUrl: null,
     agentInfo: [],
   });
@@ -90,6 +92,8 @@ test("leaving a chat to another tab and clicking Chat returns to the same chat, 
 
   const { router } = renderApp(["/chats/7"]);
   await screen.findByText("Job 12 only removes the old route.");
+  // With no folder granted, the header says where the chat runs.
+  expect(screen.getByText("~/.local/state/pi-jobs/chats/chat-7")).toBeTruthy();
 
   // Type a draft and record a scroll offset while reading the chat.
   const box = screen.getByRole("textbox", { name: "Message" });
@@ -199,9 +203,10 @@ test("New chat uses one unified flow with nested folder tree and starts a chat w
 
   const { router } = renderApp(["/chats"]);
 
-  // Single unified chat: no mode toggle, starts Read-only with Folder access bar.
+  // Single unified chat: no mode toggle, starts Read-only with default scratch dir shown.
   expect(screen.queryByRole("radiogroup", { name: "Chat mode" })).toBeNull();
   expect(screen.getByText("Read-only")).toBeTruthy();
+  expect(await screen.findByText("~/.local/state/pi-jobs/chats/chat-<id>")).toBeTruthy();
 
   fireEvent.click(screen.getByRole("button", { name: /Choose folder/ }));
   const demoBtn = await screen.findByRole("button", { name: /^demo/ });

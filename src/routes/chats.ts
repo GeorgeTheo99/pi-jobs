@@ -6,7 +6,7 @@ import { applyAction } from "../actions.ts";
 import type { Chat, ChatMode } from "../store.ts";
 import { HttpError, readChunk, readJson } from "../http.ts";
 import { MAX_INSTRUCTIONS, agentError } from "../validate.ts";
-import type { AppContext, Route } from "./context.ts";
+import { tildePath, type AppContext, type Route } from "./context.ts";
 
 const MAX_ALLOWED_DIRS = 20;
 
@@ -218,7 +218,7 @@ export function chatRoutes(ctx: AppContext): Route[] {
   }
 
   function chatView(chat: Chat) {
-    return { ...chat, busy: chats.isBusy(chat.id), turns: store.chatTurns(chat.id) };
+    return { ...chat, scratchDir: tildePath(chats.chatDir(chat.id)), busy: chats.isBusy(chat.id), turns: store.chatTurns(chat.id) };
   }
 
   function chatMessage(body: Record<string, unknown>): string {

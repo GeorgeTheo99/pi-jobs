@@ -82,12 +82,25 @@ test("FolderAccessPicker expands nested subfolders inline and supports keyboard 
   fireEvent.click(saasBtn);
   expect(changes.at(-1)).toEqual(["/Users/me/local_code/ktima/saas"]);
 
-  // Token search finds nested repo and Enter selects the top match.
+  // Clicking a search result browses into it without allowing it; the folder is allowed from there.
   const search = screen.getByRole("searchbox", { name: /Search repositories and folders/ });
+  fireEvent.change(search, { target: { value: "ktima" } });
+  fireEvent.click(await screen.findByTitle("Open /Users/me/local_code/ktima"));
+  const crumbs = await screen.findByRole("navigation", { name: "Folder breadcrumbs" });
+  await waitFor(() => expect(crumbs.textContent).toContain("ktima"));
+  expect(await screen.findByRole("button", { name: /^counties$/ })).toBeTruthy();
+  expect(changes).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: /Allow this folder/ }));
+  expect(changes.at(-1)).toEqual(["/Users/me/local_code/ktima"]);
+
+  // Token search finds a nested repo; the row's Allow button and Cmd+Enter allow it directly.
   fireEvent.change(search, { target: { value: "lang greek" } });
   await screen.findByText("GreekFlow");
-  fireEvent.keyDown(search, { key: "Enter" });
+  fireEvent.keyDown(search, { key: "Enter", metaKey: true });
   await waitFor(() => expect(changes.at(-1)).toEqual(["/Users/me/local_code/LanguageLearning/GreekFlow"]));
+  fireEvent.change(search, { target: { value: "ktima" } });
+  fireEvent.click(await screen.findByRole("button", { name: "Allow ktima" }));
+  expect(changes.at(-1)).toEqual(["/Users/me/local_code/ktima"]);
 
   // Typing a path lets Enter add it directly.
   fireEvent.change(search, { target: { value: "~/custom/dir/" } });

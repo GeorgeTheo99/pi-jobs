@@ -1,4 +1,4 @@
-import { ArrowLeft, Folder, Lock, MessagesSquare, Plus, Square, Trash2 } from "lucide-react";
+import { ArrowLeft, Folder, FolderOpen, Lock, MessagesSquare, Plus, Square, Trash2 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ChatComposer, ChatTurnView } from "@/components/Chat";
@@ -144,6 +144,26 @@ export function ChatsPage() {
       <PageHeader title="Chat" meta="Ask about pi-jobs, or grant folder access to work directly in a repo." />
       <div className="grid max-w-[880px] gap-8">
         <div className="grid gap-3">
+          {settings && (
+            <p className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-[10px] border border-steel/30 bg-inkwell/40 px-3 py-2 text-[12.5px] text-fog">
+              <FolderOpen aria-hidden className="size-3.5 shrink-0 text-amber" />
+              {hasFolders ? (
+                <>
+                  Runs in
+                  <code className="min-w-0 truncate font-mono text-[12px] text-bone" title={allowedDirs[0]}>
+                    {allowedDirs[0]}
+                  </code>
+                </>
+              ) : (
+                <>
+                  With no folder chosen, the chat runs read-only in its own scratch folder
+                  <code className="min-w-0 truncate font-mono text-[12px] text-bone" title={`${settings.chatScratchDir}/chat-<id>`}>
+                    {settings.chatScratchDir}/chat-&lt;id&gt;
+                  </code>
+                </>
+              )}
+            </p>
+          )}
           {(scopedToItem || (settings && (Object.keys(settings.agents).length > 1 || (piModels?.models.length ?? 0) > 0))) && (
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>{scopedToItem && <About jobId={jobId ?? null} runId={runId ?? null} />}</div>
@@ -355,9 +375,9 @@ export function ChatPage() {
                 </span>
               ))
             ) : (
-              <span className="chip">
+              <span className="chip max-w-full" title={`Runs read-only in ${chat.scratchDir}`}>
                 <Lock aria-hidden className="size-3 shrink-0 text-fog" />
-                Read-only
+                Read-only ·<span className="truncate font-mono">{chat.scratchDir}</span>
               </span>
             )}
             <span className="chip">{agentLabel(chat.agent)}</span>

@@ -68,7 +68,7 @@ function serve(wide: boolean, stored: Record<string, string> = {}) {
     posts: [] as { path: string; body: Record<string, unknown> }[],
     storage: new Map(Object.entries(stored)),
   };
-  const chat = { id: 9, title: "Q", jobId: null, runId: null, inbox: true, agent: "pi", sessionId: null, createdAt: "", updatedAt: "", busy: false, turns: [] };
+  const chat = { id: 9, title: "Q", jobId: null, runId: null, inbox: true, agent: "pi", sessionId: null, scratchDir: "~/.local/state/pi-jobs/chats/chat-9", createdAt: "", updatedAt: "", busy: false, turns: [] };
   vi.stubGlobal("localStorage", {
     getItem: (key: string) => state.storage.get(key) ?? null,
     setItem: (key: string, value: string) => void state.storage.set(key, value),

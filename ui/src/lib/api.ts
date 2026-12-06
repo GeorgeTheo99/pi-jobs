@@ -313,6 +313,8 @@ export interface Chat {
 }
 
 export interface ChatWithTurns extends Chat {
+  /** Where the agent works while no folder is granted: the chat's own scratch folder (`~`-abbreviated). */
+  scratchDir: string;
   turns: ChatTurn[];
 }
 
@@ -352,6 +354,8 @@ export interface Settings {
   publicUrl: string | null;
   /** The command for a desktop banner on the server's machine (a Mac), which new installs start with; null elsewhere. */
   desktopNotifyCommand: string | null;
+  /** Parent of each chat's scratch folder, where chats run when no folder is granted (`~`-abbreviated). */
+  chatScratchDir: string;
   /** Every agent in `agents`, in order: built-ins first. */
   agentInfo: { id: AgentId; label: string; builtin: boolean; preset: string | null; executable: string | null; sessions: boolean }[];
 }
@@ -559,7 +563,7 @@ export const api = {
   settings: () => request<Settings>("GET", "/api/settings"),
   /** Pi's model aliases, live from the server's launcher. */
   piModels: () => request<PiModelList>("GET", "/api/pi-models"),
-  saveSettings: (settings: Omit<Settings, "agentInfo" | "desktopNotifyCommand">) => request<Settings>("PUT", "/api/settings", settings),
+  saveSettings: (settings: Omit<Settings, "agentInfo" | "desktopNotifyCommand" | "chatScratchDir">) => request<Settings>("PUT", "/api/settings", settings),
   /** Sends a test notification with the saved notify command. */
   testNotification: () => request<{ ok: boolean; error: string | null }>("POST", "/api/settings/notify-test"),
   schedulePreview: (expression: string) =>

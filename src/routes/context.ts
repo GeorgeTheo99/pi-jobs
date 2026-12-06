@@ -1,4 +1,5 @@
 import type { IncomingMessage } from "node:http";
+import os from "node:os";
 import { AGENT_PRESETS, agentLabel, buildArgv, commandProgram, isBuiltinAgent, resolveExecutable, supportsSessions } from "../agents.ts";
 import type { CallApi } from "../actions.ts";
 import type { ChatRunner } from "../chat.ts";
@@ -33,6 +34,12 @@ export interface AppContext {
   callApi: CallApi;
 }
 
+export function tildePath(fullPath: string): string {
+  const home = os.homedir();
+  if (fullPath === home) return "~";
+  return fullPath.startsWith(`${home}/`) ? `~/${fullPath.slice(home.length + 1)}` : fullPath;
+}
+
 export function createContext(base: Pick<AppContext, "config" | "store" | "runner" | "scheduler" | "chats" | "notifier">, envPath: string): AppContext {
   const { config, store, scheduler } = base;
   let checkoutCache: { at: number; checkouts: Promise<Checkout[]> } | null = null;
@@ -64,6 +71,7 @@ export function createContext(base: Pick<AppContext, "config" | "store" | "runne
     },
     settingsView: async (settings) => ({
       ...settings,
+      chatScratchDir: tildePath(base.chats.dir),
       desktopNotifyCommand: process.platform === "darwin" ? DESKTOP_NOTIFY_COMMAND : null,
       agentInfo: await Promise.all(
         Object.entries(settings.agents).map(async ([id, { command }]) => {
