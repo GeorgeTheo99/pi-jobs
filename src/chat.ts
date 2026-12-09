@@ -9,7 +9,7 @@ import { awakeTimeout } from "./awake.ts";
 import type { RepoState } from "./changes.ts";
 import { WAITING_STATES, listItems, type ItemView, type ListedRun } from "./items.ts";
 import { PiModels, type PiModelList } from "./models.ts";
-import { runInGroup, signalGroup, terminate, withoutSessionEnv, type ProcessHandle } from "./process.ts";
+import { headlessEnv, runInGroup, signalGroup, terminate, type ProcessHandle } from "./process.ts";
 import { PI_NEW_SESSION } from "./prompt.ts";
 import { summarizePayload } from "./report.ts";
 import type { Chat, ChatAction, ChatTurn, Job, Run, Store } from "./store.ts";
@@ -322,7 +322,7 @@ export function buildChatPrompt({ chat, turn, earlier, state, resumed }: ChatPro
       "Available actions:",
       actionHelp(),
       "",
-      "Writing or updating jobs: pi-jobs already briefs every agent run on who reads the report (one owner in an Inbox, often on a phone), the job's schedule/watch/approval/check/release cycle, worktree/branch/no-push limits, and how the `Verdict:` line sorts the item. So don't repeat those mechanics or write rigid step checklists and report templates. Ground the job in its repository (AGENTS.md, README, real check/verify commands) and write a clear situational brief: purpose, where to look, what good work looks like, hard limits, and only the specific report parts the repo or release relies on.",
+      "Writing or updating jobs: pi-jobs already briefs every agent run on who reads the report (one owner in an Inbox, often on a phone), the job's schedule/watch/approval/check/release cycle, worktree/branch/no-push limits, and how the `Verdict:` line sorts the item. So don't repeat those mechanics or write rigid step checklists and report templates. Ground the job in its repository (AGENTS.md, README, real check/verify commands) and write a clear situational brief: purpose, where to look, what good work looks like, hard limits, and only the specific report parts the repo or release relies on. Before proposing a `watchCommand`, `checkCommand` or `verifyCommand`, sanity-check it (or the repository's current baseline suites) with read-only commands when practical so a new job doesn't fail on its first run from pre-existing broken tests, missing tools or bad paths — and tell the owner if a baseline suite is already broken instead of silently putting it in `checkCommand`.",
       "",
       "Validation limits (cards that break these can't be applied): job `name` ≤ 80 chars; shell fields (`command`, `watchCommand`, `checkCommand`, `shipCommand`, `verifyCommand`, `promoteVerifyCommand`, `notifyCommand`) ≤ 4,000 chars (put longer logic in a script in the repo rather than a huge inline script); `releaseInstructions`, `promoteInstructions` and follow-up `instructions` ≤ 20,000 chars; `autoRelease` requires both `checkCommand` and `verifyCommand`; `cancel_run` only works on waiting/queued/running runs (use `close_item`/`close_items` for finished ones).",
     );
@@ -407,7 +407,7 @@ export class ChatRunner extends EventEmitter<{ finished: [ChatTurn] }> {
   constructor(options: ChatRunnerOptions) {
     super();
     this.store = options.store;
-    this.env = withoutSessionEnv(options.env ?? process.env);
+    this.env = headlessEnv(options.env ?? process.env);
     this.killGraceMs = options.killGraceMs ?? 10_000;
     this.turnTimeoutMs = options.turnTimeoutMs ?? TURN_TIMEOUT_MS;
     this.nextRun = options.nextRun;
@@ -415,7 +415,7 @@ export class ChatRunner extends EventEmitter<{ finished: [ChatTurn] }> {
     this.repos = options.repos;
     this.dir = path.join(options.stateDir, "chats");
     this.logDir = path.join(options.stateDir, "runs");
-    mkdirSync(this.dir, { recursive: true });
+    mkdirSync(this.dir, { recursive: true, mode: 0o700 });
   }
 
   logPath(turnId: number): string {
@@ -584,9 +584,9 @@ export class ChatRunner extends EventEmitter<{ finished: [ChatTurn] }> {
         if (active.stopReason) signalGroup(child.pid, "SIGKILL");
         child.stdout!.on("data", (chunk: Buffer) => {
           if (stdout.length < MAX_REPLY) stdout += chunk.toString("utf8");
-          appendFileSync(log, chunk);
+          appendFileSync(log, chunk, { mode: 0o600 });
         });
-        child.stderr!.on("data", (chunk: Buffer) => appendFileSync(log, chunk));
+        child.stderr!.on("data", (chunk: Buffer) => appendFileSync(log, chunk, { mode: 0o600 }));
       },
     });
     return { exitCode, stdout };

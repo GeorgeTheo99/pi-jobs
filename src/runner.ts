@@ -8,7 +8,7 @@ import { RepoState } from "./changes.ts";
 import { PiModels } from "./models.ts";
 import { NETWORK_TIMEOUT_MS, REMOTE, baseBranch, git, isFetchableBranch, resolvesToCommit } from "./git.ts";
 import { Wakefulness, awakeTimeout } from "./awake.ts";
-import { runInGroup, terminate, withoutSessionEnv, type ProcessHandle } from "./process.ts";
+import { headlessEnv, runInGroup, terminate, type ProcessHandle } from "./process.ts";
 import { agentOutput, buildPrompt, mergeStillToShip, releaseOutcome, stillToShip, type PreviousRun } from "./prompt.ts";
 import { autoReleaseBlocker, promotableStage } from "./items.ts";
 import { explicitVerdict, extractFailureReason, summarizePayload } from "./report.ts";
@@ -123,7 +123,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
   constructor(options: RunnerOptions) {
     super();
     this.store = options.store;
-    this.env = withoutSessionEnv(options.env ?? process.env);
+    this.env = headlessEnv(options.env ?? process.env);
     this.piModels = options.piModels ?? new PiModels({ env: this.env, piCommand: () => this.store.getSettings().agents.pi!.command });
     this.repos = new RepoState(this.store);
     this.killGraceMs = options.killGraceMs ?? 10_000;
@@ -131,7 +131,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     this.wakefulness = options.wakefulness ?? new Wakefulness();
     this.logDir = path.join(options.stateDir, "runs");
     this.worktreeDir = path.join(options.stateDir, "worktrees");
-    mkdirSync(this.logDir, { recursive: true });
+    mkdirSync(this.logDir, { recursive: true, mode: 0o700 });
     mkdirSync(this.worktreeDir, { recursive: true });
   }
 
@@ -747,13 +747,17 @@ export class Runner extends EventEmitter<RunnerEvents> {
       }
 
       let checkStatus: Run["checkStatus"] = null;
+      let checkOutput = "";
       // A release runs the repository's own tests and may already have pushed: a check after it would decide nothing.
       // Nor would one after a run that changed nothing (it answered a question, say): its code was checked before.
       if (job.checkCommand && !release && exitCode === 0 && !active.stopReason) {
         const changed = (await git(worktree, ["status", "--porcelain"])) !== "" || (await git(worktree, ["rev-parse", "HEAD"])) !== baseCommit;
         if (changed) {
           this.note(run.id, `Running check: ${job.checkCommand}`);
+          const checkFrom = statSync(this.logPath(run.id)).size;
           const checkCode = await this.runProcess(run.id, active, ["/bin/sh", "-c", job.checkCommand], worktree);
+          const rawCheck = readFileSync(this.logPath(run.id)).subarray(checkFrom);
+          checkOutput = rawCheck.subarray(Math.max(0, rawCheck.length - MAX_SUMMARY)).toString("utf8");
           checkStatus = checkCode === 0 ? "passed" : "failed";
           this.note(run.id, `Check ${checkStatus}${checkCode === null ? "" : ` (code ${checkCode})`}`);
         } else {
@@ -827,10 +831,11 @@ export class Runner extends EventEmitter<RunnerEvents> {
       const summaryText = this.readSummary(run.id);
       const answered = run.mode === "change" && run.followUpOf !== null && status === "succeeded" && commits === 0 && explicitVerdict(summaryText) === null;
       if (answered) this.note(run.id, "It changed nothing: kept as an answer");
+      const checkReason = checkStatus === "failed" ? extractFailureReason(checkOutput) : null;
       const agentFailure =
         status === "failed" && !pushError && !releaseError
           ? checkStatus === "failed"
-            ? `The check command failed${extractFailureReason(summaryText) ? `: ${extractFailureReason(summaryText)}` : ""}`
+            ? `The check command failed${checkReason ? `: ${checkReason}` : ""}`
             : extractFailureReason(summaryText) ?? (exitCode !== null && exitCode !== 0 ? `The agent exited with code ${exitCode}` : null)
           : null;
       const finished = finishWithAwake(
@@ -1398,7 +1403,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     extraEnv: Record<string, string> = {},
     { sweepCwd = true } = {},
   ): Promise<number | null> {
-    const fd = openSync(this.logPath(runId), "a");
+    const fd = openSync(this.logPath(runId), "a", 0o600);
     const env = { ...this.env, PI_JOBS_RUN_ID: String(runId), PI_JOBS_JOB_ID: String(active.jobId), PI_JOBS_RUN_TOKEN: active.token, ...extraEnv };
     return runInGroup(active, {
       argv,
@@ -1442,7 +1447,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
   }
 
   private note(runId: number, message: string): void {
-    appendFileSync(this.logPath(runId), `[pi-jobs ${new Date().toISOString()}] ${message}\n`);
+    appendFileSync(this.logPath(runId), `[pi-jobs ${new Date().toISOString()}] ${message}\n`, { mode: 0o600 });
   }
 }
 

@@ -55,7 +55,7 @@ export function runView(run: Run, merged: boolean, waitReason: WaitReason | null
       ? extracted ?? run.error
       : run.error
     : null;
-  const fixCommand = extractFixCommand(run.summary ?? run.error, run.payload);
+  const fixCommand = extractFixCommand(run.checkStatus === "failed" ? run.error : (run.summary ?? run.error), run.payload);
   return {
     ...run,
     summaryHeadline: summaryHeadline(run.summary),

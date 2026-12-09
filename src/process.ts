@@ -23,6 +23,19 @@ export function withoutSessionEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(env).filter(([key]) => !SESSION_ENV.includes(key)));
 }
 
+/**
+ * The environment for unattended runs and chats: strips enclosing session variables and defaults
+ * `CI=1` and `GIT_TERMINAL_PROMPT=0` so test suites, browsers and git don't block on interactive UI.
+ */
+export function headlessEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const base = withoutSessionEnv(env);
+  return {
+    ...base,
+    CI: base.CI ?? "1",
+    GIT_TERMINAL_PROMPT: base.GIT_TERMINAL_PROMPT ?? "0",
+  };
+}
+
 export function signalGroup(pid: number | undefined, signal: NodeJS.Signals): void {
   if (pid === undefined) return;
   try {

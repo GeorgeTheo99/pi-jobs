@@ -621,9 +621,19 @@ export class Store {
   readonly db: DatabaseSync;
 
   constructor(file: string) {
-    if (file !== ":memory:") mkdirSync(path.dirname(file), { recursive: true });
-    this.db = new DatabaseSync(file);
-    this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
+    if (file !== ":memory:") {
+      mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+      const previousUmask = process.umask(0o077);
+      try {
+        this.db = new DatabaseSync(file);
+        this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
+      } finally {
+        process.umask(previousUmask);
+      }
+    } else {
+      this.db = new DatabaseSync(file);
+      this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
+    }
     this.db.exec(SCHEMA);
     this.transaction(() => {
       let addedTurnSessionId = false;

@@ -1,3 +1,4 @@
+import { chmodSync, mkdirSync } from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
 import { createApp } from "./app.ts";
@@ -10,6 +11,11 @@ import { Scheduler } from "./scheduler.ts";
 import { RELEASE_MODES, Store } from "./store.ts";
 
 const config = loadConfig();
+mkdirSync(config.stateDir, { recursive: true, mode: 0o700 });
+chmodSync(config.stateDir, 0o700);
+// The LaunchAgent starts with Umask 077 so launchd opens server.log as 0600; restore 022 now so
+// git worktrees, agents, builds and check commands run with standard file permissions.
+process.umask(0o022);
 const store = new Store(path.join(config.stateDir, "pi-jobs.db"));
 const runner = new Runner({ store, stateDir: config.stateDir });
 const notifier = new Notifier(store, config);

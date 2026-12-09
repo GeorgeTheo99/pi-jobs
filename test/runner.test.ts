@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { Wakefulness } from "../src/awake.ts";
@@ -1554,4 +1554,64 @@ test("a first run is told which of the job's other items haven't finished; a fol
   } finally {
     await ctx.cleanup();
   }
+});
+
+test("failed check commands report the check's own failure output, never lines from the agent's report", async (t) => {
+  const ctx = setup();
+  t.after(ctx.cleanup);
+
+  const agent = path.join(ctx.root, "report-agent.sh");
+  writeFileSync(
+    agent,
+    [
+      "#!/bin/sh",
+      "echo changed > agent-output.txt",
+      "echo 'Updated SDK pin.'",
+      "echo '| `pytest -q tests` | 535 pass, 18 fail, 1 collection error (see below) |'",
+      "echo 'Verdict: updated'",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  const settings = ctx.store.getSettings();
+  settings.agents.pi!.command = `${agent} {prompt}`;
+  ctx.store.saveSettings(settings);
+
+  const withOutput = ctx.store.createJob(
+    ctx.jobInput({
+      name: "Check output",
+      checkCommand: "echo 'AssertionError [ERR_ASSERTION]: unsafe key file permissions' >&2; exit 1",
+    }),
+    null,
+  );
+  const first = ctx.runner.trigger(withOutput, "manual");
+  assert.ok("run" in first);
+  const run1 = await waitForFinish(ctx.runner, first.run.id);
+  assert.equal(run1.status, "failed");
+  assert.equal(run1.checkStatus, "failed");
+  assert.equal(run1.error, "The check command failed: AssertionError [ERR_ASSERTION]: unsafe key file permissions");
+
+  const silentCheck = ctx.store.createJob(ctx.jobInput({ name: "Silent check", checkCommand: "exit 1" }), null);
+  const second = ctx.runner.trigger(silentCheck, "manual");
+  assert.ok("run" in second);
+  const run2 = await waitForFinish(ctx.runner, second.run.id);
+  assert.equal(run2.status, "failed");
+  assert.equal(run2.checkStatus, "failed");
+  assert.equal(run2.error, "The check command failed");
+});
+
+test("unattended runs default CI=1 and GIT_TERMINAL_PROMPT=0 and keep run logs owner-only", async (t) => {
+  const ctx = setup({ env: { PATH: process.env.PATH, HOME: process.env.HOME } });
+  t.after(ctx.cleanup);
+  ctx.useFakeAgent("edit");
+  const job = ctx.store.createJob(
+    ctx.jobInput({
+      checkCommand: 'test "$CI" = "1" && test "$GIT_TERMINAL_PROMPT" = "0"',
+    }),
+    null,
+  );
+  const triggered = ctx.runner.trigger(job, "manual");
+  assert.ok("run" in triggered);
+  const run = await waitForFinish(ctx.runner, triggered.run.id);
+  assert.equal(run.status, "succeeded", run.error ?? "");
+  assert.equal(statSync(ctx.runner.logPath(run.id)).mode & 0o777, 0o600);
 });

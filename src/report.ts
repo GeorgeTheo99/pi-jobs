@@ -95,7 +95,7 @@ export function explicitVerdict(summary: string | null | undefined): Verdict | n
 export const RELEASABLE_VERDICTS: readonly Verdict[] = ["implemented", "fixed"];
 
 const ERROR_LINE =
-  /(?:^|\b)(?:[A-Z][A-Za-z0-9_]*(?:Error|Exception)|ERROR|FATAL|CRITICAL|PANIC|Failed|Error)\s*[:(]\s*\S|\b(?:permission denied|command not found|not authenticated|connection refused|timed out|no such file|already locked|token .*expired|blocked by .*ACL)\b/i;
+  /(?:^|\b)(?:[A-Z][A-Za-z0-9_]*(?:Error|Exception)(?:\s*\[[^\]]+\])?|ERROR|FATAL|CRITICAL|PANIC|Failed|Error)\s*[:(]\s*\S|^(?:FAILED|ERROR)\s+\S+|^✖\s+(?!failing tests\b)\S|\b(?:permission denied|command not found|not authenticated|connection refused|timed out|no such file|already locked|token .*expired|blocked by .*ACL)\b/i;
 
 /**
  * Extracts the most informative error line from a failed command or script's output, so Inbox cards,

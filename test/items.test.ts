@@ -198,4 +198,39 @@ test("extractFailureReason and extractFixCommand surface real causes and copyabl
   const view = run({ mode: "command", status: "failed", error: "The command exited with code 1", summary: sfJson });
   assert.match(view.failureSummary ?? "", /salesforce: RuntimeError: Salesforce not authenticated/);
   assert.equal(view.fixCommand, "sf org login web --instance-url https://databricks.my.salesforce.com");
+
+  const nodeTestLog = [
+    "✖ failing tests:",
+    "",
+    "test at tests/websearch_mcp_client.test.mts:369:1",
+    "✖ unsafe or missing broker key files fail closed before fetch (0.807583ms)",
+    "  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /bearer-token/. Input:",
+    "  'Unexpected end of JSON input'",
+    "      at rejected (file:///tmp/tests/websearch_mcp_client.test.mts:378:11) {",
+    "    code: 'ERR_ASSERTION',",
+    "    diff: 'simple'",
+    "  }",
+  ].join("\n");
+  assert.equal(
+    extractFailureReason(nodeTestLog),
+    "AssertionError [ERR_ASSERTION]: The input did not match the regular expression /bearer-token/. Input:",
+  );
+
+  const pytestLog = [
+    "FAILED tests/test_pi_shared_update.py::test_generated_regen_paths_are_absolute",
+    "1 failed, 535 passed in 12.4s",
+  ].join("\n");
+  assert.equal(
+    extractFailureReason(pytestLog),
+    "FAILED tests/test_pi_shared_update.py::test_generated_regen_paths_are_absolute",
+  );
+
+  // When a run's check command failed, fixCommand must not scrape unrelated `run ...` prose from the agent's report.
+  const checkFailed = run({
+    status: "failed",
+    checkStatus: "failed",
+    error: "The check command failed: AssertionError [ERR_ASSERTION]: expected 0644",
+    summary: "All done.\nVerdict: fixed (run npm publish later if needed)",
+  });
+  assert.equal(checkFailed.fixCommand, null);
 });

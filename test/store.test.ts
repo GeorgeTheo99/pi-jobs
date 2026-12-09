@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -96,4 +96,5 @@ test("runs from before items were stored get their item from the run they retry 
   assert.deepEqual(reopened.itemRuns(root.id).map((r) => r.id), [root.id, followUp.id, retry.id]);
   assert.deepEqual(reopened.itemRuns(other.id).map((r) => r.id), [other.id]);
   assert.equal(reopened.getRun(retry.id)!.mode, "change");
+  assert.equal(statSync(file).mode & 0o777, 0o600, "SQLite database stays owner-only even under umask 022");
 });
