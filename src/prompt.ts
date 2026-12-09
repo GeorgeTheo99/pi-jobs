@@ -1,3 +1,4 @@
+import type { StructuredRunResult } from "./result.ts";
 import { RELEASE_MODES, type Job, type Run } from "./store.ts";
 
 const MAX_PAYLOAD_IN_PROMPT = 20_000;
@@ -83,6 +84,9 @@ function describeJob(job: Job): string {
       `Runs it starts by itself wait for the owner's approval before any work begins${job.proposeBeforeApproval ? ", and an agent takes a read-only first look at each one to help them decide" : ""}.`,
     );
   }
+  if (job.setupCommand) {
+    parts.push(`Before a run starts in a fresh worktree, pi-jobs runs the job's setup command (${inline(job.setupCommand)}).`);
+  }
   parts.push(
     `When a run that does the work ends, pi-jobs ${job.checkCommand ? `runs the job's check on what it left (${inline(job.checkCommand)}; a failing check fails the run) and ` : ""}commits anything uncommitted to the run's branch${job.pushBranch ? ", which it pushes to origin" : ""}.`,
   );
@@ -120,7 +124,7 @@ const NO_ONE_TO_ASK =
   "Nobody can answer a question during the run, so make the sensible call and say what you assumed; if the work can't go on without something only the owner can give, stop there and say exactly what you need.";
 
 const REPORT =
-  "Write the report for the owner the way you would tell them in person: what you found, what you did and how you know it works, and anything left for them, at the length this item deserves. A single line is a complete report when nothing more needs saying. Where the instructions ask for particular things in the report (a reply to pass on, release steps), include them. A verdict line goes last.";
+  'Write the report for the owner the way you would tell them in person: what you found, what you did and how you know it works, and anything left for them, at the length this item deserves. A single line is a complete report when nothing more needs saying. Where the instructions ask for particular things in the report (a reply to pass on, release steps), include them. A verdict line goes last. When $PI_JOBS_RESULT_FILE is set in your environment, also write a JSON object there before exiting (`{"verdict": "implemented"|"fixed"|"needs_decision"|"cant_reproduce"|"duplicate"|"not_actionable"|"answered", "headline": "..."}`) so pi-jobs reads the outcome without guessing from prose.';
 
 export function buildPrompt(
   job: Job,
@@ -213,8 +217,8 @@ export function buildPrompt(
       paragraphs.push(
         `Your working directory is a git worktree of ${job.repoPath} on branch ${branch}, at ${base}: the item's result. Commits you make here (a rebase, a version bump) are kept on this branch${run.stage === "staging" ? "; the commit you leave checked out is what the owner promotes, so deploy that one to staging" : ""}.`,
         run.stage === "staging"
-          ? `This run releases the item to staging, the first of two stages: the job's owner promotes it to production in a later run. Unlike the item's earlier runs, you may push and deploy, as the instructions above say, but only to staging: do not push to ${job.baseRef} or deploy to production. Fetch ${job.baseRef} from origin first; if it moved, rebase onto it and test again, so the result can later go to production as a fast-forward. Then finish the staging release the way the repository documents it (its AGENTS.md and README).`
-          : `This run is the release. Unlike the item's earlier runs, you may merge, push, deploy and publish, as the instructions above say; rules against pushing given to earlier runs don't apply to this one. Bring the item's commits onto ${job.baseRef} on origin (fetch it first; if it moved, rebase or merge and test again), then finish the release the way the repository documents it (its AGENTS.md and README).`,
+          ? `This run releases the item to staging, the first of two stages: the job's owner promotes it to production in a later run. Unlike the item's earlier runs, you may push and deploy, as the instructions above say, but only to staging: do not push to ${job.baseRef} or deploy to production. Fetch ${job.baseRef} from origin first; if it moved, rebase onto it and test again${job.checkCommand ? ` (the job's check command is in $PI_JOBS_CHECK_COMMAND: ${inline(job.checkCommand)})` : ""}, so the result can later go to production as a fast-forward. Then finish the staging release the way the repository documents it (its AGENTS.md and README).`
+          : `This run is the release. Unlike the item's earlier runs, you may merge, push, deploy and publish, as the instructions above say; rules against pushing given to earlier runs don't apply to this one. Bring the item's commits onto ${job.baseRef} on origin (fetch it first; if it moved, rebase or merge and test again${job.checkCommand ? ` — the job's check command is in $PI_JOBS_CHECK_COMMAND: ${inline(job.checkCommand)}` : ""}), then finish the release the way the repository documents it (its AGENTS.md and README).`,
       );
     }
     const checks = [
@@ -224,7 +228,7 @@ export function buildPrompt(
     paragraphs.push(
       rules,
       `${checks.length > 0 ? `When you exit, pi-jobs checks the release itself rather than taking your word for it: ${checks.join(", and ")}. ` : ""}A release that fails is never tried again by itself, because part of it may be out already: it waits in the Inbox, and the owner decides what comes next, usually by writing back on the item. So when something stops you, the most useful thing is an exact account of how far it got and what state things are in.`,
-      `End with a short report in plain language. ${VERDICT_LINE} then what went out (${production ? "the commit, where it is live" : "commits, version, where it is live"}) and how you checked it.`,
+      `End with a short report in plain language. ${VERDICT_LINE} then what went out (${production ? "the commit, where it is live" : "commits, version, where it is live"}) and how you checked it. When $PI_JOBS_RESULT_FILE is set in your environment, also write \`{"released": true|false, "reason": "...", "stillToShip": ["..."]}\` as JSON there before exiting so pi-jobs reads your verdict directly.`,
     );
   } else {
     const workspace = `Your working directory is a fresh git worktree of ${job.repoPath} on branch ${branch}, based on ${base}. Keep your changes to the repository in it: commits you make stay on that branch, and anything left uncommitted is committed to the branch for review when you exit. Don't push, merge or deploy this branch, and leave the repository's other checkouts alone: ${releases(job) ? "releasing it is a separate step after this run" : "the owner merges it themselves"}.`;
@@ -341,7 +345,11 @@ const NOT_RELEASED = /^not released(?:$|\s*[:.,;!(–—-]|\s+because\b)/;
  * released" line (the report is at the end; earlier lines may be tool output). Null unless it says it
  * didn't; whether the release is out is then checked against git.
  */
-export function releaseOutcome(report: string): string | null {
+export function releaseOutcome(report: string, structured?: StructuredRunResult | null): string | null {
+  if (structured?.released === true) return null;
+  if (structured?.released === false) {
+    return structured.reason ? `The agent reported that it did not release: ${structured.reason}` : "The agent reported that it did not release";
+  }
   for (const raw of report.split("\n").reverse()) {
     const line = raw.replace(/[*_`#>]/g, "").trim().toLowerCase();
     if (NOT_RELEASED.test(line)) return "The agent reported that it did not release";

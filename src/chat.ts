@@ -12,6 +12,7 @@ import { PiModels, type PiModelList } from "./models.ts";
 import { headlessEnv, runInGroup, signalGroup, terminate, type ProcessHandle } from "./process.ts";
 import { PI_NEW_SESSION } from "./prompt.ts";
 import { summarizePayload } from "./report.ts";
+import { jobConsistencyWarnings } from "./result.ts";
 import type { Chat, ChatAction, ChatTurn, Job, Run, Store } from "./store.ts";
 
 /** How long one reply may take. */
@@ -87,6 +88,15 @@ function fenced(text: string, info = ""): string[] {
 
 function jobState(job: Job, store: Store, nextRun: ChatRunnerOptions["nextRun"], full: boolean) {
   const last = store.latestRuns().get(job.id) ?? null;
+  const warnings = jobConsistencyWarnings({
+    kind: job.kind,
+    prompt: job.prompt,
+    watchCommand: job.watchCommand,
+    checkCommand: job.checkCommand,
+    releaseInstructions: job.releaseInstructions,
+    webhookEnabled: job.webhookToken !== null,
+  });
+  const recentWatches = full || job.watchError ? store.listWatchRuns(job.id, 5) : [];
   return {
     id: job.id,
     name: job.name,
@@ -103,11 +113,16 @@ function jobState(job: Job, store: Store, nextRun: ChatRunnerOptions["nextRun"],
     timeoutMinutes: job.timeoutMinutes,
     retries: job.retries,
     catchUp: job.catchUp,
+    ...(job.setupCommand ? { setupCommand: job.setupCommand } : {}),
     checkCommand: job.checkCommand,
+    ...(job.checkTimeoutMinutes !== null ? { checkTimeoutMinutes: job.checkTimeoutMinutes } : {}),
     pushBranch: job.pushBranch,
     watchCommand: job.watchCommand,
     watchCheckedAt: job.watchCheckedAt,
     watchError: job.watchError,
+    ...((job.watchFailures ?? 0) > 0 ? { watchFailures: job.watchFailures } : {}),
+    ...(recentWatches.length > 0 ? { recentWatches } : {}),
+    ...(warnings.length > 0 ? { warnings } : {}),
     approveRuns: job.approveRuns,
     proposeBeforeApproval: job.proposeBeforeApproval,
     shipCommand: job.shipCommand,
@@ -242,6 +257,7 @@ export function buildState(
     recentRuns: store.listRuns({ limit: compact ? COMPACT_RECENT_RUNS : RECENT_RUNS }).map(runState),
     ...(partialReleases.length > 0 ? { partialReleases } : {}),
     runLogs: `${logDir}/<run id>.log`,
+    watchLogs: `${path.dirname(logDir)}/watches/job-<job id>.log`,
   };
   if (items) state.inbox = inboxState(items);
   const focusRun = chat.runId === null ? null : store.getRun(chat.runId);
@@ -322,7 +338,7 @@ export function buildChatPrompt({ chat, turn, earlier, state, resumed }: ChatPro
       "Available actions:",
       actionHelp(),
       "",
-      "Writing or updating jobs: pi-jobs already briefs every agent run on who reads the report (one owner in an Inbox, often on a phone), the job's schedule/watch/approval/check/release cycle, worktree/branch/no-push limits, and how the `Verdict:` line sorts the item. So don't repeat those mechanics or write rigid step checklists and report templates. Ground the job in its repository (AGENTS.md, README, real check/verify commands) and write a clear situational brief: purpose, where to look, what good work looks like, hard limits, and only the specific report parts the repo or release relies on. Before proposing a `watchCommand`, `checkCommand` or `verifyCommand`, sanity-check it (or the repository's current baseline suites) with read-only commands when practical so a new job doesn't fail on its first run from pre-existing broken tests, missing tools or bad paths — and tell the owner if a baseline suite is already broken instead of silently putting it in `checkCommand`.",
+      "Writing or updating jobs: pi-jobs already briefs every agent run on who reads the report (one owner in an Inbox, often on a phone), the job's schedule/watch/approval/check/release cycle, worktree/branch/no-push limits, and how the `Verdict:` line sorts the item. So don't repeat those mechanics or write rigid step checklists and report templates. Ground the job in its repository (AGENTS.md, README, real check/verify commands) and write a clear situational brief: purpose, where to look, what good work looks like, hard limits, and only the specific report parts the repo or release relies on. Put worktree dependency bootstrap in `setupCommand` and tests in `checkCommand`, and reference `$PI_JOBS_CHECK_COMMAND` in `releaseInstructions` rather than duplicating test commands in two places where they can drift. Before proposing a `watchCommand`, `checkCommand` or `verifyCommand`, sanity-check it (or the repository's current baseline suites) with read-only commands when practical so a new job doesn't fail on its first run from pre-existing broken tests, missing tools or bad paths — and tell the owner if a baseline suite is already broken instead of silently putting it in `checkCommand`. When the owner asks to create a job and run/check it immediately, set `checkWatchAfter: true` (for a watch job) or `runAfter: true` (for a non-payload job) right on `create_job`.",
       "",
       "Validation limits (cards that break these can't be applied): job `name` ≤ 80 chars; shell fields (`command`, `watchCommand`, `checkCommand`, `shipCommand`, `verifyCommand`, `promoteVerifyCommand`, `notifyCommand`) ≤ 4,000 chars (put longer logic in a script in the repo rather than a huge inline script); `releaseInstructions`, `promoteInstructions` and follow-up `instructions` ≤ 20,000 chars; `autoRelease` requires both `checkCommand` and `verifyCommand`; `cancel_run` only works on waiting/queued/running runs (use `close_item`/`close_items` for finished ones).",
     );

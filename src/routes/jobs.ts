@@ -1,6 +1,6 @@
-import { rm } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import { HttpError, bearerToken, newToken, prettyPayload, readBody, readJson, safeEqual } from "../http.ts";
-import { ACTIVE_STATUSES, type Job } from "../store.ts";
+import { ACTIVE_STATUSES, type Job, type Run } from "../store.ts";
 import { validateJob } from "../validate.ts";
 import type { AppContext, Route } from "./context.ts";
 
@@ -23,7 +23,33 @@ export function jobRoutes(ctx: AppContext): Route[] {
         const input = await validateJob(body, store.getSettings(), null, runner.piModels);
         const job = store.createJob(input, body.webhookEnabled === true ? newToken() : null);
         scheduler.sync(job);
-        return jobView(job);
+        let initialRun: Run | null = null;
+        let initialWatch = null;
+        if (job.enabled && body.checkWatchAfter === true && job.watchCommand) {
+          initialWatch = await runner.watch(job);
+        } else if (job.enabled && body.runAfter === true) {
+          const started = startRun(job, "manual", null);
+          initialRun = store.updateRun(started.id, { requestedBy: ctx.sessions.get(req)?.name ?? null });
+        }
+        const refreshed = store.getJob(job.id)!;
+        return {
+          ...jobView(refreshed),
+          ...(initialRun ? { initialRun } : {}),
+          ...(initialWatch ? { initialWatch } : {}),
+        };
+      },
+    ],
+    [
+      "POST",
+      /^\/api\/jobs\/preflight$/,
+      async (req) => {
+        const body = await readJson(req);
+        const draftBody = body.job && typeof body.job === "object" && !Array.isArray(body.job) ? (body.job as Record<string, unknown>) : body;
+        const input = await validateJob(draftBody, store.getSettings(), null, runner.piModels);
+        return runner.preflightJob(
+          { ...input, webhookEnabled: draftBody.webhookEnabled === true },
+          { checkWatch: body.checkWatch !== false, runCheck: body.runCheck === true },
+        );
       },
     ],
     [
@@ -31,7 +57,26 @@ export function jobRoutes(ctx: AppContext): Route[] {
       /^\/api\/jobs\/(\d+)$/,
       async (_req, [id]) => {
         const job = findJob(id);
-        return { ...jobView(job), chats: store.chatsForJob(job.id) };
+        return { ...jobView(job), chats: store.chatsForJob(job.id), watchRuns: store.listWatchRuns(job.id, 10) };
+      },
+    ],
+    [
+      "GET",
+      /^\/api\/jobs\/(\d+)\/watches$/,
+      async (_req, [id], url) => {
+        const job = findJob(id);
+        const logPath = runner.watchLogPath(job.id);
+        const log = url.searchParams.get("log") === "1" ? await readFile(logPath, "utf8").then((s) => s.slice(-32_768), () => "") : undefined;
+        return { runs: store.listWatchRuns(job.id, 25), ...(log !== undefined ? { log } : {}) };
+      },
+    ],
+    [
+      "POST",
+      /^\/api\/jobs\/(\d+)\/preflight$/,
+      async (req, [id]) => {
+        const job = findJob(id);
+        const body = await readJson(req);
+        return runner.preflightJob(job, { checkWatch: body.checkWatch !== false, runCheck: body.runCheck === true });
       },
     ],
     [
@@ -81,9 +126,10 @@ export function jobRoutes(ctx: AppContext): Route[] {
         const runIds = store.runIdsForJob(job.id);
         scheduler.remove(job.id);
         store.deleteJob(job.id);
-        await Promise.all(
-          runIds.flatMap((runId) => [rm(runner.logPath(runId), { force: true }), rm(runner.logPath(runId).replace(/\.log$/, ".payload"), { force: true })]),
-        );
+        await Promise.all([
+          rm(runner.watchLogPath(job.id), { force: true }),
+          ...runIds.flatMap((runId) => [rm(runner.logPath(runId), { force: true }), rm(runner.logPath(runId).replace(/\.log$/, ".payload"), { force: true })]),
+        ]);
         return { ok: true };
       },
     ],
@@ -91,7 +137,23 @@ export function jobRoutes(ctx: AppContext): Route[] {
       "POST",
       /^\/api\/jobs\/(\d+)\/run$/,
       async (req, [id]) => {
-        const run = startRun(findJob(id), "manual", null);
+        const job = findJob(id);
+        const body = await readJson(req);
+        let payload: string | null = null;
+        if (typeof body.payload === "string") {
+          payload = body.payload.trim() ? prettyPayload(body.payload.trim()) : null;
+        } else if (body.payload !== undefined && body.payload !== null) {
+          payload = JSON.stringify(body.payload, null, 2);
+        }
+        if (payload === null && body.allowEmptyPayload !== true && job.kind === "agent" && (job.watchCommand !== null || job.prompt.includes("{{payload}}"))) {
+          throw new HttpError(
+            409,
+            job.watchCommand
+              ? 'This job runs on items from its watch command. Check its watch instead, pass {"payload": ...}, or pass {"allowEmptyPayload": true} to run anyway'
+              : 'This job expects {{payload}} in its instructions. Pass {"payload": ...}, or pass {"allowEmptyPayload": true} to run without one',
+          );
+        }
+        const run = startRun(job, "manual", payload);
         return store.updateRun(run.id, { requestedBy: ctx.sessions.get(req)?.name ?? null });
       },
     ],

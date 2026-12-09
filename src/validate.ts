@@ -64,8 +64,9 @@ export async function validateJob(request: Record<string, unknown>, settings: Se
   else if (command && command.length > 4000) fields.command = "Keep the command under 4,000 characters";
   if (isCommand) {
     // These belong to agent runs: a command job has no checkout to check, branch to push or result to release.
-    const agentOnly = ["checkCommand", "watchCommand", "shipCommand", "releaseInstructions", "verifyCommand", "promoteInstructions", "promoteVerifyCommand"] as const;
+    const agentOnly = ["setupCommand", "checkCommand", "watchCommand", "shipCommand", "releaseInstructions", "verifyCommand", "promoteInstructions", "promoteVerifyCommand"] as const;
     for (const key of agentOnly) if (text(key)) fields[key] = "Command jobs don't use this";
+    if (body.checkTimeoutMinutes != null && body.checkTimeoutMinutes !== "") fields.checkTimeoutMinutes = "Command jobs don't use this";
     if (body.pushBranch === true) fields.pushBranch = "Command jobs don't use this";
     if (body.autoRelease === true) fields.autoRelease = "Command jobs don't use this";
     if (body.proposeBeforeApproval === true) fields.proposeBeforeApproval = "Command jobs don't use this";
@@ -116,7 +117,23 @@ export async function validateJob(request: Record<string, unknown>, settings: Se
   if (promoteVerifyCommand && promoteVerifyCommand.length > 4000) fields.promoteVerifyCommand = "Keep the verify command under 4,000 characters";
   if (promoteVerifyCommand && !promoteInstructions) fields.promoteVerifyCommand = "Add promote instructions first";
 
+  const setupCommand = isCommand ? null : (text("setupCommand") || null);
+  if (setupCommand && setupCommand.length > 4000) fields.setupCommand = "Keep the setup command under 4,000 characters";
+
   const checkCommand = text("checkCommand") || null;
+  if (checkCommand && checkCommand.length > 4000) fields.checkCommand = "Keep the check command under 4,000 characters";
+
+  const rawCheckTimeout = body.checkTimeoutMinutes;
+  let checkTimeoutMinutes: number | null = null;
+  if (!isCommand && rawCheckTimeout !== undefined && rawCheckTimeout !== null && rawCheckTimeout !== "") {
+    const parsed = Number(rawCheckTimeout);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 1440) {
+      fields.checkTimeoutMinutes = "Use a whole number of minutes from 1 to 1440";
+    } else {
+      checkTimeoutMinutes = parsed;
+    }
+  }
+
   const autoRelease = body.autoRelease === true;
   if (autoRelease && !releaseInstructions && !shipCommand) fields.autoRelease = "Add release instructions or a release script first";
   // Without a check, "succeeded" means only that the agent exited 0: too little to release on. Checked
@@ -144,7 +161,9 @@ export async function validateJob(request: Record<string, unknown>, settings: Se
     agent: agent as JobInput["agent"],
     schedule,
     timeoutMinutes,
+    setupCommand,
     checkCommand,
+    checkTimeoutMinutes,
     pushBranch: body.pushBranch === true,
     catchUp: body.catchUp !== false,
     retries,

@@ -1,19 +1,31 @@
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { readFile, rm, rmdir } from "node:fs/promises";
-import { agentCommand, buildArgv, piModelOf, supportsSessions, withSession } from "./agents.ts";
+import { readFile, rm, rmdir, stat } from "node:fs/promises";
+import { agentCommand, buildArgv, commandProgram, piModelOf, resolveExecutable, supportsSessions, withSession } from "./agents.ts";
 import { RepoState } from "./changes.ts";
 import { PiModels } from "./models.ts";
-import { NETWORK_TIMEOUT_MS, REMOTE, baseBranch, git, isFetchableBranch, resolvesToCommit } from "./git.ts";
+import { NETWORK_TIMEOUT_MS, REMOTE, baseBranch, git, isFetchableBranch, isGitRepo, resolvesToCommit } from "./git.ts";
 import { Wakefulness, awakeTimeout } from "./awake.ts";
 import { headlessEnv, runInGroup, terminate, type ProcessHandle } from "./process.ts";
-import { agentOutput, buildPrompt, mergeStillToShip, releaseOutcome, stillToShip, type PreviousRun } from "./prompt.ts";
-import { autoReleaseBlocker, promotableStage } from "./items.ts";
+import { PI_NEW_SESSION, agentOutput, buildPrompt, mergeStillToShip, releaseOutcome, stillToShip, type PreviousRun } from "./prompt.ts";
+import { WAITING_STATES, autoReleaseBlocker, listItems, promotableStage } from "./items.ts";
 import { explicitVerdict, extractFailureReason, summarizePayload } from "./report.ts";
-import { ACTIVE_STATUSES, INTERRUPTED, NON_WORK_MODES, RELEASE_MODES, WAITING_STATUSES, type Job, type Run, type RunMode, type RunStatus, type Store, type Trigger } from "./store.ts";
-import { parseWatchOutput, runWatchCommand, type WatchResult } from "./watch.ts";
+import {
+  NON_RETRYABLE_FAILURES,
+  classifyFailureKind,
+  jobConsistencyWarnings,
+  parseStructuredResult,
+  type FailureKind,
+  type PhaseName,
+  type PhaseStatus,
+  type RunPhase,
+  type StructuredRunResult,
+} from "./result.ts";
+import { ACTIVE_STATUSES, INTERRUPTED, NON_WORK_MODES, RELEASE_MODES, WAITING_STATUSES, type Job, type JobInput, type Run, type RunMode, type RunStatus, type Store, type Trigger } from "./store.ts";
+import { WATCH_TIMEOUT_MS, executeWatchCommand, parseWatchOutput, type WatchResult } from "./watch.ts";
 
 /** Webhook bursts beyond this many queued runs per job are rejected. */
 export const MAX_QUEUED_PER_JOB = 20;
@@ -53,12 +65,63 @@ export type TriggerResult = { run: Run } | { skipped: string };
 
 export type FireResult = TriggerResult | { watch: Promise<WatchResult> };
 
+/** Default upper bound (in minutes) for `checkCommand` when a job doesn't set `checkTimeoutMinutes`. */
+export const DEFAULT_MAX_CHECK_MINUTES = 20;
+
+export interface PreflightStep {
+  name: "directory" | "repo" | "baseRef" | "agent" | "consistency" | "watch" | "baselineCheck";
+  ok: boolean;
+  status: "passed" | "failed" | "warning" | "skipped";
+  detail: string;
+  durationMs?: number;
+  meta?: Record<string, unknown>;
+}
+
+export interface JobPreflightResult {
+  ok: boolean;
+  warnings: string[];
+  steps: PreflightStep[];
+}
+
+export interface DoctorAgentCheck {
+  id: string;
+  command: string;
+  executable: string | null;
+  ok: boolean;
+  error: string | null;
+}
+
+export interface DoctorJobCheck {
+  id: number;
+  name: string;
+  kind: "agent" | "command";
+  enabled: boolean;
+  ok: boolean;
+  errors: string[];
+  warnings: string[];
+}
+
+export interface DoctorReport {
+  ok: boolean;
+  defaultAgent: string;
+  agents: DoctorAgentCheck[];
+  jobs: DoctorJobCheck[];
+  waitingItems: number;
+  failedWaitingItems: number;
+}
+
 export interface RunnerOptions {
   store: Store;
   stateDir: string;
   env?: NodeJS.ProcessEnv;
   killGraceMs?: number;
   retryDelayMs?: number;
+  /** Optional override (in ms) for `checkCommand` timeout in tests. */
+  checkTimeoutMs?: number;
+  /** Retries on transient watch command non-zero exit (default 1). */
+  watchRetries?: number;
+  /** Delay between watch retries in ms (defaults to 0 when retryDelayMs < 500, else 2000). */
+  watchRetryDelayMs?: number;
   /** Pi's model aliases, for "pi:<alias>" agents; read from the pi agent's launcher by default. */
   piModels?: PiModels;
   /** Whether the machine is awake to stay, which runs wait for. */
@@ -99,6 +162,9 @@ export class Runner extends EventEmitter<RunnerEvents> {
   private readonly env: NodeJS.ProcessEnv;
   private readonly killGraceMs: number;
   private readonly retryDelayMs: number;
+  private readonly checkTimeoutOverrideMs: number | undefined;
+  private readonly watchRetries: number;
+  private readonly watchRetryDelayMs: number;
   private readonly active = new Map<number, ActiveRun>();
   private readonly executions = new Set<Promise<void>>();
   private stopping = false;
@@ -114,6 +180,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
   /** Partial releases currently being re-verified, so concurrent checks of one run share one execution. */
   private readonly reverifying = new Map<number, Promise<ReverifyResult>>();
   readonly logDir: string;
+  readonly watchLogDir: string;
   readonly worktreeDir: string;
   /** What runs changed and which are merged, from git. */
   readonly repos: RepoState;
@@ -128,15 +195,28 @@ export class Runner extends EventEmitter<RunnerEvents> {
     this.repos = new RepoState(this.store);
     this.killGraceMs = options.killGraceMs ?? 10_000;
     this.retryDelayMs = options.retryDelayMs ?? RETRY_DELAY_MS;
+    this.checkTimeoutOverrideMs = options.checkTimeoutMs;
+    this.watchRetries = options.watchRetries ?? 1;
+    this.watchRetryDelayMs = options.watchRetryDelayMs ?? (this.retryDelayMs < 500 ? 0 : 2_000);
     this.wakefulness = options.wakefulness ?? new Wakefulness();
     this.logDir = path.join(options.stateDir, "runs");
+    this.watchLogDir = path.join(options.stateDir, "watches");
     this.worktreeDir = path.join(options.stateDir, "worktrees");
     mkdirSync(this.logDir, { recursive: true, mode: 0o700 });
+    mkdirSync(this.watchLogDir, { recursive: true, mode: 0o700 });
     mkdirSync(this.worktreeDir, { recursive: true });
   }
 
   logPath(runId: number): string {
     return path.join(this.logDir, `${runId}.log`);
+  }
+
+  watchLogPath(jobId: number): string {
+    return path.join(this.watchLogDir, `job-${jobId}.log`);
+  }
+
+  private resultPath(runId: number): string {
+    return path.join(this.logDir, `${runId}.result.json`);
   }
 
   /** Queues a run. `pump: false` leaves starting it to the caller, e.g. after its transaction commits. */
@@ -464,47 +544,100 @@ export class Runner extends EventEmitter<RunnerEvents> {
   private async checkWatch(job: Job): Promise<WatchResult> {
     const result: WatchResult = { runs: [], seen: 0, error: null };
     if (!job.watchCommand) return { ...result, error: "This job has no watch command" };
+    let stderr = "";
+    let attempts = 1;
+    let durationMs = 0;
     try {
-      const parsed = parseWatchOutput(await runWatchCommand(job.watchCommand, job.repoPath, this.env));
-      result.error = parsed.error;
-      const seen = this.store.seenItems(job.id, parsed.items.map((item) => item.id));
-      result.seen = seen.size;
-      for (const item of parsed.items) {
-        if (seen.has(item.id)) continue;
-        const latest = this.store.getJob(job.id);
-        if (!latest?.enabled) {
-          result.error = "The job was paused during the check; the rest wait for the next one";
-          break;
-        }
-        try {
-          // The run and the record of its item are written together, so a crash can't start an item twice.
-          const started = this.store.transaction(() => {
-            const triggered = this.trigger(latest, "watch", item.payload, { pump: false, announce: false });
-            if ("run" in triggered) this.store.recordItem(job.id, item.id, triggered.run.id);
-            return triggered;
-          });
-          if ("run" in started) {
-            this.pump();
-            result.runs.push(this.store.getRun(started.run.id)!);
+      const exec = await executeWatchCommand(job.watchCommand, job.repoPath, this.env, {
+        retries: this.watchRetries,
+        retryDelayMs: this.watchRetryDelayMs,
+      });
+      stderr = exec.stderr;
+      attempts = exec.attempts;
+      durationMs = exec.durationMs;
+      result.attempts = attempts;
+      result.durationMs = durationMs;
+      if (!exec.ok) {
+        result.error = exec.error ?? "The watch command failed";
+      } else {
+        const parsed = parseWatchOutput(exec.stdout);
+        result.error = parsed.error;
+        const seen = this.store.seenItems(job.id, parsed.items.map((item) => item.id));
+        result.seen = seen.size;
+        for (const item of parsed.items) {
+          if (seen.has(item.id)) continue;
+          const latest = this.store.getJob(job.id);
+          if (!latest?.enabled) {
+            result.error = "The job was paused during the check; the rest wait for the next one";
+            break;
           }
-        } catch (error) {
-          if (!(error instanceof QueueFullError)) throw error;
-          // Unrecorded items start runs at a later check, once the queue has room.
-          result.error = `${error.message}; the rest wait for the next check`;
-          break;
+          try {
+            // The run and the record of its item are written together, so a crash can't start an item twice.
+            const started = this.store.transaction(() => {
+              const triggered = this.trigger(latest, "watch", item.payload, { pump: false, announce: false });
+              if ("run" in triggered) this.store.recordItem(job.id, item.id, triggered.run.id);
+              return triggered;
+            });
+            if ("run" in started) {
+              this.pump();
+              result.runs.push(this.store.getRun(started.run.id)!);
+            }
+          } catch (error) {
+            if (!(error instanceof QueueFullError)) throw error;
+            // Unrecorded items start runs at a later check, once the queue has room.
+            result.error = `${error.message}; the rest wait for the next check`;
+            break;
+          }
         }
       }
     } catch (error) {
       result.error = error instanceof Error ? error.message : String(error);
     }
+    this.writeWatchLog(job.id, {
+      error: result.error,
+      seen: result.seen,
+      startedIds: result.runs.map((r) => r.id),
+      attempts,
+      durationMs,
+      stderr,
+    });
     const waiting = result.runs.filter(
       (run) => run.status === "awaiting_approval" && !this.store.itemRuns(run.itemId).some((r) => r.mode === "propose" && (r.status === "queued" || r.status === "running")),
     );
     if (waiting.length > 0) this.emit("awaiting", waiting);
     const before = this.store.getJob(job.id)?.watchError ?? null;
-    this.store.setWatchResult(job.id, result.error);
+    this.store.setWatchResult(job.id, result.error, {
+      seenCount: result.seen,
+      startedCount: result.runs.length,
+      attempts,
+      durationMs,
+      stderr: stderr || null,
+    });
     if (result.error && !before) this.emit("watchFailed", job, result.error);
     return result;
+  }
+
+  private writeWatchLog(
+    jobId: number,
+    entry: { error: string | null; seen: number; startedIds: number[]; attempts: number; durationMs: number; stderr: string },
+  ): void {
+    const file = this.watchLogPath(jobId);
+    const lines = [
+      `[pi-jobs ${new Date().toISOString()}] Watch ${entry.error ? "failed" : "ok"} (${entry.durationMs} ms, attempt ${entry.attempts}, seen ${entry.seen}, started ${entry.startedIds.length ? entry.startedIds.map((id) => `#${id}`).join(", ") : "none"})`,
+    ];
+    if (entry.error) lines.push(`Error: ${entry.error}`);
+    if (entry.stderr.trim()) lines.push("--- stderr ---", entry.stderr.trimEnd());
+    lines.push("");
+    try {
+      // Cap watch log file growth by rotating above 256 KiB.
+      if (existsSync(file) && statSync(file).size > 256 * 1024) {
+        const tail = readFileSync(file, "utf8").slice(-128 * 1024);
+        writeFileSync(file, tail, { mode: 0o600 });
+      }
+      appendFileSync(file, lines.join("\n"), { mode: 0o600 });
+    } catch {
+      // Ignore watch log disk errors.
+    }
   }
 
   /** Queues another attempt of a failed run, with backoff, while its job allows more. */
@@ -638,12 +771,13 @@ export class Runner extends EventEmitter<RunnerEvents> {
   private async execute(run: Run, active: ActiveRun): Promise<void> {
     const job = this.store.getJob(run.jobId);
     if (!job) {
-      this.finish(run.id, { status: "failed", error: "Job was deleted" });
+      this.finish(run.id, { status: "failed", error: "Job was deleted", failureKind: "config" });
       return;
     }
     const started = Date.now();
     // The limit is on time awake: a run that sleeps with the Mac hasn't used its time.
     let timeoutError: string | null = null;
+    let totalAwakeMs = 0;
     const timer = awakeTimeout(() => {
       const clock = Math.round((Date.now() - started) / 60_000);
       timeoutError = `Timed out after ${job.timeoutMinutes} min${clock > job.timeoutMinutes ? ` awake (${clock} min on the clock)` : ""}`;
@@ -651,14 +785,48 @@ export class Runner extends EventEmitter<RunnerEvents> {
       active.stop("timed_out");
     }, job.timeoutMinutes * 60_000);
 
+    const phases: RunPhase[] = [];
+    const logSize = () => {
+      try {
+        return statSync(this.logPath(run.id)).size;
+      } catch {
+        return 0;
+      }
+    };
+    const beginPhase = (name: PhaseName): RunPhase => {
+      const phase: RunPhase = {
+        name,
+        status: "running",
+        startedAt: new Date().toISOString(),
+        finishedAt: null,
+        exitCode: null,
+        logStart: logSize(),
+        logEnd: null,
+        error: null,
+      };
+      phases.push(phase);
+      this.store.updateRun(run.id, { phases });
+      return phase;
+    };
+    const endPhase = (phase: RunPhase, status: PhaseStatus, exitCode: number | null = null, error: string | null = null) => {
+      phase.status = status;
+      phase.finishedAt = new Date().toISOString();
+      phase.exitCode = exitCode;
+      phase.logEnd = logSize();
+      phase.error = error;
+      this.store.updateRun(run.id, { phases });
+    };
+
     const finishWithAwake = (patch: Parameters<Store["updateRun"]>[1], retryable = false) => {
+      totalAwakeMs += Math.round(timer.elapsedAwakeMs());
       timer.clear();
-      return this.finish(run.id, { ...patch, awakeMs: Math.round(timer.elapsedAwakeMs()) }, retryable);
+      return this.finish(run.id, { ...patch, phases, awakeMs: totalAwakeMs }, retryable);
     };
 
     let worktree: string | null = null;
     let branch: string | null = null;
     let baseCommit: string | null = null;
+    const resultFile = this.resultPath(run.id);
     try {
       if (run.mode === "command") {
         await this.executeCommand(job, run, active, () => timeoutError, () => Math.round(timer.elapsedAwakeMs()));
@@ -697,12 +865,51 @@ export class Runner extends EventEmitter<RunnerEvents> {
         this.note(run.id, `Worktree ${worktree} on ${branch} from ${base.label} (${baseCommit.slice(0, 12)})`);
       }
 
+      // Optional worktree bootstrap (`setupCommand`) runs before the agent so dependencies are ready cleanly.
+      if (job.setupCommand && !readOnly && !active.stopReason) {
+        this.note(run.id, `Running setup: ${job.setupCommand}`);
+        const setupPhase = beginPhase("setup");
+        const setupCode = await this.runProcess(run.id, active, ["/bin/sh", "-c", job.setupCommand], worktree);
+        const setupOut = this.slicePhaseText(run.id, setupPhase.logStart, logSize());
+        if (setupCode !== 0 || active.stopReason) {
+          const setupReason = extractFailureReason(setupOut);
+          const setupErr =
+            active.stopReason === "interrupted"
+              ? INTERRUPTED
+              : active.stopReason === "timed_out"
+                ? timeoutError
+                : `The setup command failed${setupReason ? `: ${setupReason}` : ""}`;
+          endPhase(setupPhase, active.stopReason === "timed_out" ? "timed_out" : active.stopReason === "canceled" ? "canceled" : "failed", setupCode, setupErr);
+          this.note(run.id, `Setup failed${setupCode === null ? "" : ` (code ${setupCode})`}; kept the worktree for inspection: ${worktree}`);
+          finishWithAwake(
+            {
+              status: runStatus(active.stopReason, false),
+              branch,
+              worktree,
+              baseCommit,
+              headCommit: baseCommit,
+              commits: 0,
+              exitCode: setupCode,
+              failureKind: "config",
+              error: setupErr,
+            },
+            false,
+          );
+          return;
+        }
+        endPhase(setupPhase, "succeeded", 0);
+        this.note(run.id, "Setup passed (code 0)");
+      }
+
       // The verify command runs from the base branch as it was before the release, so the item's own
       // changes (or a release that went wrong) can't change how its release is checked.
       const trusted = release ? (await this.resolveBase(job, run.id)).commit : null;
 
       let exitCode: number | null = null;
+      let structuredResult: StructuredRunResult | null = null;
+      let agentPhase: RunPhase | null = null;
       if (!active.stopReason) {
+        rmSync(resultFile, { force: true });
         const session = this.sessionFor(run, command);
         if (session.id) this.store.updateRun(run.id, { sessionId: session.id });
         const earlierProposal =
@@ -719,25 +926,71 @@ export class Runner extends EventEmitter<RunnerEvents> {
           alsoOpen: run.followUpOf === null || propose ? this.alsoOpen(run) : [],
         });
         const argv = withSession(buildArgv(command, prompt), session.id);
+        const extraEnv: Record<string, string> = {
+          PI_JOBS_RESULT_FILE: resultFile,
+          ...(job.checkCommand ? { PI_JOBS_CHECK_COMMAND: job.checkCommand } : {}),
+          ...(job.setupCommand ? { PI_JOBS_SETUP_COMMAND: job.setupCommand } : {}),
+          ...(release ? releaseEnv(job, run, baseCommit, head?.branch ?? null) : {}),
+        };
         this.note(run.id, `Starting ${run.agent}: ${command}${session.id ? ` (${session.resumed ? "resuming" : "new"} session ${session.id})` : ""}`);
-        exitCode = await this.runProcess(run.id, active, argv, worktree, release ? releaseEnv(job, run, baseCommit, head?.branch ?? null) : {});
-        this.store.updateRun(run.id, { exitCode });
+        agentPhase = beginPhase("agent");
+        exitCode = await this.runProcess(run.id, active, argv, worktree, extraEnv);
+        endPhase(
+          agentPhase,
+          active.stopReason === "timed_out"
+            ? "timed_out"
+            : active.stopReason === "canceled"
+              ? "canceled"
+              : exitCode === 0
+                ? "succeeded"
+                : "failed",
+          exitCode,
+        );
+        if (existsSync(resultFile)) {
+          try {
+            structuredResult = parseStructuredResult(readFileSync(resultFile, "utf8"));
+          } catch {
+            structuredResult = null;
+          }
+          rmSync(resultFile, { force: true });
+        }
+        this.store.updateRun(run.id, { exitCode, structuredResult });
         this.note(run.id, `Agent exited with ${exitCode === null ? "a signal" : `code ${exitCode}`}`);
       }
+
+      const agentPhaseText = agentPhase ? this.slicePhaseText(run.id, agentPhase.logStart, agentPhase.logEnd ?? logSize()) : this.readSummary(run.id);
+      const summaryText = structuredResult?.summary ?? (agentPhaseText.length > MAX_SUMMARY ? agentPhaseText.slice(-MAX_SUMMARY) : agentPhaseText);
 
       if (readOnly) {
         await this.removeWorktree(job, worktree);
         const status: RunStatus = runStatus(active.stopReason, exitCode === 0);
         this.note(run.id, propose ? "Removed the checkout; a proposal keeps no changes" : "Removed the checkout; a question keeps no changes");
+        const failureReason = status === "failed" ? (extractFailureReason(summaryText) ?? (exitCode ? `The agent exited with code ${exitCode}` : null)) : null;
+        const failureKind: FailureKind | null =
+          status === "failed" || status === "timed_out"
+            ? classifyFailureKind({ output: summaryText, error: timeoutError ?? failureReason, exitCode, timedOut: status === "timed_out" })
+            : null;
+        const retryable =
+          !propose &&
+          active.stopReason !== "canceled" &&
+          (status === "timed_out" || status === "failed") &&
+          failureKind !== null &&
+          !NON_RETRYABLE_FAILURES.includes(failureKind);
+        if ((status === "failed" || status === "timed_out") && !propose && !retryable && failureKind) {
+          this.note(run.id, `Not retrying (${failureKind} failure requires attention)`);
+        }
         finishWithAwake(
           {
             status,
+            summary: summaryText,
+            structuredResult,
+            failureKind,
             worktree: null,
             headCommit: baseCommit,
             commits: 0,
-            error: active.stopReason === "interrupted" ? INTERRUPTED : active.stopReason === "timed_out" ? timeoutError : null,
+            error: active.stopReason === "interrupted" ? INTERRUPTED : active.stopReason === "timed_out" ? timeoutError : failureReason,
           },
-          !propose && (status === "timed_out" || (status === "failed" && active.stopReason !== "canceled")),
+          retryable,
         );
         if (propose && status !== "canceled" && run.followUpOf !== null) {
           const parent = this.store.getRun(run.followUpOf);
@@ -746,27 +999,61 @@ export class Runner extends EventEmitter<RunnerEvents> {
         return;
       }
 
+      // Checkpoint the agent's uncommitted changes to the branch BEFORE running `checkCommand`, so:
+      // (1) a hung or failing check never loses completed agent work,
+      // (2) pre-push / git-diff check hooks inspect the committed branch cleanly, and
+      // (3) caches or build outputs generated by `checkCommand` itself never get swept into `git add -A`.
+      const checkpointPhase = beginPhase("checkpoint");
+      const committed = await this.commitChanges(job, run, worktree, baseCommit);
+      const { headCommit } = committed;
+      endPhase(checkpointPhase, "succeeded", 0);
+
+      // The agent phase is complete: stop its timer and give `checkCommand` its own independent budget.
+      totalAwakeMs += Math.round(timer.elapsedAwakeMs());
+      timer.clear();
+
       let checkStatus: Run["checkStatus"] = null;
       let checkOutput = "";
+      let checkTimedOutError: string | null = null;
       // A release runs the repository's own tests and may already have pushed: a check after it would decide nothing.
       // Nor would one after a run that changed nothing (it answered a question, say): its code was checked before.
       if (job.checkCommand && !release && exitCode === 0 && !active.stopReason) {
-        const changed = (await git(worktree, ["status", "--porcelain"])) !== "" || (await git(worktree, ["rev-parse", "HEAD"])) !== baseCommit;
-        if (changed) {
+        if (committed.commits > 0) {
           this.note(run.id, `Running check: ${job.checkCommand}`);
-          const checkFrom = statSync(this.logPath(run.id)).size;
-          const checkCode = await this.runProcess(run.id, active, ["/bin/sh", "-c", job.checkCommand], worktree);
-          const rawCheck = readFileSync(this.logPath(run.id)).subarray(checkFrom);
+          const checkPhase = beginPhase("check");
+          const checkLimitMinutes = job.checkTimeoutMinutes ?? Math.min(job.timeoutMinutes, DEFAULT_MAX_CHECK_MINUTES);
+          const checkBudgetMs = this.checkTimeoutOverrideMs ?? checkLimitMinutes * 60_000;
+          let checkTimedOut = false;
+          const checkTimer = awakeTimeout(() => {
+            checkTimedOut = true;
+            checkTimedOutError = `The check command timed out after ${checkLimitMinutes} min`;
+            this.note(run.id, `${checkTimedOutError}; stopping check`);
+            if (active.child) terminate(active, this.killGraceMs);
+          }, checkBudgetMs);
+          let checkCode: number | null = null;
+          try {
+            if (!checkTimedOut) {
+              checkCode = await this.runProcess(run.id, active, ["/bin/sh", "-c", job.checkCommand], worktree);
+            }
+          } finally {
+            totalAwakeMs += Math.round(checkTimer.elapsedAwakeMs());
+            checkTimer.clear();
+          }
+          const rawCheck = readFileSync(this.logPath(run.id)).subarray(checkPhase.logStart);
           checkOutput = rawCheck.subarray(Math.max(0, rawCheck.length - MAX_SUMMARY)).toString("utf8");
-          checkStatus = checkCode === 0 ? "passed" : "failed";
-          this.note(run.id, `Check ${checkStatus}${checkCode === null ? "" : ` (code ${checkCode})`}`);
+          checkStatus = !checkTimedOut && checkCode === 0 ? "passed" : "failed";
+          endPhase(
+            checkPhase,
+            active.stopReason === "canceled" ? "canceled" : checkTimedOut ? "timed_out" : checkStatus === "passed" ? "succeeded" : "failed",
+            checkCode,
+            checkTimedOut ? checkTimedOutError : null,
+          );
+          this.note(run.id, `Check ${checkStatus}${checkTimedOut ? " (timed out)" : checkCode === null ? "" : ` (code ${checkCode})`}`);
         } else {
           this.note(run.id, "No changes; skipped the check");
         }
       }
 
-      const committed = await this.commitChanges(job, run, worktree, baseCommit);
-      const { headCommit } = committed;
       // A release is checked, not taken on the agent's word (agents often exit 0 after stopping at a failed
       // step): its report mustn't say "Not released", the item's result must be on the base branch on
       // origin, and the job's verify command must pass.
@@ -776,13 +1063,15 @@ export class Runner extends EventEmitter<RunnerEvents> {
       // verify command decide. A promotion must have put exactly the staged commit on the base branch.
       if (release && exitCode === 0 && !active.stopReason) {
         releaseError =
-          releaseOutcome(this.readSummary(run.id)) ??
+          releaseOutcome(summaryText, structuredResult) ??
           (production && headCommit !== baseCommit ? "The promotion added commits that staging didn't verify" : null) ??
           (staging ? null : await this.releasedCheck(job, run.id, baseCommit, production));
         if (!releaseError) {
+          const verifyPhase = beginPhase("verify");
           const verified = await this.verify(job, run, active, trusted!, releaseEnv(job, run, production ? baseCommit : headCommit, branch));
           releaseError = verified.error;
-          leftToShip = mergeStillToShip(stillToShip(this.readSummary(run.id)), verified.stillToShip);
+          endPhase(verifyPhase, releaseError ? "failed" : "succeeded", releaseError ? 1 : 0, releaseError);
+          leftToShip = mergeStillToShip(structuredResult?.stillToShip ?? stillToShip(summaryText), verified.stillToShip);
         }
       } else if (release && !staging && active.stopReason === "timed_out" && (await this.releasedCheck(job, run.id, baseCommit, production)) === null) {
         // Cut off by its timeout after its result went out: the owner must check before releasing again.
@@ -795,12 +1084,15 @@ export class Runner extends EventEmitter<RunnerEvents> {
       let pushedTo: string | null = null;
       let pushError: string | null = null;
       if (status === "succeeded" && commits > 0 && job.pushBranch && !release) {
+        const pushPhase = beginPhase("push");
         try {
           await git(job.repoPath, ["push", "--quiet", REMOTE, `refs/heads/${branch}:refs/heads/${branch}`], NETWORK_TIMEOUT_MS);
           pushedTo = REMOTE;
+          endPhase(pushPhase, "succeeded", 0);
           this.note(run.id, `Pushed ${branch} to ${REMOTE}`);
         } catch (error) {
           pushError = `Could not push ${branch} to ${REMOTE}: ${(error as Error).message}`;
+          endPhase(pushPhase, "failed", 1, pushError);
           this.note(run.id, pushError);
           status = "failed";
         }
@@ -822,25 +1114,58 @@ export class Runner extends EventEmitter<RunnerEvents> {
       } else {
         this.note(run.id, `Kept the worktree for inspection: ${worktree}`);
       }
-      // A failed check or push means the agent finished its work; running it again would redo that.
-      // A release may have done part of something irreversible, so only the owner starts another.
-      const retryable = !release && (status === "timed_out" || (status === "failed" && checkStatus !== "failed" && !pushError));
+
       // The owner's message goes to the agent as is, and the agent decides whether it asks or asks for changes.
-      // A follow-up that changed nothing and gave no verdict answered a question: it is kept as one, so the
-      // item's state and verdict stay what its work concluded.
-      const summaryText = this.readSummary(run.id);
-      const answered = run.mode === "change" && run.followUpOf !== null && status === "succeeded" && commits === 0 && explicitVerdict(summaryText) === null;
+      // A follow-up that changed nothing and gave no verdict (or structured verdict "answered") answered a question.
+      const structuredVerdict = structuredResult?.verdict;
+      const answered =
+        run.mode === "change" &&
+        run.followUpOf !== null &&
+        status === "succeeded" &&
+        commits === 0 &&
+        (structuredVerdict === "answered" || (structuredVerdict === undefined && explicitVerdict(summaryText) === null));
       if (answered) this.note(run.id, "It changed nothing: kept as an answer");
-      const checkReason = checkStatus === "failed" ? extractFailureReason(checkOutput) : null;
+
+      const checkReason = checkStatus === "failed" ? extractFailureReason(this.stripNotes(checkOutput)) : null;
       const agentFailure =
         status === "failed" && !pushError && !releaseError
           ? checkStatus === "failed"
-            ? `The check command failed${checkReason ? `: ${checkReason}` : ""}`
+            ? checkTimedOutError
+              ? `${checkTimedOutError}${checkReason ? `: ${checkReason}` : ""}`
+              : `The check command failed${checkReason ? `: ${checkReason}` : ""}`
             : extractFailureReason(summaryText) ?? (exitCode !== null && exitCode !== 0 ? `The agent exited with code ${exitCode}` : null)
           : null;
+      const finalError = active.stopReason === "interrupted" ? INTERRUPTED : (pushError ?? releaseError ?? (status === "timed_out" ? timeoutError : agentFailure));
+      const failureKind: FailureKind | null =
+        status === "failed" || status === "timed_out"
+          ? classifyFailureKind({
+              output: summaryText,
+              error: finalError,
+              exitCode,
+              checkFailed: checkStatus === "failed",
+              pushFailed: pushError !== null,
+              release,
+              timedOut: status === "timed_out",
+            })
+          : null;
+      // Auth, config, check, push and release failures never retry from scratch: either human login/config is needed,
+      // or the agent already committed its work on the branch and starting over would throw it away.
+      const retryable =
+        !release &&
+        active.stopReason !== "canceled" &&
+        (status === "timed_out" || status === "failed") &&
+        failureKind !== null &&
+        !NON_RETRYABLE_FAILURES.includes(failureKind);
+      if ((status === "failed" || status === "timed_out") && !retryable && failureKind && !release && active.stopReason !== "canceled") {
+        this.note(run.id, `Not retrying (${failureKind} failure; completed work or config needs direct resolution)`);
+      }
+
       const finished = finishWithAwake(
         {
           status,
+          summary: summaryText,
+          structuredResult,
+          failureKind,
           branch,
           worktree,
           headCommit,
@@ -848,7 +1173,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
           checkStatus,
           pushedTo,
           stillToShip: status === "succeeded" && leftToShip.length > 0 ? leftToShip.join("\n") : null,
-          error: active.stopReason === "interrupted" ? INTERRUPTED : (pushError ?? releaseError ?? (status === "timed_out" ? timeoutError : agentFailure)),
+          error: finalError,
           ...(answered && { mode: "ask" as const }),
         },
         retryable,
@@ -866,15 +1191,18 @@ export class Runner extends EventEmitter<RunnerEvents> {
         await this.removeWorktree(job, worktree).catch(() => undefined);
         worktree = null;
       }
+      const isConfigErr = error instanceof AgentMissingError;
+      const failureKind = classifyFailureKind({ error: message, release: run.mode === "release", configError: isConfigErr });
       finishWithAwake(
-        { status: "failed", error: message.split("\n")[0] ?? message, branch, worktree, baseCommit },
-        active.stopReason !== "canceled" && run.mode !== "release" && run.mode !== "propose" && !(error instanceof AgentMissingError),
+        { status: "failed", failureKind, error: message.split("\n")[0] ?? message, branch, worktree, baseCommit },
+        active.stopReason !== "canceled" && run.mode !== "release" && run.mode !== "propose" && !NON_RETRYABLE_FAILURES.includes(failureKind),
       );
       if (run.mode === "propose" && active.stopReason !== "canceled" && run.followUpOf !== null) {
         const parent = this.store.getRun(run.followUpOf);
         if (parent?.status === "awaiting_approval") this.emit("awaiting", [parent]);
       }
     } finally {
+      rmSync(resultFile, { force: true });
       timer.clear();
     }
   }
@@ -971,8 +1299,9 @@ export class Runner extends EventEmitter<RunnerEvents> {
       this.store.updateRun(run.id, { exitCode });
       this.note(run.id, `Command exited with ${exitCode === null ? "a signal" : `code ${exitCode}`}`);
     }
+    const summaryText = this.readSummary(run.id);
     const status = runStatus(active.stopReason, exitCode === 0);
-    const reason = status === "failed" ? extractFailureReason(this.readSummary(run.id)) : null;
+    const reason = status === "failed" ? extractFailureReason(summaryText) : null;
     const error =
       active.stopReason === "interrupted"
         ? INTERRUPTED
@@ -983,7 +1312,16 @@ export class Runner extends EventEmitter<RunnerEvents> {
               ? `The command exited with ${exitCode === null ? "a signal" : `code ${exitCode}`}: ${reason}`
               : `The command exited with ${exitCode === null ? "a signal" : `code ${exitCode}`}`
             : null;
-    const finished = this.finish(run.id, { status, error, awakeMs: getAwakeMs() }, status === "timed_out" || (status === "failed" && active.stopReason !== "canceled"));
+    const failureKind: FailureKind | null =
+      status === "failed" || status === "timed_out"
+        ? classifyFailureKind({ output: summaryText, error, exitCode, timedOut: status === "timed_out" })
+        : null;
+    const retryable =
+      active.stopReason !== "canceled" &&
+      (status === "timed_out" || status === "failed") &&
+      failureKind !== null &&
+      !NON_RETRYABLE_FAILURES.includes(failureKind);
+    const finished = this.finish(run.id, { status, failureKind, error, awakeMs: getAwakeMs() }, retryable);
     if (finished.status === "succeeded") this.reverifyPartialForRepo(job.repoPath, finished.id);
   }
 
@@ -1421,12 +1759,346 @@ export class Runner extends EventEmitter<RunnerEvents> {
   }
 
   private finish(runId: number, patch: Parameters<Store["updateRun"]>[1], retryable = false): Run {
-    const run = this.store.updateRun(runId, { ...patch, summary: this.readSummary(runId), finishedAt: new Date().toISOString() });
+    const run = this.store.updateRun(runId, { summary: this.readSummary(runId), ...patch, finishedAt: new Date().toISOString() });
     this.held.delete(runId);
     this.note(runId, `Finished: ${run.status}`);
     const retry = retryable ? this.retry(run) : null;
     this.emit("finished", run, { retrying: retry !== null });
     return run;
+  }
+
+  /** Reads the exact byte slice of a recorded execution phase, without `[pi-jobs ...]` notes or session warnings. */
+  private slicePhaseText(runId: number, from: number, to: number): string {
+    try {
+      const buf = readFileSync(this.logPath(runId));
+      const slice = buf.subarray(Math.max(0, from), Math.min(buf.length, Math.max(from, to))).toString("utf8");
+      return this.stripNotes(slice);
+    } catch {
+      return "";
+    }
+  }
+
+  private stripNotes(raw: string): string {
+    const note = /^\[pi-jobs [^\]]*\] /;
+    return raw
+      .split("\n")
+      .filter((line) => !note.test(line) && !PI_NEW_SESSION.test(line))
+      .join("\n")
+      .trim();
+  }
+
+  /** Verifies an agent ID's command syntax, executable on PATH, and Pi model alias readiness. */
+  async agentHealth(agentId: string): Promise<DoctorAgentCheck> {
+    const settings = this.store.getSettings();
+    const cmd = agentCommand(settings.agents, agentId);
+    if (cmd === null) {
+      return { id: agentId, command: "", executable: null, ok: false, error: `Agent "${agentId}" is not in Settings` };
+    }
+    let executable: string | null = null;
+    try {
+      const program = commandProgram(buildArgv(cmd, ""));
+      executable = await resolveExecutable(program, this.env.PATH ?? "");
+      if (!executable) {
+        return { id: agentId, command: cmd, executable: null, ok: false, error: `Executable "${program}" not found on PATH` };
+      }
+    } catch (error) {
+      return { id: agentId, command: cmd, executable: null, ok: false, error: (error as Error).message };
+    }
+    const model = piModelOf(agentId);
+    if (model !== null) {
+      const unavailable = await this.piModels.unavailable(model);
+      if (unavailable) return { id: agentId, command: cmd, executable, ok: false, error: unavailable };
+    }
+    return { id: agentId, command: cmd, executable, ok: true, error: null };
+  }
+
+  /**
+   * Dry-run validation for an existing or draft job: checks repo/directory, baseRef, agent availability,
+   * shell syntax, cross-field consistency warnings, optional read-only watch dry-run, and optional
+   * clean-base check execution in a temporary detached worktree.
+   */
+  async preflightJob(
+    job: JobInput & { id?: number; webhookToken?: string | null; webhookEnabled?: boolean },
+    options: { checkWatch?: boolean; runCheck?: boolean; checkTimeoutMs?: number } = {},
+  ): Promise<JobPreflightResult> {
+    const steps: PreflightStep[] = [];
+    const warnings: string[] = [];
+
+    if (job.kind === "command") {
+      const dirOk = await stat(job.repoPath).then((s) => s.isDirectory(), () => false);
+      steps.push({
+        name: "directory",
+        ok: dirOk,
+        status: dirOk ? "passed" : "failed",
+        detail: dirOk ? `Directory ${job.repoPath} exists` : `Directory ${job.repoPath} does not exist`,
+      });
+      const syntaxErr = shellSyntaxError(job.command);
+      steps.push({
+        name: "consistency",
+        ok: !syntaxErr,
+        status: syntaxErr ? "failed" : "passed",
+        detail: syntaxErr ? `Command syntax error: ${syntaxErr}` : "Command shell syntax is valid",
+      });
+      return { ok: steps.every((s) => s.ok), warnings, steps };
+    }
+
+    const repoOk = await isGitRepo(job.repoPath);
+    steps.push({
+      name: "repo",
+      ok: repoOk,
+      status: repoOk ? "passed" : "failed",
+      detail: repoOk ? `Git repository ${job.repoPath} is accessible` : `${job.repoPath} is not a git repository`,
+    });
+
+    let baseCommit: string | null = null;
+    if (repoOk) {
+      try {
+        const ref = job.baseRef || "HEAD";
+        const branch = baseBranch(ref);
+        if (await isFetchableBranch(job.repoPath, ref)) {
+          const tracking = `refs/remotes/${REMOTE}/${branch}`;
+          await git(job.repoPath, ["fetch", "--quiet", "--no-tags", REMOTE, `+refs/heads/${branch}:${tracking}`], 15_000).catch(() => undefined);
+          if (await resolvesToCommit(job.repoPath, tracking)) {
+            baseCommit = await git(job.repoPath, ["rev-parse", `${tracking}^{commit}`]);
+          }
+        }
+        if (!baseCommit && (await resolvesToCommit(job.repoPath, ref))) {
+          baseCommit = await git(job.repoPath, ["rev-parse", `${ref}^{commit}`]);
+        }
+      } catch {
+        baseCommit = null;
+      }
+      steps.push({
+        name: "baseRef",
+        ok: baseCommit !== null,
+        status: baseCommit !== null ? "passed" : "failed",
+        detail: baseCommit ? `Base ref "${job.baseRef}" resolves to ${baseCommit.slice(0, 12)}` : `Base ref "${job.baseRef}" does not resolve to a commit`,
+      });
+    }
+
+    const effectiveAgent = job.agent ?? this.store.getSettings().defaultAgent;
+    const agentCheck = await this.agentHealth(effectiveAgent);
+    steps.push({
+      name: "agent",
+      ok: agentCheck.ok,
+      status: agentCheck.ok ? "passed" : "failed",
+      detail: agentCheck.ok ? `Agent "${effectiveAgent}" ready (${agentCheck.executable})` : (agentCheck.error ?? `Agent "${effectiveAgent}" unavailable`),
+    });
+
+    const shellFields: [string, string | null | undefined][] = [
+      ["setupCommand", job.setupCommand],
+      ["checkCommand", job.checkCommand],
+      ["watchCommand", job.watchCommand],
+      ["shipCommand", job.shipCommand],
+      ["verifyCommand", job.verifyCommand],
+      ["promoteVerifyCommand", job.promoteVerifyCommand],
+    ];
+    const syntaxFailures: string[] = [];
+    for (const [field, cmd] of shellFields) {
+      const err = shellSyntaxError(cmd);
+      if (err) syntaxFailures.push(`${field}: ${err}`);
+    }
+      const driftWarnings = jobConsistencyWarnings({
+        kind: job.kind,
+        prompt: job.prompt,
+        watchCommand: job.watchCommand,
+        checkCommand: job.checkCommand,
+        releaseInstructions: job.releaseInstructions,
+        webhookEnabled: job.webhookEnabled ?? Boolean(job.webhookToken),
+      });
+    warnings.push(...driftWarnings);
+    steps.push({
+      name: "consistency",
+      ok: syntaxFailures.length === 0,
+      status: syntaxFailures.length > 0 ? "failed" : driftWarnings.length > 0 ? "warning" : "passed",
+      detail:
+        syntaxFailures.length > 0
+          ? `Shell syntax error — ${syntaxFailures.join("; ")}`
+          : driftWarnings.length > 0
+            ? driftWarnings.join(" ")
+            : "Shell syntax and job field consistency look clean",
+    });
+
+    if (job.watchCommand && options.checkWatch !== false && repoOk) {
+      const exec = await executeWatchCommand(job.watchCommand, job.repoPath, this.env, {
+        retries: 0,
+        timeoutMs: Math.min(WATCH_TIMEOUT_MS, 30_000),
+      });
+      if (!exec.ok) {
+        steps.push({
+          name: "watch",
+          ok: false,
+          status: "failed",
+          durationMs: exec.durationMs,
+          detail: exec.error ?? "Watch command failed",
+          meta: exec.stderr ? { stderr: exec.stderr.slice(0, 4000) } : undefined,
+        });
+      } else {
+        const parsed = parseWatchOutput(exec.stdout);
+        const seen = job.id !== undefined ? this.store.seenItems(job.id, parsed.items.map((i) => i.id)) : new Set<string>();
+        const newItems = parsed.items.filter((i) => !seen.has(i.id));
+        steps.push({
+          name: "watch",
+          ok: parsed.error === null,
+          status: parsed.error ? "failed" : "passed",
+          durationMs: exec.durationMs,
+          detail: parsed.error
+            ? `Watch output error: ${parsed.error}`
+            : `Watch exited 0 in ${exec.durationMs} ms (${parsed.items.length} item(s): ${newItems.length} unseen, ${seen.size} already seen)`,
+          meta: {
+            totalItems: parsed.items.length,
+            newItems: newItems.length,
+            seenItems: seen.size,
+            sampleTitles: newItems.slice(0, 5).map((i) => summarizePayload(i.payload) ?? i.id),
+          },
+        });
+      }
+    }
+
+    if (options.runCheck === true && job.checkCommand && repoOk && baseCommit) {
+      const startedCheck = Date.now();
+      const tempDir = path.join(this.worktreeDir, `preflight-${randomUUID().slice(0, 8)}`);
+      const tempLog = path.join(this.watchLogDir, `preflight-${randomUUID().slice(0, 8)}.log`);
+      mkdirSync(path.dirname(tempDir), { recursive: true });
+      let checkOk = false;
+      let detail = "";
+      try {
+        await git(job.repoPath, ["worktree", "add", "--detach", tempDir, baseCommit]);
+        const active: ActiveRun = {
+          jobId: job.id ?? 0,
+          itemId: 0,
+          mode: "change",
+          token: randomUUID(),
+          child: null,
+          killTimer: null,
+          stopReason: null,
+          stop: (reason) => {
+            if (active.stopReason) return;
+            active.stopReason = reason;
+            if (active.child) terminate(active, this.killGraceMs);
+          },
+        };
+        const budget = options.checkTimeoutMs ?? Math.min(job.checkTimeoutMinutes ?? DEFAULT_MAX_CHECK_MINUTES, 15) * 60_000;
+        const timer = awakeTimeout(() => active.stop("timed_out"), budget);
+        const fd = openSync(tempLog, "a", 0o600);
+        try {
+          const combinedCmd = job.setupCommand ? `${job.setupCommand} && ${job.checkCommand}` : job.checkCommand;
+          const code = await runInGroup(active, {
+            argv: ["/bin/sh", "-c", combinedCmd],
+            cwd: tempDir,
+            env: { ...this.env, PI_JOBS_RUN_TOKEN: active.token },
+            stdio: ["ignore", fd, fd],
+            token: active.token,
+            sweepCwd: true,
+            onExit: () => closeSync(fd),
+          });
+          const out = existsSync(tempLog) ? readFileSync(tempLog, "utf8") : "";
+          if (active.stopReason === "timed_out") {
+            detail = `Baseline check timed out on ${baseCommit.slice(0, 12)}`;
+          } else if (code === 0) {
+            checkOk = true;
+            detail = `Baseline check passed on clean ${job.baseRef} (${baseCommit.slice(0, 12)})`;
+          } else {
+            const reason = extractFailureReason(out);
+            detail = `Baseline check ALREADY FAILS on clean ${job.baseRef} (${baseCommit.slice(0, 12)})${reason ? `: ${reason}` : ` (code ${code})`}`;
+          }
+        } finally {
+          timer.clear();
+        }
+      } catch (error) {
+        detail = `Could not run baseline check: ${(error as Error).message}`;
+      } finally {
+        await git(job.repoPath, ["worktree", "remove", "--force", tempDir]).catch(() => undefined);
+        if (existsSync(tempDir)) await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+        rmSync(tempLog, { force: true });
+      }
+      steps.push({
+        name: "baselineCheck",
+        ok: checkOk,
+        status: checkOk ? "passed" : "failed",
+        durationMs: Date.now() - startedCheck,
+        detail,
+      });
+    }
+
+    return { ok: steps.every((s) => s.ok), warnings, steps };
+  }
+
+  /** Live system health report across configured agents, jobs, watches, and waiting Inbox failures. */
+  async doctor(): Promise<DoctorReport> {
+    const settings = this.store.getSettings();
+    const agentIds = new Set<string>([...Object.keys(settings.agents), settings.defaultAgent]);
+    for (const job of this.store.listJobs()) {
+      if (job.kind === "agent" && job.agent) agentIds.add(job.agent);
+    }
+    const agents = await Promise.all([...agentIds].map((id) => this.agentHealth(id)));
+    const agentById = new Map(agents.map((a) => [a.id, a]));
+
+    const jobs: DoctorJobCheck[] = [];
+    for (const job of this.store.listJobs()) {
+      const errors: string[] = [];
+      const warnings: string[] = [];
+      if (job.kind === "command") {
+        const dirOk = await stat(job.repoPath).then((s) => s.isDirectory(), () => false);
+        if (!dirOk) errors.push(`Directory does not exist: ${job.repoPath}`);
+        const syn = shellSyntaxError(job.command);
+        if (syn) errors.push(`command syntax error: ${syn}`);
+      } else {
+        if (!(await isGitRepo(job.repoPath))) {
+          errors.push(`Not a git repository: ${job.repoPath}`);
+        } else if (!(await resolvesToCommit(job.repoPath, job.baseRef || "HEAD"))) {
+          errors.push(`baseRef "${job.baseRef}" does not resolve in ${job.repoPath}`);
+        }
+        const eff = job.agent ?? settings.defaultAgent;
+        const a = agentById.get(eff) ?? (await this.agentHealth(eff));
+        if (!a.ok && a.error) errors.push(a.error);
+        for (const [field, cmd] of [
+          ["setupCommand", job.setupCommand],
+          ["checkCommand", job.checkCommand],
+          ["watchCommand", job.watchCommand],
+          ["shipCommand", job.shipCommand],
+          ["verifyCommand", job.verifyCommand],
+          ["promoteVerifyCommand", job.promoteVerifyCommand],
+        ] as const) {
+          const syn = shellSyntaxError(cmd);
+          if (syn) errors.push(`${field} syntax error: ${syn}`);
+        }
+        warnings.push(
+          ...jobConsistencyWarnings({
+            kind: job.kind,
+            prompt: job.prompt,
+            watchCommand: job.watchCommand,
+            checkCommand: job.checkCommand,
+            releaseInstructions: job.releaseInstructions,
+            webhookEnabled: job.webhookToken !== null,
+          }),
+        );
+        if (job.watchError) errors.push(`Watch failing (${job.watchFailures}x): ${job.watchError}`);
+      }
+      jobs.push({
+        id: job.id,
+        name: job.name,
+        kind: job.kind,
+        enabled: job.enabled,
+        ok: errors.length === 0,
+        errors,
+        warnings,
+      });
+    }
+
+    const items = await listItems(this.store, this.repos, undefined, (run) => this.waitReason(run));
+    const waiting = items.filter((item) => WAITING_STATES.includes(item.state));
+    const failedWaiting = waiting.filter((item) => item.state === "failed");
+    const defaultOk = agentById.get(settings.defaultAgent)?.ok ?? false;
+    const enabledJobsOk = jobs.filter((j) => j.enabled).every((j) => j.ok);
+    return {
+      ok: defaultOk && enabledJobsOk && failedWaiting.length === 0,
+      defaultAgent: settings.defaultAgent,
+      agents,
+      jobs,
+      waitingItems: waiting.length,
+      failedWaitingItems: failedWaiting.length,
+    };
   }
 
   /** Saves the summaries of runs that finished before pi-jobs kept them. */
@@ -1476,6 +2148,14 @@ function runStatus(stopReason: StopReason | null, ok: boolean): RunStatus {
   return stopReason || !ok ? "failed" : "succeeded";
 }
 
+function shellSyntaxError(command: string | null | undefined): string | null {
+  if (!command || !command.trim()) return null;
+  const res = spawnSync("/bin/sh", ["-n", "-c", command], { encoding: "utf8" });
+  if (res.status === 0) return null;
+  const first = (res.stderr || "").trim().split("\n")[0]?.trim();
+  return first || "Invalid shell syntax";
+}
+
 /** What a release script or agent is told it releases; PI_JOBS_SHIP_* are the names from before releases. */
 function releaseEnv(job: Job, run: Run, commit: string, branch: string | null): Record<string, string> {
   return {
@@ -1486,5 +2166,7 @@ function releaseEnv(job: Job, run: Run, commit: string, branch: string | null): 
     PI_JOBS_BASE_REF: job.baseRef,
     PI_JOBS_REPO: job.repoPath,
     PI_JOBS_ITEM_ID: String(run.itemId),
+    ...(job.checkCommand ? { PI_JOBS_CHECK_COMMAND: job.checkCommand } : {}),
+    ...(job.setupCommand ? { PI_JOBS_SETUP_COMMAND: job.setupCommand } : {}),
   };
 }

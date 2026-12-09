@@ -7,11 +7,15 @@ import { RELEASABLE_VERDICTS, explicitVerdict, extractFailureReason, extractFixC
  * must have passed, and its report's "Verdict:" line must say implemented or fixed. A headline alone
  * isn't enough: the agent wrote it, after reading untrusted reports.
  */
-export function autoReleaseBlocker(job: Pick<Job, "checkCommand" | "verifyCommand">, run: Pick<Run, "checkStatus" | "summary">): string | null {
+export function autoReleaseBlocker(
+  job: Pick<Job, "checkCommand" | "verifyCommand">,
+  run: Pick<Run, "checkStatus" | "summary"> & { structuredResult?: Run["structuredResult"] },
+): string | null {
   if (!job.checkCommand || run.checkStatus !== "passed") return "its check didn't pass";
   // Without one, nothing checks that the release reached the people it is for.
   if (!job.verifyCommand) return "the job has no verify command";
-  const verdict = explicitVerdict(run.summary);
+  const structured = run.structuredResult?.verdict;
+  const verdict = structured && structured !== "answered" ? structured : explicitVerdict(run.summary);
   if (verdict === null) return "its report has no Verdict: line";
   if (!RELEASABLE_VERDICTS.includes(verdict)) return `its report's verdict is ${verdict.replace("_", " ")}`;
   return null;
@@ -56,12 +60,13 @@ export function runView(run: Run, merged: boolean, waitReason: WaitReason | null
       : run.error
     : null;
   const fixCommand = extractFixCommand(run.checkStatus === "failed" ? run.error : (run.summary ?? run.error), run.payload);
+  const structuredVerdict = run.structuredResult?.verdict && run.structuredResult.verdict !== "answered" ? run.structuredResult.verdict : null;
   return {
     ...run,
-    summaryHeadline: summaryHeadline(run.summary),
-    summaryVerdict: summaryVerdict(run.summary),
+    summaryHeadline: run.structuredResult?.headline ?? summaryHeadline(run.summary),
+    summaryVerdict: summaryVerdict(run.summary) ?? (structuredVerdict ? `Verdict: ${structuredVerdict.replaceAll("_", " ")}` : null),
     // A command prints output, not a verdict.
-    verdict: run.mode === "command" ? "unknown" : parseVerdict(run.summary),
+    verdict: run.mode === "command" ? "unknown" : (structuredVerdict ?? parseVerdict(run.summary)),
     merged,
     failureSummary,
     fixCommand,

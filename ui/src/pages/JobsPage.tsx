@@ -9,16 +9,46 @@ import { useNow, usePoll } from "@/lib/usePoll";
 export function JobsPage() {
   const { data: jobs, error, refresh, setData } = usePoll(api.jobs, 5000);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [watchNotice, setWatchNotice] = useState<string | null>(null);
+  const [checkingId, setCheckingId] = useState<number | null>(null);
   const navigate = useNavigate();
   const now = useNow();
 
   const runNow = async (job: Job) => {
     setActionError(null);
+    setWatchNotice(null);
+    if (job.kind === "agent" && job.prompt.includes("{{payload}}")) {
+      navigate(`/jobs/${job.id}`);
+      return;
+    }
     try {
       const run = await api.runJob(job.id);
       navigate(`/runs/${run.id}`);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const checkWatchNow = async (job: Job) => {
+    setActionError(null);
+    setWatchNotice(null);
+    setCheckingId(job.id);
+    try {
+      const result = await api.checkWatch(job.id);
+      await refresh();
+      if (result.runs.length === 1 && !result.error) {
+        navigate(`/runs/${result.runs[0]!.id}`);
+        return;
+      }
+      if (result.error) {
+        setActionError(`${job.name}: ${result.error}`);
+      } else {
+        setWatchNotice(`${job.name}: ${result.runs.length} new item${result.runs.length === 1 ? "" : "s"}, ${result.seen} already seen.`);
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCheckingId(null);
     }
   };
 
@@ -47,6 +77,11 @@ export function JobsPage() {
       />
       <div className="grid gap-3">
         <ErrorNote error={actionError ?? error} />
+        {watchNotice && (
+          <p role="status" className="rounded-[10px] border border-steel/40 bg-inkwell/60 px-3.5 py-2 text-[13px] text-bone">
+            {watchNotice}
+          </p>
+        )}
         {jobs === null ? (
           <Skeleton />
         ) : jobs.length === 0 ? (
@@ -96,6 +131,12 @@ export function JobsPage() {
                       Releases automatically
                     </span>
                   )}
+                  {job.warnings && job.warnings.length > 0 && (
+                    <span className="inline-flex items-center gap-1 text-amber" title={job.warnings.join("\n")}>
+                      <AlertTriangle aria-hidden className="size-3.5" />
+                      Config drift
+                    </span>
+                  )}
                 </div>
 
                 <div>
@@ -122,10 +163,22 @@ export function JobsPage() {
                 </div>
 
                 <div className="flex items-center gap-3 lg:justify-end">
-                  <button type="button" className="btn btn-ghost" onClick={() => void runNow(job)}>
-                    <Play aria-hidden className="size-3.5" />
-                    Run now
-                  </button>
+                  {job.watchCommand ? (
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      disabled={!job.enabled || checkingId === job.id}
+                      onClick={() => void checkWatchNow(job)}
+                    >
+                      <RadioTower aria-hidden className="size-3.5" />
+                      {checkingId === job.id ? "Checking…" : "Check watch"}
+                    </button>
+                  ) : (
+                    <button type="button" className="btn btn-ghost" onClick={() => void runNow(job)}>
+                      <Play aria-hidden className="size-3.5" />
+                      {job.kind === "agent" && job.prompt.includes("{{payload}}") ? "Run with payload…" : "Run now"}
+                    </button>
+                  )}
                   <Switch
                     checked={job.enabled}
                     label={job.enabled ? `Pause ${job.name}` : `Resume ${job.name}`}

@@ -9,6 +9,7 @@ import { HttpError } from "../http.ts";
 import type { Runner } from "../runner.ts";
 import type { Scheduler } from "../scheduler.ts";
 import { scanCheckouts, type Checkout } from "../repos.ts";
+import { jobConsistencyWarnings } from "../result.ts";
 import { DESKTOP_NOTIFY_COMMAND, type ApiToken, type Job, type Run, type Settings, type Store } from "../store.ts";
 
 export type Handler = (req: IncomingMessage, params: string[], url: URL) => Promise<unknown>;
@@ -26,7 +27,10 @@ export interface AppContext {
   sessions: WeakMap<IncomingMessage, ApiToken>;
   /** Checkouts under the repo roots, rescanned at most every 30 s. */
   checkouts: () => Promise<Checkout[]>;
-  jobView: (job: Job, latest?: Run | null) => Job & { effectiveAgent: string; nextRunAt: string | null; lastRun: Run | null; webhookPath: string };
+  jobView: (
+    job: Job,
+    latest?: Run | null,
+  ) => Job & { effectiveAgent: string; nextRunAt: string | null; lastRun: Run | null; webhookPath: string; warnings: string[] };
   findJob: (id: string | undefined) => Job;
   findRun: (id: string | undefined) => Run;
   settingsView: (settings: Settings) => Promise<unknown>;
@@ -58,6 +62,14 @@ export function createContext(base: Pick<AppContext, "config" | "store" | "runne
       nextRunAt: scheduler.nextRun(job.id),
       lastRun: latest,
       webhookPath: `/api/hooks/${job.id}`,
+      warnings: jobConsistencyWarnings({
+        kind: job.kind,
+        prompt: job.prompt,
+        watchCommand: job.watchCommand,
+        checkCommand: job.checkCommand,
+        releaseInstructions: job.releaseInstructions,
+        webhookEnabled: job.webhookToken !== null,
+      }),
     }),
     findJob: (id) => {
       const job = store.getJob(Number(id));

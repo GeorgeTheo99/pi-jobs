@@ -134,10 +134,14 @@ export function extractFailureReason(output: string | null | undefined, maxLen =
     }
   }
 
-  // 2. Scan backwards for an explicit error/exception line (ignoring JSON punctuation or bare tracebacks).
+  // Lines that appear at the end of stack traces or runtime dumps and never explain *what* failed.
+  const RUNTIME_NOISE =
+    /^(?:[{}\[\],"]+|Traceback\b.*|Node\.js\s+v\d+\.\d+\.\d+.*|at\s+\S.*(?:\([^)]+:\d+:\d+\)|file:\/\/|\S+:\d+:\d+)|File\s+"[^"]+",\s+line\s+\d+.*|\^+|~+)$/i;
+
+  // 2. Scan backwards for an explicit error/exception line (ignoring JSON punctuation, stack frames or runtime footers).
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i]!;
-    if (/^[{}\[\],"]+$/.test(line) || /^Traceback\b/i.test(line)) continue;
+    if (RUNTIME_NOISE.test(line)) continue;
     if (ERROR_LINE.test(line)) {
       // Strip leading timestamp like "2026-11-30 15:11:23 " and JSON string quotes if present.
       const stripped = line.replace(/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\s+/, "").replace(/^"(.*)",?$/, "$1");
@@ -145,10 +149,10 @@ export function extractFailureReason(output: string | null | undefined, maxLen =
     }
   }
 
-  // 3. Fall back to the last non-JSON-punctuation line when short/readable.
+  // 3. Fall back to the last non-noise, non-JSON-punctuation line when short/readable.
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i]!;
-    if (/^[{}\[\],"]+$/.test(line) || /^"[a-zA-Z0-9_]+":\s*/.test(line)) continue;
+    if (RUNTIME_NOISE.test(line) || /^"[a-zA-Z0-9_]+":\s*/.test(line)) continue;
     return clip(line);
   }
   return null;

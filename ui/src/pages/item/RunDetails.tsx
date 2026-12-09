@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { Disclosure } from "@/components/ui";
-import { TRIGGER_LABELS, agentLabel, api, type Job, type Run } from "@/lib/api";
+import { TRIGGER_LABELS, agentLabel, api, type Job, type Run, type RunPhase } from "@/lib/api";
 import { dateTime, runDelaySummary, runDuration } from "@/lib/format";
 import { useNow } from "@/lib/usePoll";
 
@@ -38,6 +38,10 @@ export function RunDetails({ run, job }: { run: Run; job: Job | null }) {
     ["Duration", dur.slept ? <span key="dur" className="text-amber">{dur.text}</span> : dur.text],
     ["Exit code", run.exitCode ?? "—"],
     ["Check", run.checkStatus ? (run.checkStatus === "passed" ? "Passed" : "Failed") : "—"],
+    ...(run.failureKind ? [["Failure kind", <span key="fk" className="font-mono text-[12px] text-amber">{run.failureKind}</span>] as [string, ReactNode]] : []),
+    ...(run.phases && run.phases.length > 0
+      ? [["Phases", <PhaseBadges key="phases" phases={run.phases} />] as [string, ReactNode]]
+      : []),
   ];
   if (run.retryOf !== null) {
     rows.push([
@@ -63,6 +67,31 @@ export function RunDetails({ run, job }: { run: Run; job: Job | null }) {
         ))}
       </dl>
     </Disclosure>
+  );
+}
+
+function PhaseBadges({ phases }: { phases: RunPhase[] }) {
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1.5 font-mono text-[12px]">
+      {phases.map((p, idx) => {
+        const ms = p.finishedAt ? Math.max(0, Date.parse(p.finishedAt) - Date.parse(p.startedAt)) : null;
+        const sec = ms === null ? "…" : ms < 60_000 ? `${Math.round(ms / 1000)}s` : `${Math.round(ms / 60_000)}m`;
+        const color =
+          p.status === "succeeded"
+            ? "text-green"
+            : p.status === "failed" || p.status === "timed_out"
+              ? "text-red"
+              : p.status === "running"
+                ? "text-amber"
+                : "text-fog";
+        return (
+          <span key={`${p.name}-${idx}`} className={color} title={p.error ?? `${p.name}: ${p.status}`}>
+            {idx > 0 && <span className="mr-1.5 text-fog">→</span>}
+            {p.name} ({sec})
+          </span>
+        );
+      })}
+    </span>
   );
 }
 

@@ -14,6 +14,7 @@ export function adminRoutes(ctx: AppContext): Route[] {
   const { config, store, runner, sessions, checkouts, settingsView } = ctx;
   return [
     ["GET", /^\/api\/health$/, async () => ({ ok: true, apiVersion: API_VERSION, version: PACKAGE_VERSION, settlesInMs: runner.settlesInMs() })],
+    ["GET", /^\/api\/doctor$/, async () => runner.doctor()],
     ["GET", /^\/api\/session$/, async (req) => ({ token: sessions.get(req) })],
     ["GET", /^\/api\/tokens$/, async () => store.listTokens()],
     [

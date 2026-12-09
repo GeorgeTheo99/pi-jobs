@@ -1,33 +1,58 @@
 #!/usr/bin/env node
-// pi-jobs CLI: manages API tokens directly in the state database, so access can be bootstrapped
-// by whoever has a shell on this machine.
+// pi-jobs CLI: bootstraps API tokens in the local state DB and manages jobs, watches, items, runs,
+// preflight checks, and releases over the authenticated HTTP API.
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
 import { loadConfig } from "./config.ts";
-import { Store, TOKEN_PATTERN, TOKEN_RULE } from "./store.ts";
+import { ACTIVE_STATUSES, Store, TOKEN_PATTERN, TOKEN_RULE, type Job, type Run, type WatchRunRecord } from "./store.ts";
+import type { DoctorReport, JobPreflightResult } from "./runner.ts";
+import type { WatchResult } from "./watch.ts";
 
-/** Where Pi's pi-jobs tools look for their server URL and token. */
+/** Where Pi's pi-jobs tools (and this CLI) look for their server URL and token. */
 export const CLIENT_CONFIG = path.join(os.homedir(), ".config", "pi-jobs", "client.json");
 
 const USAGE = `Usage:
+  pi-jobs doctor [--json]                         Check LaunchAgent, server health, agents, jobs & failing items
+  pi-jobs verify                                  Read-only check: LaunchAgent loaded and /api/health answers
+
+  pi-jobs jobs [--json]                           List all jobs with schedule/watch status and warnings
+  pi-jobs job get <id> [--json]                   Show a job's full settings and recent watch checks
+  pi-jobs job create --json '<obj>' | --file <f> [--check-watch] [--run] [--json]
+  pi-jobs job update <id> [flags] [--json]        Update job fields (--check-command, --release-instructions,
+                                                  --setup-command, --check-timeout, --watch-command, --prompt,
+                                                  --verify-command, --schedule, --timeout, --retries, --agent,
+                                                  --auto-release true|false, --approve-runs true|false,
+                                                  --enable, --pause, --patch-json '<obj>')
+  pi-jobs job preflight <id> [--no-watch] [--check] [--json]
+                                                  Dry-run repo, baseRef, agent, shell syntax, watch & optional check
+  pi-jobs job watch [<id> | --all] [--logs] [--json]
+                                                  Check one job's watch (or --all), or view watch history (--logs)
+  pi-jobs job run <id> [--payload '<str>'] [--allow-empty-payload] [--wait] [--json]
+
+  pi-jobs items [--waiting] [--job <id>] [--limit <n>] [--json]
+  pi-jobs item get <runId> [--json]
+  pi-jobs item close <runId...> [--json]
+  pi-jobs item reopen <runId...> [--json]
+
+  pi-jobs runs [--job <id>] [--limit <n>] [--json]
+  pi-jobs run get <id> [--log] [--json]
+  pi-jobs run wait <id> [--timeout <sec>] [--json]
+  pi-jobs run approve <id> [--note '<text>'] [--wait] [--json]
+  pi-jobs run cancel <id> [--json]
+  pi-jobs run follow-up <id> '<instructions>' [--ask] [--wait] [--json]
+  pi-jobs run release <id> [--expected-head <sha>] [--wait] [--json]
+  pi-jobs run promote <id> [--expected-head <sha>] [--wait] [--json]
+  pi-jobs run reverify <id> [--manual] [--json]
+
   pi-jobs token create <name> [--set] [--client-config]
-                                                  Create a token and print it once.
-                                                  --set uses a token you choose instead, read
-                                                  from stdin (prompts twice on a terminal).
-                                                  --client-config also saves it with this
-                                                  server's URL to ${CLIENT_CONFIG}
   pi-jobs token list
   pi-jobs token revoke <name>
-  pi-jobs client-config <url>                     Point this machine's Pi tools at a server;
-                                                  reads the token from stdin (prompts on a
-                                                  terminal), so it stays out of ps and history
-  pi-jobs connect-local                           Point this machine's Pi tools at the local
-                                                  server, minting a token only when needed
-  pi-jobs verify                                  Read-only check: the LaunchAgent is loaded and
-                                                  the server answers /api/health`;
+  pi-jobs client-config <url>
+  pi-jobs connect-local`;
 
 function writeClientConfig(url: string, token: string): void {
   mkdirSync(path.dirname(CLIENT_CONFIG), { recursive: true, mode: 0o700 });
@@ -58,7 +83,6 @@ async function readSecret(prompt: string): Promise<string> {
     spawnSync("stty", ["echo"], { stdio: "inherit" });
     process.stderr.write("\n");
   };
-  // Ctrl-C at the prompt must not leave the terminal without echo.
   const onInterrupt = () => {
     restoreEcho();
     process.exit(130);
@@ -134,8 +158,570 @@ async function verify(port: number): Promise<number> {
   }
 }
 
+interface ApiClient {
+  baseUrl: string;
+  request<T>(method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", apiPath: string, body?: unknown, timeoutMs?: number): Promise<T>;
+}
+
+function loadApiClient(): ApiClient {
+  let baseUrl = process.env.PI_JOBS_URL?.trim() || "";
+  let token = process.env.PI_JOBS_TOKEN?.trim() || "";
+  if ((!baseUrl || !token) && existsSync(CLIENT_CONFIG)) {
+    try {
+      const parsed = JSON.parse(readFileSync(CLIENT_CONFIG, "utf8")) as { url?: unknown; token?: unknown };
+      if (!baseUrl && typeof parsed.url === "string") baseUrl = parsed.url.trim();
+      if (!token && typeof parsed.token === "string") token = parsed.token.trim();
+    } catch {
+      // Handled below.
+    }
+  }
+  if (!baseUrl) {
+    const cfg = loadConfig();
+    baseUrl = `http://127.0.0.1:${cfg.port}`;
+  }
+  baseUrl = baseUrl.replace(/\/+$/, "");
+  if (!token) {
+    throw new Error(`No API token configured. Run "pi-jobs connect-local" or "pi-jobs client-config <url>" (expected ${CLIENT_CONFIG}).`);
+  }
+  return {
+    baseUrl,
+    async request<T>(method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", apiPath: string, body?: unknown, timeoutMs = 130_000): Promise<T> {
+      const headers: Record<string, string> = { authorization: `Bearer ${token}` };
+      if (method !== "GET") headers["content-type"] = "application/json";
+      const res = await fetch(`${baseUrl}${apiPath}`, {
+        method,
+        headers,
+        body: method === "GET" ? undefined : JSON.stringify(body ?? {}),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string; fields?: Record<string, string> };
+      if (!res.ok) {
+        const fieldDetails = data.fields ? ` (${Object.entries(data.fields).map(([k, v]) => `${k}: ${v}`).join("; ")})` : "";
+        throw new Error(`${data.error ?? `HTTP ${res.status}`}${fieldDetails}`);
+      }
+      return data as T;
+    },
+  };
+}
+
+function takeFlag(args: string[], flag: string): boolean {
+  const idx = args.indexOf(flag);
+  if (idx === -1) return false;
+  args.splice(idx, 1);
+  return true;
+}
+
+function takeOption(args: string[], flag: string): string | undefined {
+  const idx = args.indexOf(flag);
+  if (idx === -1) return undefined;
+  if (idx + 1 >= args.length) throw new Error(`Missing value for ${flag}`);
+  const value = args[idx + 1]!;
+  args.splice(idx, 2);
+  return value;
+}
+
+function parseBool(value: string, flag: string): boolean {
+  const clean = value.trim().toLowerCase();
+  if (clean === "true" || clean === "1" || clean === "yes" || clean === "on") return true;
+  if (clean === "false" || clean === "0" || clean === "no" || clean === "off") return false;
+  throw new Error(`${flag} expects true or false (got "${value}")`);
+}
+
+function parseId(raw: string | undefined, label: string): number {
+  const n = Number(raw);
+  if (!raw || !Number.isInteger(n) || n < 1) throw new Error(`${label} must be a positive integer`);
+  return n;
+}
+
+type ApiJob = Job & {
+  effectiveAgent: string;
+  nextRunAt: string | null;
+  lastRun: Run | null;
+  warnings?: string[];
+  watchRuns?: WatchRunRecord[];
+  initialRun?: Run | null;
+  initialWatch?: WatchResult | null;
+};
+
+type ApiRun = Run & {
+  summaryHeadline?: string | null;
+  summaryVerdict?: string | null;
+  verdict?: string;
+  failureSummary?: string | null;
+  waitReason?: string | null;
+};
+
+interface ApiItem {
+  id: number;
+  jobId: number;
+  state: string;
+  verdict: string;
+  runs: ApiRun[];
+  latestWorkId: number;
+  withChangesId: number | null;
+  canRelease: boolean;
+  canPromote: boolean;
+}
+
+function printRunSummary(run: ApiRun): void {
+  const phaseStr =
+    run.phases && run.phases.length > 0
+      ? `  phases: ${run.phases.map((p) => `${p.name}:${p.status}`).join(" → ")}`
+      : "";
+  console.log(
+    `Run #${run.id} (item #${run.itemId}, job #${run.jobId}) [${run.mode}${run.stage ? `/${run.stage}` : ""}] — ${run.status}` +
+      `${run.checkStatus ? ` (check: ${run.checkStatus})` : ""}${run.commits != null ? ` (${run.commits} commit${run.commits === 1 ? "" : "s"})` : ""}`,
+  );
+  if (phaseStr) console.log(phaseStr);
+  if (run.branch) console.log(`  branch: ${run.branch}${run.headCommit ? ` @ ${run.headCommit.slice(0, 12)}` : ""}`);
+  if (run.failureKind) console.log(`  failureKind: ${run.failureKind}`);
+  if (run.error) console.log(`  error: ${run.error}`);
+  if (run.stillToShip) console.log(`  stillToShip: ${run.stillToShip.replace(/\n/g, "; ")}`);
+  const headline = run.summaryHeadline ?? run.summary?.split("\n").find((l) => l.trim())?.trim();
+  if (headline) console.log(`  report: ${headline}`);
+}
+
+async function waitForRun(client: ApiClient, runId: number, timeoutSec = 7200, asJson = false): Promise<number> {
+  const deadline = Date.now() + timeoutSec * 1000;
+  let lastStatus = "";
+  let lastPhase = "";
+  for (;;) {
+    const run = await client.request<ApiRun>("GET", `/api/runs/${runId}`);
+    const currentPhase = run.phases?.at(-1);
+    const phaseKey = currentPhase ? `${currentPhase.name}:${currentPhase.status}` : "";
+    if (!asJson && (run.status !== lastStatus || phaseKey !== lastPhase)) {
+      lastStatus = run.status;
+      lastPhase = phaseKey;
+      console.error(`[wait] run #${run.id}: ${run.status}${phaseKey ? ` (${phaseKey})` : ""}`);
+    }
+    if (!ACTIVE_STATUSES.includes(run.status)) {
+      if (asJson) console.log(JSON.stringify(run, null, 2));
+      else printRunSummary(run);
+      return run.status === "succeeded" ? 0 : 1;
+    }
+    if (Date.now() >= deadline) {
+      console.error(`Timed out waiting for run #${runId} after ${timeoutSec}s (still ${run.status})`);
+      return 1;
+    }
+    await delay(2_000);
+  }
+}
+
+async function runApiCommand(argv: string[]): Promise<number> {
+  const args = [...argv];
+  const asJson = takeFlag(args, "--json");
+  const [command, sub] = args;
+  const client = loadApiClient();
+
+  if (command === "doctor" && args.length === 1) {
+    const health = await fetch(`${client.baseUrl}/api/health`, { signal: AbortSignal.timeout(5000) }).then((r) => r.json() as Promise<{ ok: boolean; version: string; apiVersion: number }>);
+    const report = await client.request<DoctorReport>("GET", "/api/doctor");
+    if (asJson) {
+      console.log(JSON.stringify({ serverUrl: client.baseUrl, health, ...report }, null, 2));
+      return report.ok ? 0 : 1;
+    }
+    console.log(`Server: ${client.baseUrl} — pi-jobs ${health.version} (API v${health.apiVersion})`);
+    console.log(`Default agent: ${report.defaultAgent}`);
+    for (const a of report.agents) {
+      console.log(`  ${a.ok ? "✓" : "✗"} agent ${a.id}: ${a.ok ? (a.executable ?? "ready") : a.error}`);
+    }
+    for (const j of report.jobs) {
+      const state = j.enabled ? "enabled" : "paused";
+      const mark = !j.ok ? "✗" : j.warnings.length > 0 ? "⚠" : "✓";
+      console.log(`  ${mark} job #${j.id} "${j.name}" (${j.kind}, ${state})`);
+      for (const err of j.errors) console.log(`      error: ${err}`);
+      for (const warn of j.warnings) console.log(`      warning: ${warn}`);
+    }
+    console.log(`Inbox: ${report.waitingItems} waiting (${report.failedWaitingItems} failed)`);
+    return report.ok ? 0 : 1;
+  }
+
+  if (command === "jobs" && args.length === 1) {
+    const jobs = await client.request<ApiJob[]>("GET", "/api/jobs");
+    if (asJson) {
+      console.log(JSON.stringify(jobs, null, 2));
+      return 0;
+    }
+    for (const j of jobs) {
+      const state = j.enabled ? "enabled" : "paused";
+      const watch = j.watchCommand ? (j.watchError ? `WATCH FAIL: ${j.watchError}` : "watch ok") : j.schedule ?? "manual";
+      const last = j.lastRun ? `last #${j.lastRun.id} ${j.lastRun.status}` : "never run";
+      console.log(`#${j.id}\t${j.name}\t[${j.kind}, ${state}]\t${watch}\t(${last})`);
+      for (const w of j.warnings ?? []) console.log(`  ⚠ ${w}`);
+    }
+    return 0;
+  }
+
+  if (command === "watches") {
+    const results = await client.request<{ jobId: number; started: number; error: string | null }[]>("POST", "/api/watches/check");
+    if (asJson) console.log(JSON.stringify(results, null, 2));
+    else {
+      for (const r of results) {
+        console.log(`job #${r.jobId}: ${r.error ? `FAILED — ${r.error}` : `ok (${r.started} started)`}`);
+      }
+    }
+    return results.some((r) => r.error !== null) ? 1 : 0;
+  }
+
+  if (command === "job") {
+    if ((sub === "get" || sub === "show") && args.length === 3) {
+      const id = parseId(args[2], "jobId");
+      const job = await client.request<ApiJob>("GET", `/api/jobs/${id}`);
+      if (asJson) {
+        const { webhookToken: _tok, ...safe } = job;
+        console.log(JSON.stringify({ ...safe, webhookEnabled: job.webhookToken !== null }, null, 2));
+      } else {
+        console.log(`Job #${job.id}: ${job.name} (${job.kind}, ${job.enabled ? "enabled" : "paused"})`);
+        console.log(`  path: ${job.repoPath}${job.kind === "agent" ? ` @ ${job.baseRef}` : ""}`);
+        if (job.kind === "agent") console.log(`  agent: ${job.effectiveAgent}${job.agent === null ? " (default)" : ""}`);
+        if (job.schedule) console.log(`  schedule: ${job.schedule} (next: ${job.nextRunAt ?? "none"})`);
+        if (job.setupCommand) console.log(`  setupCommand: ${job.setupCommand}`);
+        if (job.checkCommand) console.log(`  checkCommand: ${job.checkCommand}${job.checkTimeoutMinutes ? ` (timeout ${job.checkTimeoutMinutes}m)` : ""}`);
+        if (job.watchCommand) console.log(`  watchCommand: [set] ${job.watchError ? `ERROR: ${job.watchError}` : `last checked ${job.watchCheckedAt ?? "never"}`}`);
+        if (job.releaseInstructions) console.log(`  releaseInstructions: ${job.releaseInstructions}`);
+        if (job.shipCommand) console.log(`  shipCommand: ${job.shipCommand}`);
+        if (job.verifyCommand) console.log(`  verifyCommand: ${job.verifyCommand}`);
+        for (const w of job.warnings ?? []) console.log(`  ⚠ ${w}`);
+      }
+      return 0;
+    }
+
+    if (sub === "create") {
+      const rest = args.slice(2);
+      const checkWatchAfter = takeFlag(rest, "--check-watch");
+      const runAfter = takeFlag(rest, "--run");
+      const rawJson = takeOption(rest, "--patch-json") ?? takeOption(rest, "--body");
+      const file = takeOption(rest, "--file");
+      const source = file ? readFileSync(file, "utf8") : rawJson;
+      if (!source || rest.length > 0) throw new Error("Usage: pi-jobs job create --body '<json>' | --file <path> [--check-watch] [--run]");
+      const body = JSON.parse(source) as Record<string, unknown>;
+      if (checkWatchAfter) body.checkWatchAfter = true;
+      if (runAfter) body.runAfter = true;
+      const created = await client.request<ApiJob>("POST", "/api/jobs", body);
+      if (asJson) {
+        const { webhookToken: _tok, ...safe } = created;
+        console.log(JSON.stringify(safe, null, 2));
+      } else {
+        console.log(`Created job #${created.id} "${created.name}"`);
+        if (created.initialRun) printRunSummary(created.initialRun);
+        if (created.initialWatch) console.log(`Initial watch: ${created.initialWatch.runs.length} started, ${created.initialWatch.seen} seen${created.initialWatch.error ? `, error: ${created.initialWatch.error}` : ""}`);
+      }
+      return 0;
+    }
+
+    if (sub === "update" || sub === "edit") {
+      const rest = args.slice(2);
+      const id = parseId(rest.shift(), "jobId");
+      const patch: Record<string, unknown> = {};
+      const patchJson = takeOption(rest, "--patch-json");
+      if (patchJson) Object.assign(patch, JSON.parse(patchJson) as Record<string, unknown>);
+      const strOpts: [string, string][] = [
+        ["--name", "name"],
+        ["--repo-path", "repoPath"],
+        ["--base-ref", "baseRef"],
+        ["--prompt", "prompt"],
+        ["--command", "command"],
+        ["--setup-command", "setupCommand"],
+        ["--check-command", "checkCommand"],
+        ["--watch-command", "watchCommand"],
+        ["--release-instructions", "releaseInstructions"],
+        ["--ship-command", "shipCommand"],
+        ["--verify-command", "verifyCommand"],
+        ["--promote-instructions", "promoteInstructions"],
+        ["--promote-verify-command", "promoteVerifyCommand"],
+      ];
+      for (const [flag, key] of strOpts) {
+        const val = takeOption(rest, flag);
+        if (val !== undefined) patch[key] = val;
+      }
+      const promptFile = takeOption(rest, "--prompt-file");
+      if (promptFile) patch.prompt = readFileSync(promptFile, "utf8");
+      const releaseFile = takeOption(rest, "--release-instructions-file");
+      if (releaseFile) patch.releaseInstructions = readFileSync(releaseFile, "utf8");
+
+      const agentOpt = takeOption(rest, "--agent");
+      if (agentOpt !== undefined) patch.agent = agentOpt === "default" || agentOpt === "" ? null : agentOpt;
+      const schedOpt = takeOption(rest, "--schedule");
+      if (schedOpt !== undefined) patch.schedule = schedOpt === "none" ? "" : schedOpt;
+      const timeoutOpt = takeOption(rest, "--timeout");
+      if (timeoutOpt !== undefined) patch.timeoutMinutes = Number(timeoutOpt);
+      const checkTimeoutOpt = takeOption(rest, "--check-timeout");
+      if (checkTimeoutOpt !== undefined) patch.checkTimeoutMinutes = checkTimeoutOpt === "none" || checkTimeoutOpt === "" ? null : Number(checkTimeoutOpt);
+      const retriesOpt = takeOption(rest, "--retries");
+      if (retriesOpt !== undefined) patch.retries = Number(retriesOpt);
+
+      for (const [flag, key] of [
+        ["--auto-release", "autoRelease"],
+        ["--approve-runs", "approveRuns"],
+        ["--propose-before-approval", "proposeBeforeApproval"],
+        ["--push-branch", "pushBranch"],
+        ["--catch-up", "catchUp"],
+      ] as const) {
+        const val = takeOption(rest, flag);
+        if (val !== undefined) patch[key] = parseBool(val, flag);
+      }
+      if (takeFlag(rest, "--enable")) patch.enabled = true;
+      if (takeFlag(rest, "--pause")) patch.enabled = false;
+      if (rest.length > 0) throw new Error(`Unknown option(s): ${rest.join(" ")}`);
+      if (Object.keys(patch).length === 0) throw new Error("Provide at least one field flag to update");
+
+      const updated = await client.request<ApiJob>("PATCH", `/api/jobs/${id}`, patch);
+      if (asJson) {
+        const { webhookToken: _tok, ...safe } = updated;
+        console.log(JSON.stringify(safe, null, 2));
+      } else {
+        console.log(`Updated job #${updated.id} "${updated.name}"`);
+        for (const w of updated.warnings ?? []) console.log(`  ⚠ ${w}`);
+      }
+      return 0;
+    }
+
+    if (sub === "preflight") {
+      const rest = args.slice(2);
+      const noWatch = takeFlag(rest, "--no-watch");
+      const runCheck = takeFlag(rest, "--check");
+      const id = parseId(rest.shift(), "jobId");
+      if (rest.length > 0) throw new Error(`Unknown option(s): ${rest.join(" ")}`);
+      const result = await client.request<JobPreflightResult>(
+        "POST",
+        `/api/jobs/${id}/preflight`,
+        { checkWatch: !noWatch, runCheck },
+        runCheck ? 900_000 : 60_000,
+      );
+      if (asJson) console.log(JSON.stringify(result, null, 2));
+      else {
+        for (const step of result.steps) {
+          const icon = step.status === "passed" ? "✓" : step.status === "warning" ? "⚠" : "✗";
+          console.log(`${icon} [${step.name}] ${step.detail}`);
+        }
+      }
+      return result.ok ? 0 : 1;
+    }
+
+    if (sub === "watch") {
+      const rest = args.slice(2);
+      const all = takeFlag(rest, "--all");
+      const showLogs = takeFlag(rest, "--logs");
+      if (all) {
+        const results = await client.request<{ jobId: number; started: number; error: string | null }[]>("POST", "/api/watches/check");
+        if (asJson) console.log(JSON.stringify(results, null, 2));
+        else for (const r of results) console.log(`job #${r.jobId}: ${r.error ? `FAILED — ${r.error}` : `ok (${r.started} started)`}`);
+        return results.some((r) => r.error !== null) ? 1 : 0;
+      }
+      const id = parseId(rest.shift(), "jobId");
+      if (showLogs) {
+        const history = await client.request<{ runs: WatchRunRecord[]; log?: string }>("GET", `/api/jobs/${id}/watches?log=1`);
+        if (asJson) console.log(JSON.stringify(history, null, 2));
+        else {
+          for (const w of history.runs.slice(0, 10)) {
+            console.log(`${w.checkedAt}  [${w.status}] (${w.durationMs}ms, attempt ${w.attempts}) seen=${w.seenCount} started=${w.startedCount}${w.error ? ` — ${w.error}` : ""}`);
+          }
+          if (history.log) console.log(`\n--- watch log ---\n${history.log.trimEnd()}`);
+        }
+        return 0;
+      }
+      const result = await client.request<WatchResult>("POST", `/api/jobs/${id}/watch`);
+      if (asJson) console.log(JSON.stringify(result, null, 2));
+      else {
+        console.log(
+          `Watch job #${id}: ${result.runs.length} started${result.runs.length ? ` (${result.runs.map((r) => `#${r.id}`).join(", ")})` : ""}, ${result.seen} seen` +
+            `${result.error ? ` — ERROR: ${result.error}` : ""}`,
+        );
+      }
+      return result.error ? 1 : 0;
+    }
+
+    if (sub === "run") {
+      const rest = args.slice(2);
+      const wait = takeFlag(rest, "--wait");
+      const allowEmptyPayload = takeFlag(rest, "--allow-empty-payload");
+      const payloadStr = takeOption(rest, "--payload");
+      const payloadFile = takeOption(rest, "--payload-file");
+      const waitTimeout = takeOption(rest, "--timeout");
+      const id = parseId(rest.shift(), "jobId");
+      if (rest.length > 0) throw new Error(`Unknown option(s): ${rest.join(" ")}`);
+      const payload = payloadFile ? readFileSync(payloadFile, "utf8") : payloadStr;
+      const run = await client.request<ApiRun>("POST", `/api/jobs/${id}/run`, {
+        ...(payload !== undefined ? { payload } : {}),
+        ...(allowEmptyPayload ? { allowEmptyPayload: true } : {}),
+      });
+      if (wait) return waitForRun(client, run.id, waitTimeout ? Number(waitTimeout) : 7200, asJson);
+      if (asJson) console.log(JSON.stringify(run, null, 2));
+      else printRunSummary(run);
+      return 0;
+    }
+  }
+
+  if (command === "items") {
+    const rest = args.slice(1);
+    const waiting = takeFlag(rest, "--waiting");
+    const jobId = takeOption(rest, "--job");
+    const limit = takeOption(rest, "--limit");
+    if (rest.length > 0) throw new Error(`Unknown option(s): ${rest.join(" ")}`);
+    const params = new URLSearchParams();
+    if (waiting) params.set("waiting", "1");
+    if (jobId) params.set("jobId", String(parseId(jobId, "--job")));
+    if (limit) params.set("limit", String(parseId(limit, "--limit")));
+    const items = await client.request<ApiItem[]>("GET", `/api/items${params.size ? `?${params}` : ""}`);
+    if (asJson) {
+      console.log(JSON.stringify(items, null, 2));
+      return 0;
+    }
+    if (items.length === 0) {
+      console.log(waiting ? "No items waiting for you." : "No items.");
+      return 0;
+    }
+    for (const item of items) {
+      const latest = item.runs.at(-1)!;
+      const note = latest.error ?? latest.summaryHeadline ?? latest.status;
+      console.log(
+        `item #${item.id} (latest run #${latest.id}, job #${item.jobId}) [${item.state}${item.canRelease ? ", canRelease" : ""}${item.canPromote ? ", canPromote" : ""}] — ${note}`,
+      );
+    }
+    return 0;
+  }
+
+  if (command === "item") {
+    if ((sub === "get" || sub === "show") && args.length === 3) {
+      const id = parseId(args[2], "runId");
+      const item = await client.request<ApiItem>("GET", `/api/runs/${id}/item`);
+      if (asJson) console.log(JSON.stringify(item, null, 2));
+      else {
+        console.log(`Item #${item.id} (job #${item.jobId}) — state: ${item.state}, verdict: ${item.verdict}, canRelease: ${item.canRelease}`);
+        for (const r of item.runs) printRunSummary(r);
+      }
+      return 0;
+    }
+    if ((sub === "close" || sub === "reopen") && args.length >= 3) {
+      const runIds = args.slice(2).map((x) => parseId(x, "runId"));
+      const value = sub === "close";
+      const res = await client.request<{ changed: number[]; skipped: { runId: number; reason: string }[] }>("POST", "/api/items/closed", { runIds, value });
+      if (asJson) console.log(JSON.stringify(res, null, 2));
+      else {
+        console.log(`${value ? "Closed" : "Reopened"}: ${res.changed.length ? res.changed.map((i) => `#${i}`).join(", ") : "none"}`);
+        for (const s of res.skipped) console.log(`  skipped #${s.runId}: ${s.reason}`);
+      }
+      return res.skipped.length > 0 && res.changed.length === 0 ? 1 : 0;
+    }
+  }
+
+  if (command === "runs") {
+    const rest = args.slice(1);
+    const jobId = takeOption(rest, "--job");
+    const limit = takeOption(rest, "--limit");
+    if (rest.length > 0) throw new Error(`Unknown option(s): ${rest.join(" ")}`);
+    const params = new URLSearchParams();
+    if (jobId) params.set("jobId", String(parseId(jobId, "--job")));
+    if (limit) params.set("limit", String(parseId(limit, "--limit")));
+    const runs = await client.request<ApiRun[]>("GET", `/api/runs${params.size ? `?${params}` : ""}`);
+    if (asJson) console.log(JSON.stringify(runs, null, 2));
+    else for (const r of runs) printRunSummary(r);
+    return 0;
+  }
+
+  if (command === "run") {
+    const rest = args.slice(2);
+    if (sub === "get" || sub === "show") {
+      const showLog = takeFlag(rest, "--log");
+      const id = parseId(rest.shift(), "runId");
+      const run = await client.request<ApiRun>("GET", `/api/runs/${id}`);
+      if (asJson) {
+        const log = showLog ? (await client.request<{ text: string }>("GET", `/api/runs/${id}/log?tail=65536`)).text : undefined;
+        console.log(JSON.stringify({ ...run, ...(log !== undefined ? { log } : {}) }, null, 2));
+      } else {
+        printRunSummary(run);
+        if (run.summary) console.log(`\n--- summary ---\n${run.summary}`);
+        if (showLog) {
+          const log = await client.request<{ text: string }>("GET", `/api/runs/${id}/log?tail=65536`);
+          console.log(`\n--- log tail ---\n${log.text.trimEnd()}`);
+        }
+      }
+      return 0;
+    }
+    if (sub === "wait") {
+      const timeoutOpt = takeOption(rest, "--timeout");
+      const id = parseId(rest.shift(), "runId");
+      return waitForRun(client, id, timeoutOpt ? Number(timeoutOpt) : 7200, asJson);
+    }
+    if (sub === "approve") {
+      const wait = takeFlag(rest, "--wait");
+      const note = takeOption(rest, "--note");
+      const timeoutOpt = takeOption(rest, "--timeout");
+      const id = parseId(rest.shift(), "runId");
+      const run = await client.request<ApiRun>("POST", `/api/runs/${id}/approve`, note ? { instructions: note } : {});
+      if (wait) return waitForRun(client, run.id, timeoutOpt ? Number(timeoutOpt) : 7200, asJson);
+      if (asJson) console.log(JSON.stringify(run, null, 2));
+      else printRunSummary(run);
+      return 0;
+    }
+    if (sub === "cancel") {
+      const id = parseId(rest.shift(), "runId");
+      const run = await client.request<ApiRun>("POST", `/api/runs/${id}/cancel`, {});
+      if (asJson) console.log(JSON.stringify(run, null, 2));
+      else printRunSummary(run);
+      return 0;
+    }
+    if (sub === "follow-up") {
+      const wait = takeFlag(rest, "--wait");
+      const ask = takeFlag(rest, "--ask");
+      const timeoutOpt = takeOption(rest, "--timeout");
+      const id = parseId(rest.shift(), "runId");
+      const instructions = rest.join(" ").trim();
+      if (!instructions) throw new Error("Usage: pi-jobs run follow-up <runId> '<instructions>' [--ask] [--wait]");
+      const run = await client.request<ApiRun>("POST", `/api/runs/${id}/follow-up`, {
+        instructions,
+        mode: ask ? "ask" : "change",
+      });
+      if (wait) return waitForRun(client, run.id, timeoutOpt ? Number(timeoutOpt) : 7200, asJson);
+      if (asJson) console.log(JSON.stringify(run, null, 2));
+      else printRunSummary(run);
+      return 0;
+    }
+    if (sub === "release" || sub === "promote") {
+      const wait = takeFlag(rest, "--wait");
+      const expectedHead = takeOption(rest, "--expected-head");
+      const timeoutOpt = takeOption(rest, "--timeout");
+      const id = parseId(rest.shift(), "runId");
+      if (rest.length > 0) throw new Error(`Unknown option(s): ${rest.join(" ")}`);
+      const run = await client.request<ApiRun>(
+        "POST",
+        `/api/runs/${id}/${sub}`,
+        expectedHead ? { expectedHead } : {},
+      );
+      if (wait) return waitForRun(client, run.id, timeoutOpt ? Number(timeoutOpt) : 7200, asJson);
+      if (asJson) console.log(JSON.stringify(run, null, 2));
+      else printRunSummary(run);
+      return 0;
+    }
+    if (sub === "reverify") {
+      const manual = takeFlag(rest, "--manual");
+      const id = parseId(rest.shift(), "runId");
+      const res = await client.request<{ run: ApiRun; stillToShip: string[]; error: string | null }>(
+        "POST",
+        `/api/runs/${id}/reverify`,
+        manual ? { manual: true } : {},
+      );
+      if (asJson) console.log(JSON.stringify(res, null, 2));
+      else {
+        printRunSummary(res.run);
+        if (res.error) console.log(`  reverify error: ${res.error}`);
+      }
+      return res.error ? 1 : 0;
+    }
+  }
+
+  console.error(USAGE);
+  return 2;
+}
+
+const API_COMMANDS = new Set(["doctor", "jobs", "job", "watches", "items", "item", "runs", "run"]);
+
 async function main(argv: string[]): Promise<number> {
   const [command, sub, ...rest] = argv;
+  if (!command || command === "--help" || command === "-h" || command === "help") {
+    console.log(USAGE);
+    return command ? 0 : 2;
+  }
   if (command === "verify" && !sub) return verify(loadConfig().port);
   if (command === "client-config" && sub && rest.length === 0) {
     const url = URL.parse(sub);
@@ -154,6 +740,14 @@ async function main(argv: string[]): Promise<number> {
     }
     writeClientConfig(sub.replace(/\/+$/, ""), token);
     return 0;
+  }
+  if (API_COMMANDS.has(command)) {
+    try {
+      return await runApiCommand(argv);
+    } catch (error) {
+      console.error((error as Error).message);
+      return 1;
+    }
   }
   if (command !== "token" && command !== "connect-local") {
     console.error(USAGE);

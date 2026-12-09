@@ -43,7 +43,9 @@ const JOB_FIELDS = [
   "timeoutMinutes",
   "retries",
   "catchUp",
+  "setupCommand",
   "checkCommand",
+  "checkTimeoutMinutes",
   "pushBranch",
   "watchCommand",
   "approveRuns",
@@ -62,6 +64,7 @@ type JobField = (typeof JOB_FIELDS)[number];
 const RISKY_JOB_FIELDS: ReadonlySet<JobField> = new Set([
   "repoPath",
   "command",
+  "setupCommand",
   "checkCommand",
   "watchCommand",
   "shipCommand",
@@ -132,7 +135,9 @@ export function jobBody(job: Job): Record<JobField, unknown> {
     timeoutMinutes: job.timeoutMinutes,
     retries: job.retries,
     catchUp: job.catchUp,
+    setupCommand: job.setupCommand ?? "",
     checkCommand: job.checkCommand ?? "",
+    checkTimeoutMinutes: job.checkTimeoutMinutes,
     pushBranch: job.pushBranch,
     watchCommand: job.watchCommand ?? "",
     approveRuns: job.approveRuns,
@@ -184,8 +189,9 @@ function checkJobFieldsSync(sent: Partial<Record<JobField, unknown>>, existing: 
   if (!isCommand && !text("prompt")) problems.push("prompt: Tell the agent what to do");
 
   if (isCommand) {
-    const agentOnly = ["checkCommand", "watchCommand", "shipCommand", "releaseInstructions", "verifyCommand", "promoteInstructions", "promoteVerifyCommand"] as const;
+    const agentOnly = ["setupCommand", "checkCommand", "watchCommand", "shipCommand", "releaseInstructions", "verifyCommand", "promoteInstructions", "promoteVerifyCommand"] as const;
     for (const key of agentOnly) if (text(key)) problems.push(`${key}: Command jobs don't use this`);
+    if (body.checkTimeoutMinutes != null && body.checkTimeoutMinutes !== "") problems.push("checkTimeoutMinutes: Command jobs don't use this");
     if (body.pushBranch === true) problems.push("pushBranch: Command jobs don't use this");
     if (body.autoRelease === true) problems.push("autoRelease: Command jobs don't use this");
     if (body.proposeBeforeApproval === true) problems.push("proposeBeforeApproval: Command jobs don't use this");
@@ -237,7 +243,18 @@ function checkJobFieldsSync(sent: Partial<Record<JobField, unknown>>, existing: 
   }
   if (promoteVerifyCommand && !promoteInstructions) problems.push("promoteVerifyCommand: Add promote instructions first");
 
+  const setupCommand = isCommand ? null : (text("setupCommand") || null);
+  if (setupCommand && setupCommand.length > 4000) problems.push("setupCommand: Keep the setup command under 4,000 characters");
+
   const checkCommand = text("checkCommand") || null;
+  if (checkCommand && checkCommand.length > 4000) problems.push("checkCommand: Keep the check command under 4,000 characters");
+
+  if (!isCommand && body.checkTimeoutMinutes !== undefined && body.checkTimeoutMinutes !== null && body.checkTimeoutMinutes !== "") {
+    const ct = Number(body.checkTimeoutMinutes);
+    if (!Number.isInteger(ct) || ct < 1 || ct > 1440) {
+      problems.push("checkTimeoutMinutes: Use a whole number of minutes from 1 to 1440");
+    }
+  }
   const autoRelease = body.autoRelease === true;
   if (autoRelease && !releaseInstructions && !shipCommand) {
     problems.push("autoRelease: Add release instructions or a release script first");
@@ -401,22 +418,57 @@ function sessionDirs(args: Record<string, unknown>): string[] {
 
 const DEFINITIONS: Record<string, Definition> = {
   create_job: {
-    help: `create_job {"job": {name, repoPath, prompt, ...optional job fields}}: a new agent job; or {"job": {name, "kind": "command", repoPath (any directory), command (a shell command), ...}} for a job that runs the command on its triggers without an agent (no baseRef, prompt, agent, checkCommand, watchCommand, pushBranch or release fields; it has no follow-ups). Job fields: ${JOB_FIELDS.join(", ")}.`,
+    help: `create_job {"job": {name, repoPath, prompt, ...optional job fields}, "checkWatchAfter"?: true, "runAfter"?: true}: a new agent job; or {"job": {name, "kind": "command", repoPath (any directory), command (a shell command), ...}} for a job that runs the command on its triggers without an agent (no baseRef, prompt, agent, setupCommand, checkCommand, checkTimeoutMinutes, watchCommand, pushBranch or release fields; it has no follow-ups). Pass "checkWatchAfter": true (for a watch job) or "runAfter": true (for a non-payload job) when the owner asks to create and run it immediately. Job fields: ${JOB_FIELDS.join(", ")}.`,
     plan(args) {
       const fields = jobFields(args.job, "job");
       checkJobFieldsSync(fields, null);
+      const checkWatchAfter = boolArg(args, "checkWatchAfter", false);
+      const runAfter = boolArg(args, "runAfter", false);
+      if (checkWatchAfter && runAfter) throw new ActionError("Use checkWatchAfter or runAfter, not both");
+      const hasWatch = typeof fields.watchCommand === "string" && fields.watchCommand.trim().length > 0;
+      const usesPayload = typeof fields.prompt === "string" && fields.prompt.includes("{{payload}}");
+      if (checkWatchAfter && !hasWatch) throw new ActionError("checkWatchAfter requires a watchCommand");
+      if (runAfter && (hasWatch || usesPayload)) {
+        throw new ActionError("Use checkWatchAfter: true for a watch job, or omit runAfter when the prompt expects {{payload}}");
+      }
+      if ((checkWatchAfter || runAfter) && fields.enabled === false) {
+        throw new ActionError("Cannot run or check a job created in the paused state");
+      }
       const changed = JOB_FIELDS.filter((field) => fields[field] !== undefined);
+      const changes = changed.map((field) => ({ field: String(field), before: null as unknown, after: fields[field] }));
+      if (checkWatchAfter) changes.push({ field: "checkWatchAfter", before: null, after: true });
+      if (runAfter) changes.push({ field: "runAfter", before: null, after: true });
+      const suffix = checkWatchAfter ? " and check its watch" : runAfter ? " and run it now" : "";
       return {
-        title: `Create job "${String(fields.name ?? "")}"`,
-        changes: changed.map((field) => ({ field, before: null, after: fields[field] })),
+        title: `Create job "${String(fields.name ?? "")}"${suffix}`,
+        changes,
         // A new job names its repository, which isn't a move: only commands, pushes and webhooks count.
         risky: changed.some((field) => field !== "repoPath" && RISKY_JOB_FIELDS.has(field) && fields[field] !== "" && fields[field] !== false),
         basis: null,
       };
     },
-    request: (args) => ({ method: "POST", path: "/api/jobs", body: jobFields(args.job, "job") }),
+    request: (args) => ({
+      method: "POST",
+      path: "/api/jobs",
+      body: {
+        ...jobFields(args.job, "job"),
+        ...(args.checkWatchAfter === true ? { checkWatchAfter: true } : {}),
+        ...(args.runAfter === true ? { runAfter: true } : {}),
+      },
+    }),
     outcome: (response) => {
-      const job = response as Job;
+      const job = response as Job & { initialRun?: Run | null; initialWatch?: { runs: Run[]; seen: number; error: string | null } | null };
+      if (job.initialRun) {
+        return { text: `Created job #${job.id} "${job.name}" and started run #${job.initialRun.id}`, jobId: job.id, runId: job.initialRun.id };
+      }
+      if (job.initialWatch) {
+        const firstRun = job.initialWatch.runs[0];
+        return {
+          text: `Created job #${job.id} "${job.name}" (${watchSummary(job.initialWatch).toLowerCase()})`,
+          jobId: job.id,
+          ...(firstRun ? { runId: firstRun.id } : {}),
+        };
+      }
       return { text: `Created job #${job.id} "${job.name}"`, jobId: job.id };
     },
   },
@@ -455,12 +507,30 @@ const DEFINITIONS: Record<string, Definition> = {
     outcome: (_response, args) => ({ text: `Deleted job #${String(args.jobId)}` }),
   },
   run_job: {
-    help: `run_job {"jobId"}: Run now.`,
+    help: `run_job {"jobId", "payload"?, "allowEmptyPayload"?: true}: Run now (for watch jobs, prefer check_watch; if the job uses {{payload}}, pass payload or allowEmptyPayload: true).`,
     plan(args, store) {
       const job = findJob(args, store);
-      return { title: `Run ${label(job)} now`, changes: [], risky: false, basis: null };
+      const hasPayload = args.payload !== undefined && args.payload !== null && String(args.payload).trim() !== "";
+      const allowEmpty = boolArg(args, "allowEmptyPayload", false);
+      if (!hasPayload && !allowEmpty && job.kind === "agent" && (job.watchCommand || job.prompt.includes("{{payload}}"))) {
+        throw new ActionError(
+          job.watchCommand
+            ? `${label(job)} uses a watch command; propose check_watch instead, or pass payload / allowEmptyPayload: true`
+            : `${label(job)} expects {{payload}}; pass payload or allowEmptyPayload: true`,
+        );
+      }
+      const changes: ChatAction["changes"] = [];
+      if (hasPayload) changes.push({ field: "payload", before: null, after: typeof args.payload === "string" ? args.payload : JSON.stringify(args.payload) });
+      return { title: `Run ${label(job)} now`, changes, risky: false, basis: null };
     },
-    request: (args, store) => ({ method: "POST", path: `/api/jobs/${findJob(args, store).id}/run` }),
+    request: (args, store) => ({
+      method: "POST",
+      path: `/api/jobs/${findJob(args, store).id}/run`,
+      body: {
+        ...(args.payload !== undefined ? { payload: args.payload } : {}),
+        ...(args.allowEmptyPayload === true ? { allowEmptyPayload: true } : {}),
+      },
+    }),
     outcome: (response) => {
       const run = response as Run;
       return { text: `Started run #${run.id}`, runId: run.id, jobId: run.jobId };

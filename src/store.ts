@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { AGENT_ID_PATTERN, AGENT_PRESETS, BUILTIN_AGENT_IDS, agentCommand, type AgentId } from "./agents.ts";
+import { parseStructuredResult, type FailureKind, type RunPhase, type StructuredRunResult } from "./result.ts";
 
 export type Trigger = "manual" | "schedule" | "webhook" | "watch";
 /**
@@ -48,7 +49,11 @@ export interface JobInput {
   /** Cron expression, or null for manual/webhook-only jobs. */
   schedule: string | null;
   timeoutMinutes: number;
+  /** Optional shell command run in a fresh worktree before the agent (or preflight check) starts, e.g. dependency setup. */
+  setupCommand?: string | null;
   checkCommand: string | null;
+  /** Optional separate timeout (in awake minutes) for `checkCommand`, independent of the agent's `timeoutMinutes`. */
+  checkTimeoutMinutes?: number | null;
   /** Push a succeeded run's branch to the repo's `origin` remote. */
   pushBranch: boolean;
   /** Run once after scheduled fires were missed while the server was down or asleep. */
@@ -100,8 +105,23 @@ export interface Job extends JobInput {
   /** When the watch command last finished, and what went wrong if it did. */
   watchCheckedAt: string | null;
   watchError: string | null;
+  /** Consecutive failed watch checks (0 when healthy). */
+  watchFailures?: number;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface WatchRunRecord {
+  id: number;
+  jobId: number;
+  status: "succeeded" | "failed";
+  seenCount: number;
+  startedCount: number;
+  attempts: number;
+  durationMs: number;
+  error: string | null;
+  stderr: string | null;
+  checkedAt: string;
 }
 
 export interface Run {
@@ -162,6 +182,12 @@ export interface Run {
   awakeMs: number | null;
   /** Why autoRelease did not run automatically after this run succeeded with changes; null otherwise. */
   autoReleaseNote: string | null;
+  /** Recorded execution phases with exact byte offsets into the run log. */
+  phases?: RunPhase[];
+  /** Classified failure category (`auth`, `config`, `check`, `push`, `release`, `timeout`, `transient`), or null. */
+  failureKind?: FailureKind | null;
+  /** Structured sideband JSON written by the agent to `$PI_JOBS_RESULT_FILE`, when present. */
+  structuredResult?: StructuredRunResult | null;
   error: string | null;
   createdAt: string;
   startedAt: string | null;
@@ -381,6 +407,19 @@ CREATE TABLE IF NOT EXISTS api_tokens (
   created_at TEXT NOT NULL,
   last_used_at TEXT
 );
+CREATE TABLE IF NOT EXISTS watch_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+  status TEXT NOT NULL,
+  seen_count INTEGER NOT NULL DEFAULT 0,
+  started_count INTEGER NOT NULL DEFAULT 0,
+  attempts INTEGER NOT NULL DEFAULT 1,
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  error TEXT,
+  stderr TEXT,
+  checked_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS watch_runs_by_job ON watch_runs(job_id, id DESC);
 `;
 
 /** Columns added after the first release; ALTER TABLE adds them to existing databases. */
@@ -430,6 +469,12 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ["chats", "allowed_dirs", "TEXT NOT NULL DEFAULT '[]'"],
   ["chats", "mode", "TEXT"],
   ["chat_turns", "session_id", "TEXT"],
+  ["jobs", "setup_command", "TEXT"],
+  ["jobs", "check_timeout_minutes", "INTEGER"],
+  ["jobs", "watch_failures", "INTEGER NOT NULL DEFAULT 0"],
+  ["runs", "phases", "TEXT NOT NULL DEFAULT '[]'"],
+  ["runs", "failure_kind", "TEXT"],
+  ["runs", "result_json", "TEXT"],
 ];
 
 type Row = Record<string, SQLInputValue>;
@@ -461,6 +506,9 @@ const RUN_COLUMNS: Record<keyof RunPatch, string> = {
   delayedReason: "delayed_reason",
   awakeMs: "awake_ms",
   autoReleaseNote: "auto_release_note",
+  phases: "phases",
+  failureKind: "failure_kind",
+  structuredResult: "result_json",
   error: "error",
   startedAt: "started_at",
   finishedAt: "finished_at",
@@ -500,7 +548,9 @@ function toJob(row: Row): Job {
     schedule: (row.schedule as string | null) ?? null,
     webhookToken: (row.webhook_token as string | null) ?? null,
     timeoutMinutes: Number(row.timeout_minutes),
+    setupCommand: (row.setup_command as string | null) ?? null,
     checkCommand: (row.check_command as string | null) ?? null,
+    checkTimeoutMinutes: row.check_timeout_minutes == null ? null : Number(row.check_timeout_minutes),
     pushBranch: row.push_branch === 1,
     catchUp: row.catch_up === 1,
     retries: Number(row.retries),
@@ -517,6 +567,7 @@ function toJob(row: Row): Job {
     lastFiredAt: (row.last_fired_at as string | null) ?? null,
     watchCheckedAt: (row.watch_checked_at as string | null) ?? null,
     watchError: (row.watch_error as string | null) ?? null,
+    watchFailures: Number(row.watch_failures ?? 0),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   };
@@ -610,6 +661,17 @@ function toRun(row: Row): Run {
     delayedReason: (row.delayed_reason as string | null) ?? null,
     awakeMs: num(row.awake_ms),
     autoReleaseNote: (row.auto_release_note as string | null) ?? null,
+    phases: (() => {
+      if (typeof row.phases !== "string" || !row.phases) return [];
+      try {
+        const parsed = JSON.parse(row.phases);
+        return Array.isArray(parsed) ? (parsed as RunPhase[]) : [];
+      } catch {
+        return [];
+      }
+    })(),
+    failureKind: (row.failure_kind as FailureKind | null) ?? null,
+    structuredResult: typeof row.result_json === "string" ? parseStructuredResult(row.result_json) : null,
     error: row.error as string | null,
     createdAt: String(row.created_at),
     startedAt: row.started_at as string | null,
@@ -812,10 +874,10 @@ export class Store {
     const result = this.db
       .prepare(
         `INSERT INTO jobs (name, kind, command, repo_path, base_ref, prompt, agent, schedule, webhook_token,
-           timeout_minutes, check_command, push_branch, catch_up, retries, watch_command, approve_runs, propose_before_approval, ship_command,
+           timeout_minutes, setup_command, check_command, check_timeout_minutes, push_branch, catch_up, retries, watch_command, approve_runs, propose_before_approval, ship_command,
            release_instructions, verify_command, promote_instructions, promote_verify_command, auto_release, enabled,
            created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.name,
@@ -828,7 +890,9 @@ export class Store {
         input.schedule,
         webhookToken,
         input.timeoutMinutes,
+        input.setupCommand ?? null,
         input.checkCommand,
+        input.checkTimeoutMinutes ?? null,
         input.pushBranch ? 1 : 0,
         input.catchUp ? 1 : 0,
         input.retries,
@@ -852,7 +916,7 @@ export class Store {
     this.db
       .prepare(
         `UPDATE jobs SET name = ?, kind = ?, command = ?, repo_path = ?, base_ref = ?, prompt = ?, agent = ?, schedule = ?,
-           webhook_token = ?, timeout_minutes = ?, check_command = ?, push_branch = ?, catch_up = ?, retries = ?,
+           webhook_token = ?, timeout_minutes = ?, setup_command = ?, check_command = ?, check_timeout_minutes = ?, push_branch = ?, catch_up = ?, retries = ?,
            watch_command = ?, approve_runs = ?, propose_before_approval = ?, ship_command = ?, release_instructions = ?, verify_command = ?,
            promote_instructions = ?, promote_verify_command = ?, auto_release = ?, enabled = ?,
            updated_at = ?
@@ -869,7 +933,9 @@ export class Store {
         input.schedule,
         webhookToken,
         input.timeoutMinutes,
+        input.setupCommand ?? null,
         input.checkCommand,
+        input.checkTimeoutMinutes ?? null,
         input.pushBranch ? 1 : 0,
         input.catchUp ? 1 : 0,
         input.retries,
@@ -906,8 +972,61 @@ export class Store {
     }
   }
 
-  setWatchResult(id: number, error: string | null): void {
-    this.db.prepare("UPDATE jobs SET watch_checked_at = ?, watch_error = ? WHERE id = ?").run(now(), error, id);
+  setWatchResult(
+    id: number,
+    error: string | null,
+    details?: { seenCount?: number; startedCount?: number; attempts?: number; durationMs?: number; stderr?: string | null },
+  ): void {
+    const ts = now();
+    if (error === null) {
+      this.db.prepare("UPDATE jobs SET watch_checked_at = ?, watch_error = NULL, watch_failures = 0 WHERE id = ?").run(ts, id);
+    } else {
+      this.db.prepare("UPDATE jobs SET watch_checked_at = ?, watch_error = ?, watch_failures = watch_failures + 1 WHERE id = ?").run(ts, error, id);
+    }
+    if (details) {
+      this.db
+        .prepare(
+          `INSERT INTO watch_runs (job_id, status, seen_count, started_count, attempts, duration_ms, error, stderr, checked_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          error === null ? "succeeded" : "failed",
+          details.seenCount ?? 0,
+          details.startedCount ?? 0,
+          details.attempts ?? 1,
+          details.durationMs ?? 0,
+          error,
+          details.stderr ? details.stderr.slice(0, 16_384) : null,
+          ts,
+        );
+      // Keep the newest 25 watch history records per job.
+      this.db
+        .prepare("DELETE FROM watch_runs WHERE job_id = ? AND id NOT IN (SELECT id FROM watch_runs WHERE job_id = ? ORDER BY id DESC LIMIT 25)")
+        .run(id, id);
+    }
+  }
+
+  listWatchRuns(jobId: number, limit = 20): WatchRunRecord[] {
+    const cap = Math.min(Math.max(limit, 1), 100);
+    return this.db
+      .prepare("SELECT * FROM watch_runs WHERE job_id = ? ORDER BY id DESC LIMIT ?")
+      .all(jobId, cap)
+      .map((row) => {
+        const r = row as Row;
+        return {
+          id: Number(r.id),
+          jobId: Number(r.job_id),
+          status: r.status === "failed" ? "failed" : "succeeded",
+          seenCount: Number(r.seen_count ?? 0),
+          startedCount: Number(r.started_count ?? 0),
+          attempts: Number(r.attempts ?? 1),
+          durationMs: Number(r.duration_ms ?? 0),
+          error: (r.error as string | null) ?? null,
+          stderr: (r.stderr as string | null) ?? null,
+          checkedAt: String(r.checked_at),
+        };
+      });
   }
 
   /** Which of `itemIds` the job's watch has already seen. */
@@ -1091,10 +1210,16 @@ export class Store {
   }
 
   updateRun(id: number, patch: RunPatch): Run {
-    const entries = Object.entries(patch).filter(([, value]) => value !== undefined) as [keyof RunPatch, SQLInputValue][];
+    const entries = Object.entries(patch).filter(([, value]) => value !== undefined) as [keyof RunPatch, unknown][];
     if (entries.length > 0) {
       const sets = entries.map(([key]) => `${RUN_COLUMNS[key]} = ?`).join(", ");
-      this.db.prepare(`UPDATE runs SET ${sets} WHERE id = ?`).run(...entries.map(([, value]) => value), id);
+      const values = entries.map(([key, value]): SQLInputValue => {
+        if (key === "phases") return JSON.stringify(value ?? []);
+        if (key === "structuredResult") return value == null ? null : JSON.stringify(value);
+        if (typeof value === "boolean") return value ? 1 : 0;
+        return value as SQLInputValue;
+      });
+      this.db.prepare(`UPDATE runs SET ${sets} WHERE id = ?`).run(...values, id);
     }
     return this.getRun(id)!;
   }

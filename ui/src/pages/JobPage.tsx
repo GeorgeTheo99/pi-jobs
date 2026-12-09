@@ -1,4 +1,4 @@
-import { MessagesSquare, Play, RadioTower, RefreshCw, Trash2 } from "lucide-react";
+import { AlertTriangle, MessagesSquare, Play, RadioTower, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ItemList } from "@/components/Items";
@@ -16,8 +16,10 @@ import {
   type AgentId,
   type Job,
   type JobDraft,
+  type JobPreflightResult,
   type SchedulePreview,
   type WatchResult,
+  type WatchRunRecord,
 } from "@/lib/api";
 import { SCHEDULE_PRESETS, dateTime, describeSchedule, relativeTime } from "@/lib/format";
 import { useNow, usePoll } from "@/lib/usePoll";
@@ -34,7 +36,9 @@ const EMPTY_DRAFT: JobDraft = {
   schedule: "",
   webhookEnabled: false,
   timeoutMinutes: 30,
+  setupCommand: "",
   checkCommand: "",
+  checkTimeoutMinutes: null,
   pushBranch: false,
   catchUp: true,
   retries: 2,
@@ -74,6 +78,12 @@ function JobEditor({ job, onSaved }: { job: Job | null; onSaved: (job: Job) => v
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState<number | null>(null);
+  const [checkingWatch, setCheckingWatch] = useState(false);
+  const [watchBanner, setWatchBanner] = useState<string | null>(null);
+  const [showPayloadBox, setShowPayloadBox] = useState(false);
+  const [manualPayload, setManualPayload] = useState("");
+  const [preflighting, setPreflighting] = useState(false);
+  const [preflight, setPreflight] = useState<JobPreflightResult | null>(null);
   const settings = usePoll(api.settings, null);
 
   const set = <K extends keyof JobDraft>(key: K, value: JobDraft[K]) => {
@@ -91,7 +101,7 @@ function JobEditor({ job, onSaved }: { job: Job | null; onSaved: (job: Job) => v
       // no agent, checks or release: drop anything set while the form was in Agent mode.
       const changes: Partial<JobDraft> =
         draft.kind === "command"
-          ? { ...draft, agent: null, baseRef: "", prompt: "", checkCommand: "", watchCommand: "", pushBranch: false, proposeBeforeApproval: false, shipCommand: "", releaseInstructions: "", verifyCommand: "", promoteInstructions: "", promoteVerifyCommand: "", autoRelease: false }
+          ? { ...draft, agent: null, baseRef: "", prompt: "", setupCommand: "", checkCommand: "", checkTimeoutMinutes: null, watchCommand: "", pushBranch: false, proposeBeforeApproval: false, shipCommand: "", releaseInstructions: "", verifyCommand: "", promoteInstructions: "", promoteVerifyCommand: "", autoRelease: false }
           : { ...draft, command: "", proposeBeforeApproval: draft.approveRuns && draft.proposeBeforeApproval };
       delete changes.enabled;
       const saved = job ? await api.patchJob(job.id, changes) : await api.createJob({ ...draft, ...changes });
@@ -106,13 +116,57 @@ function JobEditor({ job, onSaved }: { job: Job | null; onSaved: (job: Job) => v
     }
   };
 
-  const runNow = async () => {
+  const expectsPayload = Boolean(job && job.kind === "agent" && (job.watchCommand || job.prompt.includes("{{payload}}")));
+
+  const runNow = async (options?: { payload?: string; allowEmptyPayload?: boolean }) => {
     if (!job) return;
+    if (expectsPayload && !options) {
+      setShowPayloadBox((open) => !open);
+      return;
+    }
+    setError(null);
     try {
-      const run = await api.runJob(job.id);
+      const run = await api.runJob(job.id, options);
       navigate(`/runs/${run.id}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const checkWatchNow = async () => {
+    if (!job?.watchCommand) return;
+    setCheckingWatch(true);
+    setError(null);
+    setWatchBanner(null);
+    try {
+      const res = await api.checkWatch(job.id);
+      const refreshed = await api.job(job.id);
+      onSaved(refreshed);
+      if (res.runs.length === 1 && !res.error) {
+        navigate(`/runs/${res.runs[0]!.id}`);
+        return;
+      }
+      if (res.error) setError(res.error);
+      else setWatchBanner(`Watch checked: ${res.runs.length} new item${res.runs.length === 1 ? "" : "s"}, ${res.seen} already seen.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCheckingWatch(false);
+    }
+  };
+
+  const runPreflight = async () => {
+    setPreflighting(true);
+    setError(null);
+    setFields({});
+    try {
+      const res = job ? await api.preflightJob(job.id) : await api.preflightDraft(draft);
+      setPreflight(res);
+    } catch (err) {
+      if (err instanceof ApiError) setFields(err.fields);
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPreflighting(false);
     }
   };
 
@@ -160,14 +214,68 @@ function JobEditor({ job, onSaved }: { job: Job | null; onSaved: (job: Job) => v
                   }
                 />
               </label>
+              {job.watchCommand && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={!job.enabled || checkingWatch}
+                  onClick={() => void checkWatchNow()}
+                >
+                  <RadioTower aria-hidden className="size-3.5" />
+                  {checkingWatch ? "Checking…" : "Check watch"}
+                </button>
+              )}
               <button type="button" className="btn btn-ghost" onClick={() => void runNow()}>
                 <Play aria-hidden className="size-3.5" />
-                Run now
+                {expectsPayload ? "Run with payload…" : "Run now"}
               </button>
             </>
           )
         }
       />
+
+      {job && showPayloadBox && (
+        <div className="mb-6 grid max-w-[760px] gap-3 rounded-[12px] border border-steel/50 bg-inkwell/60 p-4">
+          <div className="text-[13px] text-bone">
+            {job.watchCommand
+              ? "This job normally starts runs from its watch command. Paste a JSON or text payload to test one item manually:"
+              : "This job expects {{payload}} in its instructions. Paste a payload for this manual run:"}
+          </div>
+          <textarea
+            className="field min-h-[88px] resize-y font-mono text-[12px]"
+            placeholder='{"id": "test-1", "title": "Sample item"}'
+            value={manualPayload}
+            onChange={(e) => setManualPayload(e.target.value)}
+          />
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={!manualPayload.trim()}
+              onClick={() => void runNow({ payload: manualPayload })}
+            >
+              <Play aria-hidden className="size-3.5" />
+              Start run with payload
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => void runNow({ allowEmptyPayload: true })}
+            >
+              Run without payload
+            </button>
+            <button type="button" className="btn btn-ghost ml-auto" onClick={() => setShowPayloadBox(false)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {watchBanner && (
+        <p role="status" className="mb-4 max-w-[760px] rounded-[10px] border border-steel/40 bg-inkwell/60 px-3.5 py-2 text-[13px] text-bone">
+          {watchBanner}
+        </p>
+      )}
 
       <div className="grid gap-8">
         {job && <JobItems job={job} />}
@@ -399,9 +507,28 @@ function JobEditor({ job, onSaved }: { job: Job | null; onSaved: (job: Job) => v
           </Section>
 
           <Section title="Limits and checks">
-            <div className={`grid gap-4 ${isCommand ? "sm:grid-cols-[140px_140px]" : "sm:grid-cols-[minmax(0,1fr)_140px_140px]"}`}>
+            {!isCommand && (
+              <Field
+                label="Setup command"
+                error={fields.setupCommand}
+                hint="Optional. Runs in each fresh worktree before the agent starts (for example dependency install or cache link)."
+              >
+                {(p) => (
+                  <input
+                    {...p}
+                    className="field font-mono text-[13px]"
+                    value={draft.setupCommand}
+                    onChange={(e) => set("setupCommand", e.target.value)}
+                    placeholder="npm ci --ignore-scripts --silent"
+                    spellCheck={false}
+                    autoCapitalize="off"
+                  />
+                )}
+              </Field>
+            )}
+            <div className={`grid gap-4 ${isCommand ? "sm:grid-cols-[140px_140px]" : "sm:grid-cols-[minmax(0,1fr)_140px_150px_120px]"}`}>
               {!isCommand && (
-              <Field label="Check command" error={fields.checkCommand} hint="Optional. Runs in the worktree after the agent; a non-zero exit fails the run.">
+              <Field label="Check command" error={fields.checkCommand} hint="Optional. Runs after the agent commits; also exposed as $PI_JOBS_CHECK_COMMAND in releases.">
                 {(p) => (
                   <input
                     {...p}
@@ -411,6 +538,22 @@ function JobEditor({ job, onSaved }: { job: Job | null; onSaved: (job: Job) => v
                     placeholder="npm test"
                     spellCheck={false}
                     autoCapitalize="off"
+                  />
+                )}
+              </Field>
+              )}
+              {!isCommand && (
+              <Field label="Check timeout (min)" error={fields.checkTimeoutMinutes} hint="Separate cap on check (default ≤20m).">
+                {(p) => (
+                  <input
+                    {...p}
+                    type="number"
+                    min={1}
+                    max={1440}
+                    placeholder="20"
+                    className="field tabular-nums"
+                    value={draft.checkTimeoutMinutes ?? ""}
+                    onChange={(e) => set("checkTimeoutMinutes", e.target.value === "" ? null : Number(e.target.value))}
                   />
                 )}
               </Field>
@@ -563,9 +706,31 @@ function JobEditor({ job, onSaved }: { job: Job | null; onSaved: (job: Job) => v
           </Section>
           )}
 
+          {preflight && (
+            <div className="grid gap-1.5 rounded-[12px] border border-steel/40 bg-inkwell/50 p-3.5 text-[13px]">
+              <div className="font-semibold text-bone">
+                {preflight.ok ? "Preflight checks passed" : "Preflight found issues"}
+              </div>
+              <ul className="grid gap-1 text-[12px]">
+                {preflight.steps.map((s) => (
+                  <li
+                    key={s.name}
+                    className={s.status === "passed" ? "text-green" : s.status === "warning" ? "text-amber" : "text-red"}
+                  >
+                    <span className="font-mono">[{s.name}]</span> {s.detail}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           <div className="save-bar flex flex-wrap items-center gap-3">
             <button type="submit" className="btn btn-primary" disabled={saving}>
               {saving ? "Saving…" : job ? "Save changes" : "Create job"}
+            </button>
+            <button type="button" className="btn btn-ghost" disabled={preflighting} onClick={() => void runPreflight()}>
+              <ShieldCheck aria-hidden className="size-3.5" />
+              {preflighting ? "Checking…" : "Preflight check"}
             </button>
             {savedAt && <span className="text-[13px] text-green">Saved</span>}
             {error && <span className="text-[13px] text-red">{error}</span>}
@@ -603,6 +768,16 @@ function JobItems({ job }: { job: Job }) {
     <section className="grid gap-3">
       <p className="text-[13px] text-fog">{facts.join(" · ")}</p>
       {job.watchError && <p className="text-[13px] text-red">Last watch check failed: {job.watchError}</p>}
+      {job.warnings && job.warnings.length > 0 && (
+        <div className="grid gap-1 rounded-[10px] border border-amber/40 bg-amber/10 px-3.5 py-2.5 text-[12px] text-amber">
+          {job.warnings.map((w, idx) => (
+            <div key={idx} className="flex items-start gap-2">
+              <AlertTriangle aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+              <span>{w}</span>
+            </div>
+          ))}
+        </div>
+      )}
       <h2 className="section-label mt-3">Items</h2>
       <ErrorNote error={error} />
       {items === null ? (
@@ -741,17 +916,25 @@ function JobChats({ job }: { job: Job }) {
 function WatchStatus({ job }: { job: Job }) {
   const [checking, setChecking] = useState(false);
   const [result, setResult] = useState<WatchResult | null>(null);
+  const [history, setHistory] = useState<WatchRunRecord[] | null>(job.watchRuns ?? null);
   const [error, setError] = useState<string | null>(null);
   const check = async () => {
     setChecking(true);
     setError(null);
     try {
       setResult(await api.checkWatch(job.id));
+      const watches = await api.jobWatches(job.id);
+      setHistory(watches.runs);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setChecking(false);
     }
+  };
+  const loadHistory = async () => {
+    if (history !== null) return;
+    const watches = await api.jobWatches(job.id).catch(() => ({ runs: [] }));
+    setHistory(watches.runs);
   };
   const problem = error ?? (result ? result.error : job.watchError);
   const summary = result
@@ -771,6 +954,27 @@ function WatchStatus({ job }: { job: Job }) {
         </button>
       </div>
       {problem && <p className="text-[12px] leading-snug text-red">{problem}</p>}
+      <details className="text-[12px] text-fog" onToggle={(e) => (e.currentTarget as HTMLDetailsElement).open && void loadHistory()}>
+        <summary className="cursor-pointer hover:text-bone">Recent watch checks &amp; stderr</summary>
+        <div className="mt-2 grid gap-1.5">
+          {!history || history.length === 0 ? (
+            <span>No watch history recorded yet.</span>
+          ) : (
+            history.slice(0, 6).map((w) => (
+              <div key={w.id} className="rounded-[8px] border border-steel/30 bg-midnight/60 px-2.5 py-1.5">
+                <div className="flex flex-wrap justify-between gap-2">
+                  <span className={w.status === "failed" ? "text-red" : "text-green"}>
+                    {w.status} · {w.startedCount} started, {w.seenCount} seen ({w.durationMs} ms{w.attempts > 1 ? `, ${w.attempts} tries` : ""})
+                  </span>
+                  <span>{dateTime(w.checkedAt)}</span>
+                </div>
+                {w.error && <div className="mt-0.5 text-red">{w.error}</div>}
+                {w.stderr && <pre className="mt-1 max-h-36 overflow-auto font-mono text-[11px] whitespace-pre-wrap text-bone/80">{w.stderr}</pre>}
+              </div>
+            ))
+          )}
+        </div>
+      </details>
     </div>
   );
 }

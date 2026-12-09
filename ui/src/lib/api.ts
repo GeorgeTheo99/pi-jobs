@@ -104,6 +104,50 @@ export const TRIGGER_LABELS: Record<Trigger, string> = {
 
 export type WaitReason = "sleep_settle" | "retry_backoff" | "slot";
 
+export type PhaseName = "setup" | "agent" | "checkpoint" | "check" | "verify" | "push";
+export type PhaseStatus = "running" | "succeeded" | "failed" | "timed_out" | "skipped" | "canceled";
+
+export interface RunPhase {
+  name: PhaseName;
+  status: PhaseStatus;
+  startedAt: string;
+  finishedAt: string | null;
+  exitCode: number | null;
+  logStart: number;
+  logEnd: number | null;
+  error: string | null;
+}
+
+export type FailureKind = "auth" | "config" | "check" | "push" | "release" | "timeout" | "transient";
+
+export interface WatchRunRecord {
+  id: number;
+  jobId: number;
+  status: "succeeded" | "failed";
+  seenCount: number;
+  startedCount: number;
+  attempts: number;
+  durationMs: number;
+  error: string | null;
+  stderr: string | null;
+  checkedAt: string;
+}
+
+export interface PreflightStep {
+  name: "directory" | "repo" | "baseRef" | "agent" | "consistency" | "watch" | "baselineCheck";
+  ok: boolean;
+  status: "passed" | "failed" | "warning" | "skipped";
+  detail: string;
+  durationMs?: number;
+  meta?: Record<string, unknown>;
+}
+
+export interface JobPreflightResult {
+  ok: boolean;
+  warnings: string[];
+  steps: PreflightStep[];
+}
+
 export interface Run {
   id: number;
   jobId: number;
@@ -173,6 +217,10 @@ export interface Run {
   awakeMs?: number | null;
   /** Why autoRelease did not run automatically. */
   autoReleaseNote?: string | null;
+  /** Execution phases recorded for this run. */
+  phases?: RunPhase[];
+  /** Classified failure category when failed or timed out. */
+  failureKind?: FailureKind | null;
   error: string | null;
   createdAt: string;
   startedAt: string | null;
@@ -192,7 +240,9 @@ export interface Job {
   schedule: string | null;
   webhookToken: string | null;
   timeoutMinutes: number;
+  setupCommand?: string | null;
   checkCommand: string | null;
+  checkTimeoutMinutes?: number | null;
   pushBranch: boolean;
   catchUp: boolean;
   retries: number;
@@ -215,12 +265,17 @@ export interface Job {
   lastFiredAt: string | null;
   watchCheckedAt: string | null;
   watchError: string | null;
+  watchFailures?: number;
   createdAt: string;
   updatedAt: string;
   effectiveAgent: AgentId;
   nextRunAt: string | null;
   lastRun: Run | null;
   webhookPath: string;
+  /** Static consistency warnings (e.g. releaseInstructions test drift from checkCommand). */
+  warnings?: string[];
+  /** Recent watch check history (on single-job responses). */
+  watchRuns?: WatchRunRecord[];
   /** Chats connected to this job (only on single-job responses). */
   chats?: RelatedChat[];
 }
@@ -236,7 +291,9 @@ export interface JobDraft {
   schedule: string;
   webhookEnabled: boolean;
   timeoutMinutes: number;
+  setupCommand: string;
   checkCommand: string;
+  checkTimeoutMinutes: number | null;
   pushBranch: boolean;
   catchUp: boolean;
   retries: number;
@@ -500,8 +557,15 @@ export const api = {
   /** Changes only the given fields. */
   patchJob: (id: number, changes: Partial<JobDraft>) => request<Job>("PATCH", `/api/jobs/${id}`, changes),
   deleteJob: (id: number) => request<{ ok: true }>("DELETE", `/api/jobs/${id}`),
-  runJob: (id: number) => request<Run>("POST", `/api/jobs/${id}/run`),
+  runJob: (id: number, options?: { payload?: string; allowEmptyPayload?: boolean }) =>
+    request<Run>("POST", `/api/jobs/${id}/run`, options ?? {}),
   checkWatch: (id: number) => request<WatchResult>("POST", `/api/jobs/${id}/watch`),
+  jobWatches: (id: number, includeLog = false) =>
+    request<{ runs: WatchRunRecord[]; log?: string }>("GET", `/api/jobs/${id}/watches${includeLog ? "?log=1" : ""}`),
+  preflightJob: (id: number, options: { checkWatch?: boolean; runCheck?: boolean } = {}) =>
+    request<JobPreflightResult>("POST", `/api/jobs/${id}/preflight`, options),
+  preflightDraft: (draft: JobDraft, options: { checkWatch?: boolean; runCheck?: boolean } = {}) =>
+    request<JobPreflightResult>("POST", "/api/jobs/preflight", { job: draft, ...options }),
   rotateToken: (id: number) => request<Job>("POST", `/api/jobs/${id}/webhook-token`),
   runs: (jobId?: number, limit = 100) =>
     request<Run[]>("GET", `/api/runs?limit=${limit}${jobId === undefined ? "" : `&jobId=${jobId}`}`),
@@ -588,7 +652,9 @@ export function jobToDraft(job: Job): JobDraft {
     schedule: job.schedule ?? "",
     webhookEnabled: job.webhookToken !== null,
     timeoutMinutes: job.timeoutMinutes,
+    setupCommand: job.setupCommand ?? "",
     checkCommand: job.checkCommand ?? "",
+    checkTimeoutMinutes: job.checkTimeoutMinutes ?? null,
     pushBranch: job.pushBranch,
     catchUp: job.catchUp,
     retries: job.retries,
