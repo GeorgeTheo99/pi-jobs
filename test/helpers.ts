@@ -92,7 +92,7 @@ export function fakePiLauncher(root: string): { pi: string; calls: string } {
       `  "claude --version") exit 1;;`,
       "esac",
       `echo "$1 $2" >> '${calls}'`,
-      "shift; [ \"$1\" = --session-id ] && shift 2; [ \"$1\" = -p ] && shift",
+      "shift; [ \"$1\" = --session-id ] && shift 2; [ \"$1\" = --mode ] && shift 2; [ \"$1\" = -p ] && shift",
       `exec '${process.execPath}' '${FAKE_AGENT}' edit "$1"`,
       "",
     ].join("\n"),

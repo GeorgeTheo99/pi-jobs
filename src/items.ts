@@ -1,6 +1,7 @@
 import type { RepoState } from "./changes.ts";
 import { ACTIVE_STATUSES, NON_WORK_MODES, RELEASE_MODES, type Job, type Run, type Store } from "./store.ts";
 import { RELEASABLE_VERDICTS, explicitVerdict, extractFailureReason, extractFixCommand, parseVerdict, summaryHeadline, summaryVerdict, type Verdict } from "./report.ts";
+import type { LiveStatus } from "./stream.ts";
 
 /**
  * Why a run that succeeded with changes isn't released automatically, or null when it is: its check
@@ -45,13 +46,15 @@ export type RunView = Run & {
   fixCommand: string | null;
   /** Why a currently queued run has not started yet; null when not queued. */
   waitReason: WaitReason | null;
+  /** Live in-memory progress snapshot while the run is actively executing; null/omitted otherwise. */
+  live?: LiveStatus | null;
 };
 
 /** Whether a persisted error string is only the generic exit-code placeholder, so an extracted cause is more informative. */
 const isGenericExitError = (error: string | null) =>
   !error || /^The (?:command|release script) exited with (?:code \d+|a signal)$/.test(error);
 
-export function runView(run: Run, merged: boolean, waitReason: WaitReason | null = null): RunView {
+export function runView(run: Run, merged: boolean, waitReason: WaitReason | null = null, live: LiveStatus | null = null): RunView {
   const failed = run.status === "failed" || run.status === "timed_out";
   const extracted = failed ? extractFailureReason(run.summary) : null;
   const failureSummary = failed
@@ -71,12 +74,13 @@ export function runView(run: Run, merged: boolean, waitReason: WaitReason | null
     failureSummary,
     fixCommand,
     waitReason,
+    ...(live ? { live } : {}),
   };
 }
 
 /** A run for lists: the report itself left out (its headline, verdict line, failure summary and verdict stay). */
-export function listRunView(run: Run, merged: boolean, waitReason: WaitReason | null = null): Omit<RunView, "summary"> {
-  const { summary: _summary, ...view } = runView(run, merged, waitReason);
+export function listRunView(run: Run, merged: boolean, waitReason: WaitReason | null = null, live: LiveStatus | null = null): Omit<RunView, "summary"> {
+  const { summary: _summary, ...view } = runView(run, merged, waitReason, live);
   return view;
 }
 
@@ -200,13 +204,14 @@ export async function listItems(
   repos: Pick<RepoState, "mergedRuns">,
   jobId?: number,
   waitReasonOf?: (run: Run) => WaitReason | null,
+  liveStatusOf?: (run: Run) => LiveStatus | null,
 ): Promise<ItemView<ListedRun>[]> {
   const ids = store.itemIds({ jobId, limit: 500 });
   const runs = store.runsOfItems(ids);
   const merged = await repos.mergedRuns(runs);
   const byItem = new Map<number, ListedRun[]>();
   for (const run of runs) {
-    byItem.set(run.itemId, [...(byItem.get(run.itemId) ?? []), listRunView(run, merged.has(run.id), waitReasonOf?.(run) ?? null)]);
+    byItem.set(run.itemId, [...(byItem.get(run.itemId) ?? []), listRunView(run, merged.has(run.id), waitReasonOf?.(run) ?? null, liveStatusOf?.(run) ?? null)]);
   }
   const succeeded = store.succeededItems();
   return ids.flatMap((id) => {

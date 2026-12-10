@@ -4,7 +4,7 @@ import { appendFileSync, mkdirSync } from "node:fs";
 import { rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { MAX_ACTIONS, actionHelp, planAction } from "./actions.ts";
-import { agentCommand, buildArgv, piModelOf, supportsSessions, withSession } from "./agents.ts";
+import { agentCommand, buildArgv, piModelOf, supportsSessions, withLiveStream, withSession, type StreamProtocol } from "./agents.ts";
 import { awakeTimeout } from "./awake.ts";
 import type { RepoState } from "./changes.ts";
 import { WAITING_STATES, listItems, type ItemView, type ListedRun } from "./items.ts";
@@ -14,6 +14,7 @@ import { PI_NEW_SESSION } from "./prompt.ts";
 import { summarizePayload } from "./report.ts";
 import { jobConsistencyWarnings } from "./result.ts";
 import type { Chat, ChatAction, ChatTurn, Job, Run, Store } from "./store.ts";
+import { LiveTracker, StreamParser, type LiveStatus } from "./stream.ts";
 
 /** How long one reply may take. */
 export const TURN_TIMEOUT_MS = 15 * 60_000;
@@ -418,6 +419,7 @@ export class ChatRunner extends EventEmitter<{ finished: [ChatTurn] }> {
   private readonly piModels: PiModels;
   private readonly repos: ChatRunnerOptions["repos"];
   private readonly active = new Map<number, ActiveTurn>();
+  private readonly live = new Map<number, LiveTracker>();
   private readonly executions = new Set<Promise<void>>();
   readonly dir: string;
   readonly logDir: string;
@@ -447,6 +449,11 @@ export class ChatRunner extends EventEmitter<{ finished: [ChatTurn] }> {
 
   isBusy(chatId: number): boolean {
     return [...this.active.values()].some((turn) => turn.chatId === chatId);
+  }
+
+  /** In-memory live progress snapshot for a currently running chat turn, or null. */
+  liveStatus(turnId: number): LiveStatus | null {
+    return this.live.get(turnId)?.snapshot() ?? null;
   }
 
   /** Starts the agent's reply to a new message. */
@@ -494,6 +501,12 @@ export class ChatRunner extends EventEmitter<{ finished: [ChatTurn] }> {
 
   private async execute(chat: Chat, turn: ChatTurn, active: ActiveTurn): Promise<void> {
     const timer = awakeTimeout(() => this.stop(active, "timed_out"), this.turnTimeoutMs);
+    const hasFolderAccessInit = chat.allowedDirs.length > 0;
+    const isDirInit = chat.mode === "directory" && hasFolderAccessInit;
+    const tracker = new LiveTracker("agent", hasFolderAccessInit ? "Starting agent…" : "Thinking…", {
+      hideActionsFence: !isDirInit,
+    });
+    this.live.set(turn.id, tracker);
     try {
       const allowedDirs = chat.allowedDirs;
       const hasFolderAccess = allowedDirs.length > 0;
@@ -534,8 +547,8 @@ export class ChatRunner extends EventEmitter<{ finished: [ChatTurn] }> {
         const state = buildState(this.store, chat, this.logDir, this.nextRun, await this.piModels.list(), items);
         prompt = buildChatPrompt({ chat, turn, earlier, state, resumed });
       }
-      const argv = withSession(buildArgv(command, prompt), sessionId);
-      const { exitCode, stdout } = await this.spawnAgent(turn.id, active, argv, cwd, isDirectorySession, hasFolderAccess);
+      const { argv, protocol } = withLiveStream(withSession(buildArgv(command, prompt), sessionId));
+      const { exitCode, stdout, streamError } = await this.spawnAgent(turn.id, active, argv, cwd, isDirectorySession, hasFolderAccess, protocol, tracker);
       const parsed = isDirectorySession ? { reply: parseDirectoryReply(stdout), proposals: null, error: null } : parseReply(stdout);
       const ok = exitCode === 0 && !active.stopReason;
       const actions = ok && parsed.proposals ? parsed.proposals.map((proposal) => planAction(proposal, this.store)) : [];
@@ -548,11 +561,12 @@ export class ChatRunner extends EventEmitter<{ finished: [ChatTurn] }> {
             ? "The server stopped while the agent was replying"
             : active.stopReason === "canceled"
               ? null
-              : `The agent exited with ${exitCode === null ? "a signal" : `code ${exitCode}`}`;
+              : streamError ?? `The agent exited with ${exitCode === null ? "a signal" : `code ${exitCode}`}`;
       this.finish(turn.id, { reply: parsed.reply || null, actions, status, error, exitCode, sessionId });
     } catch (error) {
       this.finish(turn.id, { status: "failed", error: (error as Error).message.split("\n")[0] ?? "The agent couldn't start" });
     } finally {
+      this.live.delete(turn.id);
       timer.clear();
     }
   }
@@ -571,10 +585,19 @@ export class ChatRunner extends EventEmitter<{ finished: [ChatTurn] }> {
     cwd: string,
     isDirectorySession: boolean,
     hasFolderAccess: boolean,
-  ): Promise<{ exitCode: number | null; stdout: string }> {
+    protocol: StreamProtocol,
+    tracker: LiveTracker,
+  ): Promise<{ exitCode: number | null; stdout: string; streamError: string | null }> {
     const log = this.logPath(turnId);
     const token = randomUUID();
-    let stdout = "";
+    let plainStdout = "";
+    const parser = new StreamParser({
+      protocol,
+      tracker,
+      cwd,
+      onNote: (message) => appendFileSync(log, `[pi-jobs ${new Date().toISOString()}] ${message}\n`, { mode: 0o600 }),
+      onPlainText: (text) => appendFileSync(log, text, { mode: 0o600 }),
+    });
     const env: NodeJS.ProcessEnv = {
       ...this.env,
       PI_JOBS_CHAT_ID: String(active.chatId),
@@ -589,7 +612,7 @@ export class ChatRunner extends EventEmitter<{ finished: [ChatTurn] }> {
             PI_JOBS_RUN_ID: `chat-turn-${turnId}`,
           }),
     };
-    const exitCode = await runInGroup(active, {
+    const rawCode = await runInGroup(active, {
       argv,
       cwd,
       env,
@@ -601,12 +624,26 @@ export class ChatRunner extends EventEmitter<{ finished: [ChatTurn] }> {
         // Stopped before the agent started: end it at once.
         if (active.stopReason) signalGroup(child.pid, "SIGKILL");
         child.stdout!.on("data", (chunk: Buffer) => {
-          if (stdout.length < MAX_REPLY) stdout += chunk.toString("utf8");
-          appendFileSync(log, chunk, { mode: 0o600 });
+          const text = chunk.toString("utf8");
+          if (plainStdout.length < MAX_REPLY) plainStdout += text;
+          parser.pushStdout(text);
         });
-        child.stderr!.on("data", (chunk: Buffer) => appendFileSync(log, chunk, { mode: 0o600 }));
+        child.stderr!.on("data", (chunk: Buffer) => parser.pushStderr(chunk.toString("utf8")));
       },
     });
-    return { exitCode, stdout };
+    const streamResult = parser.finish();
+    if (streamResult.structured) {
+      if (streamResult.finalText) {
+        appendFileSync(log, `${streamResult.finalText}\n`, { mode: 0o600 });
+      }
+      if (streamResult.errorMessage) {
+        if (!streamResult.finalText.includes(streamResult.errorMessage)) {
+          appendFileSync(log, `${streamResult.errorMessage}\n`, { mode: 0o600 });
+        }
+        return { exitCode: rawCode === 0 ? 1 : rawCode, stdout: streamResult.finalText.slice(0, MAX_REPLY), streamError: streamResult.errorMessage };
+      }
+      return { exitCode: rawCode, stdout: streamResult.finalText.slice(0, MAX_REPLY), streamError: null };
+    }
+    return { exitCode: rawCode, stdout: plainStdout, streamError: null };
   }
 }

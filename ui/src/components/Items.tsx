@@ -96,6 +96,10 @@ function ItemMeta({ item, job, now }: { item: Item; job: Job | undefined; now: n
 /** A compact, linked row for an item. */
 export function ItemRow({ item, job }: { item: Item; job: Job | undefined }) {
   const now = useNow(30_000);
+  const liveHeadline =
+    item.state === "running"
+      ? item.runs.find((r) => r.status === "running")?.live?.headline ?? null
+      : null;
   return (
     <li>
       <Link
@@ -107,6 +111,7 @@ export function ItemRow({ item, job }: { item: Item; job: Job | undefined }) {
         </span>
         <span className="grid min-w-0 gap-1">
           <span className="line-clamp-2 text-[14px] leading-snug font-semibold text-bone sm:truncate">{itemTitle(item, job?.name)}</span>
+          {liveHeadline && <span className="truncate font-mono text-[12px] text-amber/90">{liveHeadline}</span>}
           <ItemMeta item={item} job={job} now={now} />
         </span>
         <ChevronRight aria-hidden className="size-4 text-fog" />

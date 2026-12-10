@@ -2,10 +2,12 @@ import { Check, LoaderCircle, RefreshCw, Sparkles } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { AgentSelect } from "@/components/AgentSelect";
+import { LiveActivity } from "@/components/LiveActivity";
 import { Markdown } from "@/components/Markdown";
 import { Disclosure } from "@/components/ui";
 import { agentLabel, isActive, type AgentId, type Job, type Run } from "@/lib/api";
 import { duration, repoName, summarizePayload } from "@/lib/format";
+import { useNow } from "@/lib/usePoll";
 
 const APPROVAL_REASONS: Partial<Record<Run["trigger"], string>> = {
   watch: "The job's watch found a new item.",
@@ -35,6 +37,7 @@ export function Approval({
   const paused = job?.enabled === false;
   const isCommand = run.mode === "command" || job?.kind === "command";
   const proposalRunning = proposal !== null && isActive(proposal.status);
+  const now = useNow(proposalRunning ? 1000 : 30_000);
   const proposalReady = proposal !== null && proposal.status === "succeeded" && Boolean(proposal.summary?.trim());
   const proposalFailed = proposal !== null && (proposal.status === "failed" || proposal.status === "timed_out");
   const [note, setNote] = useState("");
@@ -103,16 +106,27 @@ export function Approval({
       </div>
 
       {proposalRunning && proposal && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-amber/40 bg-amber/10 px-4 py-3 text-[13.5px]">
-          <span className="flex items-center gap-2 font-semibold text-amber">
-            <LoaderCircle aria-hidden className="size-4 animate-spin motion-reduce:animate-none" />
-            {proposal.status === "queued"
-              ? "Queued for read-only review & proposal…"
-              : "Taking a read-only first look, to say what it would do here and why…"}
-          </span>
-          <Link to={`/runs/${proposal.id}`} className="text-[12.5px] font-semibold text-bone underline hover:text-amber">
-            Watch log #{proposal.id}
-          </Link>
+        <div className="grid gap-2.5 rounded-[12px] border border-amber/40 bg-amber/10 px-4 py-3 text-[13.5px]">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span className="flex items-center gap-2 font-semibold text-amber">
+              <LoaderCircle aria-hidden className="size-4 animate-spin motion-reduce:animate-none" />
+              {proposal.status === "queued"
+                ? "Queued for read-only review & proposal…"
+                : "Taking a read-only first look, to say what it would do here and why…"}
+            </span>
+            <Link to={`/runs/${proposal.id}`} className="text-[12.5px] font-semibold text-bone underline hover:text-amber">
+              Watch log #{proposal.id}
+            </Link>
+          </div>
+          {proposal.status === "running" && proposal.live && (
+            <LiveActivity
+              live={proposal.live}
+              phases={proposal.phases}
+              fallback="Reviewing item…"
+              compact
+              now={now}
+            />
+          )}
         </div>
       )}
 

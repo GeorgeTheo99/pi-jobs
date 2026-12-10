@@ -840,14 +840,15 @@ test("a triaged waiting run can switch from pi:claude to pi:agy neon before star
       `  "models --json") echo '${listed}'; exit 0;;`,
       '  "claude --version") exit 0;;',
       "esac",
-      'if [ "$1" = "agy" ] && [ "$2" != "--session-id" ] && [ "$2" != "-p" ]; then',
-      `  echo "$1|$2|$3|$5" >> '${callsFile}'`,
+      'if [ "$1" = "agy" ] && [ "$2" != "--session-id" ] && [ "$2" != "--mode" ] && [ "$2" != "-p" ]; then',
+      `  echo "$1|$2|$3|$5|$6|$7" >> '${callsFile}'`,
       "  shift 2",
       "else",
-      `  echo "$1|$2|$4" >> '${callsFile}'`,
+      `  echo "$1|$2|$4|$5|$6" >> '${callsFile}'`,
       "  shift 1",
       "fi",
       '[ "$1" = "--session-id" ] && shift 2',
+      '[ "$1" = "--mode" ] && shift 2',
       '[ "$1" = "-p" ] && shift 1',
       `exec '${process.execPath}' '${FAKE_AGENT}' noop "$1"`,
       "",
@@ -930,9 +931,143 @@ test("a triaged waiting run can switch from pi:claude to pi:agy neon before star
 
   const calls = readFileSync(callsFile, "utf8").trim().split("\n");
   assert.deepEqual(calls, [
-    "claude|--session-id|-p",
-    "agy|neon|--session-id|-p",
-    "agy|neon|--session-id|-p",
-    "agy|neon|--session-id|-p",
+    "claude|--session-id|--mode|json|-p",
+    "agy|neon|--session-id|--mode|json|-p",
+    "agy|neon|--session-id|--mode|json|-p",
+    "agy|neon|--session-id|--mode|json|-p",
   ]);
+});
+
+test("running jobs and chats expose live activity mid-run and show the agent report while check runs", async (t) => {
+  const app = await startApp(t);
+  const bin = path.join(app.root, "bin-stream");
+  const gate = path.join(app.root, "release-gate");
+  const checkGate = path.join(app.root, "check-gate");
+  mkdirSync(bin, { recursive: true });
+  const piBin = path.join(bin, "pi");
+  writeFileSync(
+    piBin,
+    `#!${process.execPath}
+import { existsSync, writeFileSync } from "node:fs";
+const args = process.argv.slice(2);
+if (args[0] === "models") process.exit(1);
+const waitFor = (file) => new Promise((resolve) => {
+  const timer = setInterval(() => { if (existsSync(file)) { clearInterval(timer); resolve(); } }, 25);
+});
+const emit = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+emit({ type: "session", id: "s1" });
+emit({ type: "turn_start" });
+emit({ type: "message_start", message: { role: "assistant", content: [] } });
+emit({ type: "message_update", assistantMessageEvent: { type: "thinking_start" } });
+emit({ type: "message_update", assistantMessageEvent: { type: "thinking_delta", delta: "**Inspecting failing test**\\nChecking app behavior." } });
+emit({ type: "tool_execution_start", toolCallId: "t1", toolName: "bash", args: { command: "npm test" } });
+await waitFor(${JSON.stringify(gate)});
+emit({ type: "tool_execution_end", toolCallId: "t1", toolName: "bash", isError: false, result: { content: [{ type: "text", text: "ok" }] } });
+writeFileSync("stream-change.txt", "updated\\n");
+const finalText = "Fixed the streaming bug.\\n\\nVerdict: fixed";
+emit({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: finalText } });
+emit({ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: finalText }] } });
+`,
+  );
+  chmodSync(piBin, 0o755);
+
+  const settings = app.store.getSettings();
+  settings.agents.pi!.command = `${piBin} -p {prompt}`;
+  app.store.saveSettings(settings);
+
+  const created = await app.call("POST", "/api/jobs", {
+    name: "Live visibility job",
+    repoPath: app.repo,
+    baseRef: "main",
+    prompt: "Fix the bug",
+    checkCommand: `echo "running check suite"; while [ ! -f ${JSON.stringify(checkGate)} ]; do sleep 0.05; done; echo "all tests passed"`,
+  });
+  assert.equal(created.status, 201);
+  const started = await app.call("POST", `/api/jobs/${created.json.id}/run`, {});
+  assert.equal(started.status, 200);
+  const runId = started.json.id as number;
+
+  // Poll until the agent has emitted its live tool execution event.
+  let duringAgent: { live?: { phase: string; headline: string; toolCount: number; entries: { kind: string; label: string; status: string }[] } } | null = null;
+  for (let i = 0; i < 80; i++) {
+    const item = (await app.call("GET", `/api/runs/${runId}/item`)).json;
+    const active = item.runs[0];
+    if (active?.live?.toolCount === 1) {
+      duringAgent = active;
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.ok(duringAgent?.live, "expected live status while agent is running");
+  assert.equal(duringAgent.live.phase, "agent");
+  assert.equal(duringAgent.live.headline, "Running: npm test");
+  assert.equal(duringAgent.live.toolCount, 1);
+  assert.ok(duringAgent.live.entries.some((e) => e.kind === "thought" && e.label === "Inspecting failing test"));
+  assert.ok(duringAgent.live.entries.some((e) => e.kind === "tool" && e.label === "Running: npm test" && e.status === "running"));
+
+  // Let the agent finish; it should move into `check` with its completed report ALREADY saved on the run.
+  writeFileSync(gate, "go\n");
+  let duringCheck: { status: string; summary?: string; live?: { phase: string; preview: string; previewKind: string } } | null = null;
+  for (let i = 0; i < 80; i++) {
+    const item = (await app.call("GET", `/api/runs/${runId}/item`)).json;
+    const active = item.runs[0];
+    if (active?.live?.phase === "check" && active.live.preview.includes("running check suite")) {
+      duringCheck = active;
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.ok(duringCheck, "expected live check phase status");
+  assert.equal(duringCheck.status, "running");
+  assert.match(duringCheck.summary ?? "", /Fixed the streaming bug/);
+  assert.equal(duringCheck.live?.previewKind, "terminal");
+  assert.match(duringCheck.live?.preview ?? "", /running check suite/);
+
+  writeFileSync(checkGate, "done\n");
+  const finished = await waitForFinish(app.runner, runId);
+  assert.equal(finished.status, "succeeded", finished.error ?? "");
+  assert.match(finished.summary ?? "", /Fixed the streaming bug/);
+  const afterItem = (await app.call("GET", `/api/runs/${runId}/item`)).json;
+  assert.equal(afterItem.runs[0].live, undefined, "finished runs omit live status");
+
+  // Chats also stream live status on running turns and settle with the clean reply.
+  const chatGate = path.join(app.root, "chat-gate");
+  writeFileSync(
+    piBin,
+    `#!${process.execPath}
+import { existsSync } from "node:fs";
+const args = process.argv.slice(2);
+if (args[0] === "models") process.exit(1);
+const waitFor = (file) => new Promise((resolve) => {
+  const timer = setInterval(() => { if (existsSync(file)) { clearInterval(timer); resolve(); } }, 25);
+});
+const emit = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+emit({ type: "session", id: "c1" });
+emit({ type: "tool_execution_start", toolCallId: "ct1", toolName: "read", args: { path: "README.md" } });
+await waitFor(${JSON.stringify(chatGate)});
+emit({ type: "tool_execution_end", toolCallId: "ct1", toolName: "read", isError: false });
+emit({ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Looks healthy." }] } });
+`,
+  );
+  chmodSync(piBin, 0o755);
+  const chatStarted = await app.call("POST", "/api/chats", { message: "Check status" });
+  assert.equal(chatStarted.status, 200);
+  const chatId = chatStarted.json.id as number;
+  let chatDuring: { live?: { headline: string; toolCount: number } } | null = null;
+  for (let i = 0; i < 80; i++) {
+    const loaded = (await app.call("GET", `/api/chats/${chatId}`)).json;
+    if (loaded.turns?.[0]?.live?.toolCount === 1) {
+      chatDuring = loaded.turns[0];
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.ok(chatDuring?.live, "expected live status while chat turn is running");
+  assert.equal(chatDuring.live.headline, "Reading README.md");
+  writeFileSync(chatGate, "go\n");
+  await new Promise<void>((resolve) => app.chats.once("finished", () => resolve()));
+  const chatAfter = (await app.call("GET", `/api/chats/${chatId}`)).json;
+  assert.equal(chatAfter.turns[0].status, "succeeded");
+  assert.equal(chatAfter.turns[0].reply, "Looks healthy.");
+  assert.equal(chatAfter.turns[0].live, undefined);
 });

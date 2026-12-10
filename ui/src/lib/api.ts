@@ -118,6 +118,24 @@ export interface RunPhase {
   error: string | null;
 }
 
+export interface LiveActivityEntry {
+  kind: "tool" | "thought" | "text" | "status" | "phase";
+  label: string;
+  detail?: string;
+  status: "running" | "done" | "error";
+  at: string;
+}
+
+export interface LiveStatus {
+  phase: string;
+  headline: string;
+  entries: LiveActivityEntry[];
+  preview: string;
+  previewKind: "markdown" | "terminal";
+  toolCount: number;
+  updatedAt: string;
+}
+
 export type FailureKind = "auth" | "config" | "check" | "push" | "release" | "timeout" | "transient";
 
 export interface WatchRunRecord {
@@ -191,6 +209,8 @@ export interface Run {
   fixCommand?: string | null;
   /** Why a currently queued run has not started yet. */
   waitReason?: WaitReason | null;
+  /** Live in-memory progress snapshot while the run is actively executing. */
+  live?: LiveStatus | null;
   repliedAt: string | null;
   closedAt: string | null;
   branch: string | null;
@@ -348,6 +368,8 @@ export interface ChatTurn {
   createdAt: string;
   startedAt: string | null;
   finishedAt: string | null;
+  /** Live in-memory progress snapshot while this chat turn is actively executing. */
+  live?: LiveStatus | null;
 }
 
 export interface Chat {

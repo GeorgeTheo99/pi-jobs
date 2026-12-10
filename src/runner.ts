@@ -4,7 +4,7 @@ import { EventEmitter } from "node:events";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { readFile, rm, rmdir, stat } from "node:fs/promises";
-import { agentCommand, buildArgv, commandProgram, piModelOf, resolveExecutable, supportsSessions, withSession } from "./agents.ts";
+import { agentCommand, buildArgv, commandProgram, piModelOf, resolveExecutable, supportsSessions, withLiveStream, withSession, type StreamProtocol } from "./agents.ts";
 import { RepoState } from "./changes.ts";
 import { PiModels } from "./models.ts";
 import { NETWORK_TIMEOUT_MS, REMOTE, baseBranch, git, isFetchableBranch, isGitRepo, resolvesToCommit } from "./git.ts";
@@ -25,6 +25,7 @@ import {
   type StructuredRunResult,
 } from "./result.ts";
 import { ACTIVE_STATUSES, INTERRUPTED, NON_WORK_MODES, RELEASE_MODES, WAITING_STATUSES, type Job, type JobInput, type Run, type RunMode, type RunStatus, type Store, type Trigger } from "./store.ts";
+import { LiveTracker, StreamParser, type LiveStatus } from "./stream.ts";
 import { WATCH_TIMEOUT_MS, executeWatchCommand, parseWatchOutput, type WatchResult } from "./watch.ts";
 
 /** Webhook bursts beyond this many queued runs per job are rejected. */
@@ -166,6 +167,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
   private readonly watchRetries: number;
   private readonly watchRetryDelayMs: number;
   private readonly active = new Map<number, ActiveRun>();
+  private readonly live = new Map<number, LiveTracker>();
   private readonly executions = new Set<Promise<void>>();
   private stopping = false;
   private readonly wakefulness: Wakefulness;
@@ -296,6 +298,11 @@ export class Runner extends EventEmitter<RunnerEvents> {
   /** How long the runner is currently holding scheduled/watch runs to let the Mac stay awake after sleep (0 when awake). */
   settlesInMs(): number {
     return this.wakefulness.settlesIn();
+  }
+
+  /** In-memory live progress snapshot for an actively executing run, or null when not running. */
+  liveStatus(runId: number): LiveStatus | null {
+    return this.live.get(runId)?.snapshot() ?? null;
   }
 
   /** Why a currently queued run has not started yet, or null if it is not queued. */
@@ -876,13 +883,15 @@ export class Runner extends EventEmitter<RunnerEvents> {
     let branch: string | null = null;
     let baseCommit: string | null = null;
     const resultFile = this.resultPath(run.id);
+    const tracker = new LiveTracker("prepare", run.mode === "command" ? "Starting command…" : "Preparing workspace…");
+    this.live.set(run.id, tracker);
     try {
       if (run.mode === "command") {
-        await this.executeCommand(job, run, active, () => timeoutError, () => Math.round(timer.elapsedAwakeMs()));
+        await this.executeCommand(job, run, active, tracker, () => timeoutError, () => Math.round(timer.elapsedAwakeMs()));
         return;
       }
       if (run.mode === "ship") {
-        await this.executeReleaseScript(job, run, active, () => timeoutError, () => Math.round(timer.elapsedAwakeMs()));
+        await this.executeReleaseScript(job, run, active, tracker, () => timeoutError, () => Math.round(timer.elapsedAwakeMs()));
         return;
       }
       const ask = run.mode === "ask";
@@ -917,8 +926,9 @@ export class Runner extends EventEmitter<RunnerEvents> {
       // Optional worktree bootstrap (`setupCommand`) runs before the agent so dependencies are ready cleanly.
       if (job.setupCommand && !readOnly && !active.stopReason) {
         this.note(run.id, `Running setup: ${job.setupCommand}`);
+        tracker.setPhase("setup", "Running setup…", "terminal");
         const setupPhase = beginPhase("setup");
-        const setupCode = await this.runProcess(run.id, active, ["/bin/sh", "-c", job.setupCommand], worktree);
+        const setupCode = await this.runProcess(run.id, active, ["/bin/sh", "-c", job.setupCommand], worktree, {}, { tracker });
         const setupOut = this.slicePhaseText(run.id, setupPhase.logStart, logSize());
         if (setupCode !== 0 || active.stopReason) {
           const setupReason = extractFailureReason(setupOut);
@@ -974,7 +984,8 @@ export class Runner extends EventEmitter<RunnerEvents> {
           proposal: earlierProposal,
           alsoOpen: run.followUpOf === null || propose ? this.alsoOpen(run) : [],
         });
-        const argv = withSession(buildArgv(command, prompt), session.id);
+        const sessionArgv = withSession(buildArgv(command, prompt), session.id);
+        const { argv, protocol } = withLiveStream(sessionArgv);
         const extraEnv: Record<string, string> = {
           PI_JOBS_RESULT_FILE: resultFile,
           ...(job.checkCommand ? { PI_JOBS_CHECK_COMMAND: job.checkCommand } : {}),
@@ -982,8 +993,13 @@ export class Runner extends EventEmitter<RunnerEvents> {
           ...(release ? releaseEnv(job, run, baseCommit, head?.branch ?? null) : {}),
         };
         this.note(run.id, `Starting ${run.agent}: ${command}${session.id ? ` (${session.resumed ? "resuming" : "new"} session ${session.id})` : ""}`);
+        tracker.setPhase(
+          "agent",
+          release ? (production ? "Promoting…" : "Releasing…") : propose ? "Reviewing item…" : "Starting agent…",
+          protocol === "text" ? "terminal" : "markdown",
+        );
         agentPhase = beginPhase("agent");
-        exitCode = await this.runProcess(run.id, active, argv, worktree, extraEnv);
+        exitCode = await this.runProcess(run.id, active, argv, worktree, extraEnv, { protocol, tracker });
         endPhase(
           agentPhase,
           active.stopReason === "timed_out"
@@ -1009,6 +1025,10 @@ export class Runner extends EventEmitter<RunnerEvents> {
 
       const agentPhaseText = agentPhase ? this.slicePhaseText(run.id, agentPhase.logStart, agentPhase.logEnd ?? logSize()) : this.readSummary(run.id);
       const summaryText = structuredResult?.summary ?? (agentPhaseText.length > MAX_SUMMARY ? agentPhaseText.slice(-MAX_SUMMARY) : agentPhaseText);
+      if (!readOnly && summaryText) {
+        // Persist the agent's report before check/verify/push so the UI can show it immediately while remaining phases run.
+        this.store.updateRun(run.id, { summary: summaryText });
+      }
 
       if (readOnly) {
         await this.removeWorktree(job, worktree);
@@ -1052,6 +1072,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       // (1) a hung or failing check never loses completed agent work,
       // (2) pre-push / git-diff check hooks inspect the committed branch cleanly, and
       // (3) caches or build outputs generated by `checkCommand` itself never get swept into `git add -A`.
+      tracker.setPhase("checkpoint", "Committing changes…", "terminal");
       const checkpointPhase = beginPhase("checkpoint");
       const committed = await this.commitChanges(job, run, worktree, baseCommit);
       const { headCommit } = committed;
@@ -1069,6 +1090,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       if (job.checkCommand && !release && exitCode === 0 && !active.stopReason) {
         if (committed.commits > 0) {
           this.note(run.id, `Running check: ${job.checkCommand}`);
+          tracker.setPhase("check", "Running check…", "terminal");
           const checkPhase = beginPhase("check");
           const checkLimitMinutes = job.checkTimeoutMinutes ?? Math.min(job.timeoutMinutes, DEFAULT_MAX_CHECK_MINUTES);
           const checkBudgetMs = this.checkTimeoutOverrideMs ?? checkLimitMinutes * 60_000;
@@ -1082,7 +1104,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
           let checkCode: number | null = null;
           try {
             if (!checkTimedOut) {
-              checkCode = await this.runProcess(run.id, active, ["/bin/sh", "-c", job.checkCommand], worktree);
+              checkCode = await this.runProcess(run.id, active, ["/bin/sh", "-c", job.checkCommand], worktree, {}, { tracker });
             }
           } finally {
             totalAwakeMs += Math.round(checkTimer.elapsedAwakeMs());
@@ -1116,8 +1138,9 @@ export class Runner extends EventEmitter<RunnerEvents> {
           (production && headCommit !== baseCommit ? "The promotion added commits that staging didn't verify" : null) ??
           (staging ? null : await this.releasedCheck(job, run.id, baseCommit, production));
         if (!releaseError) {
+          tracker.setPhase("verify", "Running verify command…", "terminal");
           const verifyPhase = beginPhase("verify");
-          const verified = await this.verify(job, run, active, trusted!, releaseEnv(job, run, production ? baseCommit : headCommit, branch));
+          const verified = await this.verify(job, run, active, trusted!, releaseEnv(job, run, production ? baseCommit : headCommit, branch), tracker);
           releaseError = verified.error;
           endPhase(verifyPhase, releaseError ? "failed" : "succeeded", releaseError ? 1 : 0, releaseError);
           leftToShip = mergeStillToShip(structuredResult?.stillToShip ?? stillToShip(summaryText), verified.stillToShip);
@@ -1133,6 +1156,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       let pushedTo: string | null = null;
       let pushError: string | null = null;
       if (status === "succeeded" && commits > 0 && job.pushBranch && !release) {
+        tracker.setPhase("push", `Pushing ${branch} to ${REMOTE}…`, "terminal");
         const pushPhase = beginPhase("push");
         try {
           await git(job.repoPath, ["push", "--quiet", REMOTE, `refs/heads/${branch}:refs/heads/${branch}`], NETWORK_TIMEOUT_MS);
@@ -1251,6 +1275,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
         if (parent?.status === "awaiting_approval") this.emit("awaiting", [parent]);
       }
     } finally {
+      this.live.delete(run.id);
       rmSync(resultFile, { force: true });
       timer.clear();
     }
@@ -1264,6 +1289,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     job: Job,
     run: Run,
     active: ActiveRun,
+    tracker: LiveTracker,
     getTimeoutError: () => string | null,
     getAwakeMs: () => number,
   ): Promise<void> {
@@ -1284,13 +1310,17 @@ export class Runner extends EventEmitter<RunnerEvents> {
       let exitCode: number | null = null;
       if (!active.stopReason) {
         this.note(run.id, `Starting release script: ${command}`);
-        exitCode = await this.runProcess(run.id, active, ["/bin/sh", "-c", command], dir, releaseEnv(job, run, head.commit, head.branch));
+        tracker.setPhase("ship", "Running release script…", "terminal");
+        exitCode = await this.runProcess(run.id, active, ["/bin/sh", "-c", command], dir, releaseEnv(job, run, head.commit, head.branch), { tracker });
         this.store.updateRun(run.id, { exitCode });
         this.note(run.id, `Release script exited with ${exitCode === null ? "a signal" : `code ${exitCode}`}`);
       }
       // What the script released: the commit it left checked out, which a rebase or version bump moves.
       const released = exitCode === 0 ? await git(dir, ["rev-parse", "HEAD"]) : head.commit;
-      const verified = exitCode === 0 ? await this.verify(job, run, active, trusted, releaseEnv(job, run, released, head.branch)) : null;
+      if (exitCode === 0 && (run.stage === "production" ? job.promoteVerifyCommand : job.verifyCommand)) {
+        tracker.setPhase("verify", "Running verify command…", "terminal");
+      }
+      const verified = exitCode === 0 ? await this.verify(job, run, active, trusted, releaseEnv(job, run, released, head.branch), tracker) : null;
       const verifyError = verified?.error ?? null;
       const summaryText = this.readSummary(run.id);
       const leftToShip = verified ? mergeStillToShip(stillToShip(summaryText), verified.stillToShip) : [];
@@ -1327,6 +1357,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     job: Job,
     run: Run,
     active: ActiveRun,
+    tracker: LiveTracker,
     getTimeoutError: () => string | null,
     getAwakeMs: () => number,
   ): Promise<void> {
@@ -1335,6 +1366,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     if (!existsSync(job.repoPath)) throw new Error(`The directory ${job.repoPath} doesn't exist`);
     if (!active.stopReason) {
       this.note(run.id, `Starting command in ${job.repoPath}: ${job.command}`);
+      tracker.setPhase("command", "Running command…", "terminal");
       const env: Record<string, string> = { PI_JOBS_TRIGGER: run.trigger, PI_JOBS_ATTEMPT: String(run.attempt) };
       // A payload too big for the environment (macOS caps arguments plus environment near 1 MB) goes in a file.
       if (run.payload && Buffer.byteLength(run.payload) <= MAX_PAYLOAD_ENV) env.PI_JOBS_PAYLOAD = run.payload.replaceAll("\0", "");
@@ -1344,7 +1376,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
         env.PI_JOBS_PAYLOAD_FILE = file;
       }
       // The directory is shared, unlike a worktree: never sweep processes by working directory.
-      exitCode = await this.runProcess(run.id, active, ["/bin/sh", "-c", job.command], job.repoPath, env, { sweepCwd: false });
+      exitCode = await this.runProcess(run.id, active, ["/bin/sh", "-c", job.command], job.repoPath, env, { sweepCwd: false, tracker });
       this.store.updateRun(run.id, { exitCode });
       this.note(run.id, `Command exited with ${exitCode === null ? "a signal" : `code ${exitCode}`}`);
     }
@@ -1453,6 +1485,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     active: ActiveRun,
     trusted: string,
     env: Record<string, string>,
+    tracker?: LiveTracker,
   ): Promise<{ error: string | null; stillToShip: string[] }> {
     const command = run.stage === "production" ? job.promoteVerifyCommand : job.verifyCommand;
     if (!command || active.stopReason) return { error: null, stillToShip: [] };
@@ -1465,7 +1498,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     const from = statSync(this.logPath(run.id)).size;
     let code: number | null;
     try {
-      code = await this.runProcess(run.id, active, ["/bin/sh", "-c", command], dir, env);
+      code = await this.runProcess(run.id, active, ["/bin/sh", "-c", command], dir, env, { tracker });
     } finally {
       await this.removeWorktree(job, dir).catch(() => undefined);
     }
@@ -1782,29 +1815,51 @@ export class Runner extends EventEmitter<RunnerEvents> {
     return { headCommit, commits };
   }
 
-  private runProcess(
+  private async runProcess(
     runId: number,
     active: ActiveRun,
     argv: string[],
     cwd: string,
     extraEnv: Record<string, string> = {},
-    { sweepCwd = true } = {},
+    { sweepCwd = true, protocol = "text", tracker }: { sweepCwd?: boolean; protocol?: StreamProtocol; tracker?: LiveTracker } = {},
   ): Promise<number | null> {
-    const fd = openSync(this.logPath(runId), "a", 0o600);
+    const logFile = this.logPath(runId);
     const env = { ...this.env, PI_JOBS_RUN_ID: String(runId), PI_JOBS_JOB_ID: String(active.jobId), PI_JOBS_RUN_TOKEN: active.token, ...extraEnv };
-    return runInGroup(active, {
+    const effectiveTracker = tracker ?? new LiveTracker("run", "Running…");
+    const parser = new StreamParser({
+      protocol,
+      tracker: effectiveTracker,
+      cwd,
+      onNote: (message) => this.note(runId, message),
+      onPlainText: (text) => appendFileSync(logFile, text, { mode: 0o600 }),
+    });
+    const code = await runInGroup(active, {
       argv,
       cwd,
       env,
-      stdio: ["ignore", fd, fd],
+      stdio: ["ignore", "pipe", "pipe"],
       token: active.token,
       sweepCwd,
-      onSpawn: () => {
+      onSpawn: (child) => {
         // Stopped while nothing of the run was running (during a git step, say): this must stop too.
         if (active.stopReason) terminate(active, this.killGraceMs);
+        child.stdout!.on("data", (chunk: Buffer) => parser.pushStdout(chunk.toString("utf8")));
+        child.stderr!.on("data", (chunk: Buffer) => parser.pushStderr(chunk.toString("utf8")));
       },
-      onExit: () => closeSync(fd),
     });
+    const streamResult = parser.finish();
+    if (streamResult.structured) {
+      if (streamResult.finalText) {
+        appendFileSync(logFile, `${streamResult.finalText}\n`, { mode: 0o600 });
+      }
+      if (streamResult.errorMessage) {
+        if (!streamResult.finalText.includes(streamResult.errorMessage)) {
+          appendFileSync(logFile, `${streamResult.errorMessage}\n`, { mode: 0o600 });
+        }
+        if (code === 0) return 1;
+      }
+    }
+    return code;
   }
 
   private finish(runId: number, patch: Parameters<Store["updateRun"]>[1], retryable = false): Run {

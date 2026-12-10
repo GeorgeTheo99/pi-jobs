@@ -1,6 +1,7 @@
 import { MessageSquare, Rocket } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
+import { LiveActivity } from "@/components/LiveActivity";
 import { Markdown } from "@/components/Markdown";
 import { StatusPill } from "@/components/ui";
 import { isActive, isReleaseMode, type Run, type Verdict } from "@/lib/api";
@@ -121,14 +122,25 @@ export function Turn({ run, selected, latest }: { run: Run; selected: boolean; l
         {run.status === "queued" ? (
           <p className="text-[14px] text-fog">{queuedMessage(run, now)}</p>
         ) : run.status === "running" ? (
-          <p className="text-[14px] text-fog">
-            {release ? (run.stage === "production" ? "Promoting…" : "Releasing…") : "Working on it…"}{" "}
+          <div className="grid gap-3">
+            <LiveActivity
+              live={run.live}
+              phases={run.phases}
+              fallback={release ? (run.stage === "production" ? "Promoting…" : "Releasing…") : "Working on it…"}
+              now={now}
+            />
+            {report && (
+              <div className="grid gap-1.5 border-t border-steel/30 pt-3">
+                <span className="section-label">Agent report</span>
+                <Markdown text={report} />
+              </div>
+            )}
             {!selected && (
-              <Link to={`/runs/${run.id}`} className="text-amber hover:underline">
-                Watch the log
+              <Link to={`/runs/${run.id}`} className="justify-self-start text-[12.5px] font-semibold text-amber hover:underline">
+                Watch full log
               </Link>
             )}
-          </p>
+          </div>
         ) : report ? (
           <>
             {(run.status === "failed" || run.status === "timed_out") && (run.failureSummary ?? run.error) && (
@@ -184,14 +196,14 @@ function ScriptReleaseTurn({ run, selected }: { run: Run; selected: boolean }) {
         {run.status === "queued" ? (
           <p className="text-[14px] text-fog">{queuedMessage(run, now)}</p>
         ) : run.status === "running" ? (
-          <p className="text-[14px] text-fog">
-            Releasing…{" "}
+          <div className="grid gap-2">
+            <LiveActivity live={run.live} phases={run.phases} fallback="Releasing…" now={now} />
             {!selected && (
-              <Link to={`/runs/${run.id}`} className="text-amber hover:underline">
-                Watch the log
+              <Link to={`/runs/${run.id}`} className="justify-self-start text-[12.5px] font-semibold text-amber hover:underline">
+                Watch full log
               </Link>
             )}
-          </p>
+          </div>
         ) : (
           <>
             {(run.failureSummary ?? run.error) && <p className="text-[14px] text-red">{run.failureSummary ?? run.error}</p>}
@@ -243,14 +255,14 @@ function CommandTurn({ run, selected }: { run: Run; selected: boolean }) {
         {run.status === "queued" ? (
           <p className="text-[14px] text-fog">{queuedMessage(run, now)}</p>
         ) : run.status === "running" ? (
-          <p className="text-[14px] text-fog">
-            Running…{" "}
+          <div className="grid gap-2">
+            <LiveActivity live={run.live} phases={run.phases} fallback="Running…" now={now} />
             {!selected && (
-              <Link to={`/runs/${run.id}`} className="text-amber hover:underline">
-                Watch the log
+              <Link to={`/runs/${run.id}`} className="justify-self-start text-[12.5px] font-semibold text-amber hover:underline">
+                Watch full log
               </Link>
             )}
-          </p>
+          </div>
         ) : (
           <>
             {cause && <p className="text-[14px] text-red">{cause}</p>}

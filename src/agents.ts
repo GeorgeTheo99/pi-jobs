@@ -125,6 +125,47 @@ function isPiProgram(program: string): boolean {
   return /^pi(-[\w.-]+)?$/.test(path.basename(program));
 }
 
+export type StreamProtocol = "pi-json" | "claude-json" | "text";
+
+/**
+ * Enables structured JSON event streaming on supported headless agents (Pi `-p` via `--mode json`,
+ * Claude Code `-p` via `--output-format stream-json --verbose`) so pi-jobs can surface live tool
+ * calls, thinking, and partial output instead of waiting silently until process exit.
+ * Leaves explicit user format flags and custom/non-print commands untouched.
+ */
+export function withLiveStream(argv: string[]): { argv: string[]; protocol: StreamProtocol } {
+  const program = commandProgram(argv);
+  const base = path.basename(program);
+  const printIndex = argv.findIndex((arg) => arg === "-p" || arg === "--print");
+
+  if (isPiProgram(program) && printIndex !== -1) {
+    const modeIndex = argv.findIndex((arg) => arg === "--mode" || arg.startsWith("--mode="));
+    if (modeIndex !== -1) {
+      const modeArg = argv[modeIndex]!;
+      const value = modeArg.includes("=") ? modeArg.slice("--mode=".length) : argv[modeIndex + 1];
+      return { argv, protocol: value === "json" ? "pi-json" : "text" };
+    }
+    return {
+      argv: [...argv.slice(0, printIndex), "--mode", "json", ...argv.slice(printIndex)],
+      protocol: "pi-json",
+    };
+  }
+
+  if (base === "claude" && printIndex !== -1) {
+    const formatIndex = argv.findIndex((arg) => arg === "--output-format" || arg.startsWith("--output-format="));
+    if (formatIndex !== -1) {
+      const formatArg = argv[formatIndex]!;
+      const value = formatArg.includes("=") ? formatArg.slice("--output-format=".length) : argv[formatIndex + 1];
+      return { argv, protocol: value === "stream-json" ? "claude-json" : "text" };
+    }
+    const extra = ["--output-format", "stream-json"];
+    if (!argv.includes("--verbose") && !argv.includes("-v")) extra.push("--verbose");
+    return { argv: [...argv, ...extra], protocol: "claude-json" };
+  }
+
+  return { argv, protocol: "text" };
+}
+
 /**
  * Whether a command runs an agent whose sessions pi-jobs can name and resume: Pi, or a launcher named
  * `pi-…`. Pi's `--session-id` opens the session with that ID in the working directory, creating it

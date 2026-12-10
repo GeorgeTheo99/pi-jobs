@@ -218,7 +218,11 @@ export function chatRoutes(ctx: AppContext): Route[] {
   }
 
   function chatView(chat: Chat) {
-    return { ...chat, scratchDir: tildePath(chats.chatDir(chat.id)), busy: chats.isBusy(chat.id), turns: store.chatTurns(chat.id) };
+    const turns = store.chatTurns(chat.id).map((turn) => {
+      const live = turn.status === "running" ? chats.liveStatus(turn.id) : null;
+      return live ? { ...turn, live } : turn;
+    });
+    return { ...chat, scratchDir: tildePath(chats.chatDir(chat.id)), busy: chats.isBusy(chat.id), turns };
   }
 
   function chatMessage(body: Record<string, unknown>): string {

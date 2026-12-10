@@ -1,6 +1,7 @@
 import { CheckCheck, Send } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { ActionCard } from "@/components/ActionCard";
+import { LiveActivity } from "@/components/LiveActivity";
 import { Markdown } from "@/components/Markdown";
 import { ErrorNote } from "@/components/ui";
 import { ApiError, agentLabel, api, type ChatAction, type ChatTurn, type ChatWithTurns } from "@/lib/api";
@@ -185,14 +186,26 @@ export function ChatTurnView({
           {turn.startedAt && <span>{duration(turn.startedAt, turn.finishedAt, now)}</span>}
         </div>
         {running ? (
-          <div className="grid gap-2">
-            <p className="text-[14px] text-fog">
-              {(chat.allowedDirs?.length ?? (chat.cwd ? 1 : 0)) > 0
-                ? "Working… the agent is running in the granted folder(s)."
-                : "Thinking… it can take a minute or two while the agent reads."}
-            </p>
-            <LiveLog chatId={chat.id} turnId={turn.id} parseActions={(chat.mode ?? (chat.cwd ? "directory" : "manage")) !== "directory"} />
-          </div>
+          turn.live ? (
+            <LiveActivity
+              live={turn.live}
+              fallback={
+                (chat.allowedDirs?.length ?? (chat.cwd ? 1 : 0)) > 0
+                  ? "Working… the agent is running in the granted folder(s)."
+                  : "Thinking… it can take a minute or two while the agent reads."
+              }
+              now={now}
+            />
+          ) : (
+            <div className="grid gap-2">
+              <p className="text-[14px] text-fog">
+                {(chat.allowedDirs?.length ?? (chat.cwd ? 1 : 0)) > 0
+                  ? "Working… the agent is running in the granted folder(s)."
+                  : "Thinking… it can take a minute or two while the agent reads."}
+              </p>
+              <LiveLog chatId={chat.id} turnId={turn.id} parseActions={(chat.mode ?? (chat.cwd ? "directory" : "manage")) !== "directory"} />
+            </div>
+          )
         ) : (
           <>
             {turn.reply && <Markdown text={turn.reply} />}
