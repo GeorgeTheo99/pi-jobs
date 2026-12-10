@@ -143,6 +143,10 @@ export function ItemPage() {
                 {activeRun.status === "queued" ? "Cancel" : "Stop"}
               </button>
             )}
+            <Link to={`/chats?runId=${item.latest.id}`} className="btn btn-ghost">
+              <MessagesSquare aria-hidden className="size-3.5" />
+              Chat about it
+            </Link>
             {itemFinished && isCommandItem && !itemFailed && (
               <button type="button" className="btn btn-primary" disabled={runningAgain} onClick={() => void runJobAgain()}>
                 <Play aria-hidden className="size-3.5" />

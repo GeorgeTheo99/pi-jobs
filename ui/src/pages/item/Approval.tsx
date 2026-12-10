@@ -1,4 +1,4 @@
-import { Check, LoaderCircle, RefreshCw, Sparkles } from "lucide-react";
+import { Check, LoaderCircle, MessagesSquare, RefreshCw, Sparkles } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { AgentSelect } from "@/components/AgentSelect";
@@ -45,6 +45,7 @@ export function Approval({
   const jobDefaultAgent = job?.effectiveAgent ?? run.agent;
   const effectiveAgent = selectedOverride ?? jobDefaultAgent;
   const agentChanged = selectedOverride !== null || Boolean(run.agentOverride);
+  const chatRunId = proposal?.id ?? run.id;
 
   const handlePropose = () => {
     if (!onPropose) return;
@@ -204,8 +205,14 @@ export function Approval({
         </div>
       )}
 
-      <div className="sticky-actions flex flex-wrap items-center justify-end gap-2">
-        {paused && <span className="mr-auto text-[12px] text-fog">Job is paused. Resume it to start.</span>}
+      <div className="sticky-actions flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-3">
+          <Link to={`/chats?runId=${chatRunId}`} className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-fog hover:text-bone">
+            <MessagesSquare aria-hidden className="size-3.5" />
+            Chat about it
+          </Link>
+          {paused && <span className="text-[12px] text-fog">Job is paused. Resume it to start.</span>}
+        </div>
         <div className="flex w-full flex-wrap justify-end gap-2 sm:w-auto">
           <button type="button" className="btn btn-ghost" onClick={onDismiss}>
             Dismiss

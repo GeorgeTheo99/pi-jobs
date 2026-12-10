@@ -96,6 +96,7 @@ test("renders a ready agent proposal and passes an optional approval note to onA
   expect(screen.getByText("Agent proposal")).toBeTruthy();
   expect(screen.getByText(/show attachment thumbnails on the downvote screen/)).toBeTruthy();
   expect(screen.getByText(/DownvoteView\.tsx/)).toBeTruthy();
+  expect(screen.getByRole("link", { name: "Chat about it" }).getAttribute("href")).toBe("/chats?runId=52");
 
   fireEvent.change(screen.getByLabelText("Optional note when starting"), { target: { value: "Keep thumbnails compact" } });
   fireEvent.click(screen.getByRole("button", { name: "Start" }));
@@ -110,6 +111,7 @@ test("offers Review & propose first when no proposal exists yet", () => {
     </MemoryRouter>,
   );
 
+  expect(screen.getByRole("link", { name: "Chat about it" }).getAttribute("href")).toBe("/chats?runId=51");
   fireEvent.click(screen.getByRole("button", { name: /Review & propose first/ }));
   expect(onPropose).toHaveBeenCalledTimes(1);
 });
