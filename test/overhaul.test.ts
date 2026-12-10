@@ -263,15 +263,16 @@ test("HTTP API & CLI: payload run guard, preflight drift/baseline detection, doc
     }
   };
 
-  // Create a watch + {{payload}} job with drifted pytest in releaseInstructions via CLI.
+  // Create a watch + {{payload}} job with an oversized inline prompt via CLI.
+  const bloatedPrompt = `Upgrade {{payload}}\n\n${"Detailed repo runbook step that belongs in AGENTS.md. ".repeat(60)}`;
   const jobSpec = {
     name: "Sync SDK",
     repoPath: ctx.repo,
     baseRef: "main",
-    prompt: "Upgrade {{payload}}",
+    prompt: bloatedPrompt,
     watchCommand: `echo '{"id":"v1.6.0","title":"Upgrade to 1.6.0"}'`,
     checkCommand: "npm test || true",
-    releaseInstructions: "Rebase and run npm test and pytest -q tests, then git push origin HEAD:main",
+    releaseInstructions: 'Rebase onto origin/main, run eval "$PI_JOBS_CHECK_COMMAND", and push origin HEAD:main',
     verifyCommand: 'git merge-base --is-ancestor "$PI_JOBS_RELEASE_COMMIT" origin/main',
   };
   const specFile = path.join(ctx.root, "job.json");
@@ -280,40 +281,64 @@ test("HTTP API & CLI: payload run guard, preflight drift/baseline detection, doc
   assert.equal(createdRes.status, 0, createdRes.stderr);
   const createdJob = JSON.parse(createdRes.stdout) as { id: number; warnings: string[] };
   assert.equal(createdJob.warnings.length, 1);
-  assert.match(createdJob.warnings[0]!, /pytest/);
+  assert.match(createdJob.warnings[0]!, /AGENTS\.md|keeping the job brief/);
 
   // Empty-payload manual run on a watch/{{payload}} job is refused with 409 unless payload or --allow-empty-payload is passed.
   const emptyRun = await runCli("job", "run", String(createdJob.id));
   assert.equal(emptyRun.status, 1);
   assert.match(emptyRun.stderr, /watch command/i);
 
-  // Preflight dry-runs the watch without marking items seen and surfaces the pytest drift warning.
+  // Preflight dry-runs the watch without marking items seen and surfaces the oversized-prompt warning.
   const preflightRes = await runCli("job", "preflight", String(createdJob.id), "--json");
   assert.equal(preflightRes.status, 0, preflightRes.stderr);
   const preflight = JSON.parse(preflightRes.stdout) as { ok: boolean; warnings: string[]; steps: { name: string; status: string; meta?: { newItems?: number } }[] };
   assert.equal(preflight.ok, true);
-  assert.match(preflight.warnings[0] ?? "", /pytest/);
+  assert.match(preflight.warnings[0] ?? "", /AGENTS\.md|keeping the job brief/);
   assert.equal(preflight.steps.find((s) => s.name === "watch")?.meta?.newItems, 1);
   assert.equal(ctx.store.seenItems(createdJob.id, ["v1.6.0"]).size, 0, "preflight dry-run never marks items seen");
 
-  // Trigger watch via CLI to produce an item with 1 commit, then fix releaseInstructions via CLI and release --wait!
+  // Trigger watch via CLI to produce an item with 1 commit, then trim prompt via CLI and release --wait!
   ctx.useFakeAgent("edit");
   const watchTrig = await runCli("job", "watch", String(createdJob.id), "--json");
   assert.equal(watchTrig.status, 0, watchTrig.stderr);
   const startedRunId = (JSON.parse(watchTrig.stdout) as { runs: { id: number }[] }).runs[0]!.id;
   assert.equal((await runCli("run", "wait", String(startedRunId))).status, 0);
 
-  // Fix the drifted releaseInstructions via `pi-jobs job update`, verify warning disappears, and release with `--wait`.
+  // Trim the prompt via `pi-jobs job update`, verify warning disappears, and release with `--wait`.
   const updateRes = await runCli(
     "job",
     "update",
     String(createdJob.id),
-    "--release-instructions",
-    'Rebase onto origin/main, run eval "$PI_JOBS_CHECK_COMMAND", and push origin HEAD:main',
+    "--prompt",
+    "Upgrade {{payload}} following AGENTS.md.",
     "--json",
   );
   assert.equal(updateRes.status, 0, updateRes.stderr);
   assert.deepEqual((JSON.parse(updateRes.stdout) as { warnings: string[] }).warnings, []);
+
+  // Read-only local CLI inspection works inside Chat/Run subprocesses (PI_JOBS_RUN_ID set, no token) and blocks mutations.
+  const tokenlessHome = path.join(ctx.root, "tokenless-home");
+  mkdirSync(tokenlessHome, { recursive: true });
+  const runReadOnlyCli = async (...args: string[]): Promise<{ status: number; stdout: string; stderr: string }> => {
+    try {
+      const { stdout, stderr } = await execFileP(process.execPath, [CLI, ...args], {
+        env: { ...process.env, HOME: tokenlessHome, PI_JOBS_RUN_ID: "chat-turn-1", PI_JOBS_STATE_DIR: stateDir },
+      });
+      return { status: 0, stdout, stderr };
+    } catch (err) {
+      const e = err as { code?: number; stdout?: string; stderr?: string };
+      return { status: typeof e.code === "number" ? e.code : 1, stdout: e.stdout ?? "", stderr: e.stderr ?? "" };
+    }
+  };
+  const roJob = await runReadOnlyCli("job", "get", String(createdJob.id), "--json");
+  assert.equal(roJob.status, 0, roJob.stderr);
+  assert.equal((JSON.parse(roJob.stdout) as { prompt: string }).prompt, "Upgrade {{payload}} following AGENTS.md.");
+  const roLog = await runReadOnlyCli("run", "log", String(startedRunId));
+  assert.equal(roLog.status, 0, roLog.stderr);
+  assert.match(roLog.stdout, /fake agent/);
+  const roBlocked = await runReadOnlyCli("job", "run", String(createdJob.id), "--allow-empty-payload");
+  assert.equal(roBlocked.status, 1);
+  assert.match(roBlocked.stderr, /read-only|pi-jobs-actions/i);
 
   ctx.useFakeAgent("rebase-release");
   const relRes = await runCli("run", "release", String(startedRunId), "--wait", "--json");

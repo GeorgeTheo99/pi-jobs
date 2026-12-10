@@ -9,7 +9,7 @@ import { NON_WORK_MODES, type Job, type Run, type Store, type Streak } from "./s
 const NOTIFY_TIMEOUT_MS = 30_000;
 
 /** Events the owner hears about, through Settings' notify command. */
-export type NotifyEvent = "approval" | "decision" | "review" | "staged" | "failed" | "recovered" | "released" | "release_failed" | "watch_failed" | "test";
+export type NotifyEvent = "approval" | "decision" | "review" | "failed" | "recovered" | "released" | "release_failed" | "watch_failed" | "test";
 
 export interface Notification {
   event: NotifyEvent;
@@ -41,20 +41,15 @@ function newDayOfFailures(streak: Streak, run: Run): boolean {
 export function finishedNotification(run: Run, job: Job | null, retrying: boolean, streak: Streak | null = null): Notification | null {
   if (NON_WORK_MODES.includes(run.mode) || retrying || run.status === "canceled") return null;
   const name = job?.name ?? `Job #${run.jobId}`;
-  const headline = summaryHeadline(run.summary) ?? "";
+  const headline = run.structuredResult?.headline ?? summaryHeadline(run.summary) ?? "";
   const base = { path: `/runs/${run.id}`, jobId: run.jobId, runId: run.id };
-  if (run.mode === "release" || run.mode === "ship") {
-    // A staging release waits for the owner to promote it; a promotion is the release that goes out.
-    if (run.stage === "staging" && run.status === "succeeded") {
-      return { ...base, event: "staged", title: `Staged, ready to promote: ${name}`, message: short(headline || `Run #${run.id} released the item to staging.`) };
-    }
-    const what = run.stage === "production" ? "Promot" : "Releas";
+  if (run.mode === "release") {
     if (run.status === "succeeded" && run.stillToShip) {
       return { ...base, event: "released", title: `Partly released: ${name}`, message: short(`Still to ship: ${run.stillToShip.replaceAll("\n", "; ")}`) };
     }
     return run.status === "succeeded"
-      ? { ...base, event: "released", title: `${what}ed: ${name}`, message: short(headline || `Run #${run.id} released the item.`) }
-      : { ...base, event: "release_failed", title: `${what}e failed: ${name}`, message: short(run.error ?? headline ?? "") };
+      ? { ...base, event: "released", title: `Released: ${name}`, message: short(headline || `Run #${run.id} released the item.`) }
+      : { ...base, event: "release_failed", title: `Release failed: ${name}`, message: short(run.error ?? headline ?? "") };
   }
   const failedBefore = streak?.failed ?? 0;
   if (run.status !== "succeeded") {
@@ -67,11 +62,11 @@ export function finishedNotification(run: Run, job: Job | null, retrying: boolea
     failedBefore > 0 ? { ...base, event: "recovered", title: `Working again: ${name}`, message: `Run #${run.id} succeeded after ${failedBefore} failed scheduled run${failedBefore === 1 ? "" : "s"}.` } : null;
   // A command job's output isn't a report: only its failures, and their end, need the owner.
   if (run.mode === "command") return recovered;
-  const verdict = parseVerdict(run.summary);
+  const verdict = (run.structuredResult?.verdict && run.structuredResult.verdict !== "answered" ? run.structuredResult.verdict : null) ?? parseVerdict(run.summary);
   if (verdict === "needs_decision") return { ...base, event: "decision", title: `Needs your decision: ${name}`, message: short(headline) };
   if ((run.commits ?? 0) > 0) {
     // Work the job releases by itself is announced by its release instead.
-    if (job?.autoRelease && (job.releaseInstructions || job.shipCommand) && job.enabled && !autoReleaseBlocker(job, run)) return null;
+    if (job?.autoRelease && job.releaseInstructions && job.enabled && !autoReleaseBlocker(job, run)) return null;
     return { ...base, event: "review", title: `Ready to review: ${name}`, message: short(headline) };
   }
   return recovered;

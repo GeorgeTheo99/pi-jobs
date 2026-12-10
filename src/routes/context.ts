@@ -66,8 +66,6 @@ export function createContext(base: Pick<AppContext, "config" | "store" | "runne
         kind: job.kind,
         prompt: job.prompt,
         watchCommand: job.watchCommand,
-        checkCommand: job.checkCommand,
-        releaseInstructions: job.releaseInstructions,
         webhookEnabled: job.webhookToken !== null,
       }),
     }),

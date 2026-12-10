@@ -4,8 +4,8 @@ import { canClose, isPastFailure, type Item, type ItemState } from "./items";
 /** A job's failures waiting on the owner, from this many, show as one group instead of a card each. */
 export const GROUP_MIN = 3;
 
-/** Failures first (a half-done release most of all), then approvals, decisions, reviews and promotions; oldest first within each. */
-const ORDER: ItemState[] = ["failed", "approval", "decision", "review", "staged"];
+/** Failures first (a half-done release most of all), then approvals, decisions and reviews; oldest first within each. */
+const ORDER: ItemState[] = ["failed", "approval", "decision", "review"];
 const rank = (item: Item) => (item.state === "failed" && isReleaseMode(item.latestWork.mode) ? -1 : ORDER.indexOf(item.state));
 
 export function sortWaiting(items: Item[]): Item[] {

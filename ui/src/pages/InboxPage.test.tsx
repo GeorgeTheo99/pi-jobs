@@ -17,7 +17,6 @@ const run = (overrides: Partial<Run>): Run => ({
   followUpOf: null,
   instructions: null,
   mode: "command",
-  stage: null,
   itemId: 1,
   sessionId: null,
   repliedAt: null,
@@ -48,7 +47,6 @@ const item = (id: number, state: ItemState, overrides: Partial<Run> = {}): ItemD
   withChangesId: null,
   replied: false,
   canRelease: false,
-  canPromote: false,
 });
 
 const jobs = [

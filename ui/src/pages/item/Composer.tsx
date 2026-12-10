@@ -1,9 +1,9 @@
-import { SendHorizontal } from "lucide-react";
+import { MessagesSquare, SendHorizontal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { AgentSelect } from "@/components/AgentSelect";
 import { ErrorNote } from "@/components/ui";
-import { ApiError, agentLabel, api, settingsAgentOf, type AgentId, type Job, type Run } from "@/lib/api";
+import { ApiError, agentLabel, api, type AgentId, type Job, type Run } from "@/lib/api";
 import type { Item } from "@/lib/items";
 import { splitReply } from "@/lib/report";
 import { usePoll } from "@/lib/usePoll";
@@ -18,67 +18,59 @@ interface Preset {
 const PRESETS: Preset[] = [
   {
     id: "implement",
-    label: "Implement the proposal",
-    text: () =>
-      'Implement the proposal from your report. Keep the change minimal, add or update tests, run the project\'s checks and commit. End with "Verdict: implemented" (or why not) and an updated suggested reply to the reporter.',
+    label: "Implement proposal",
+    text: () => "Implement the proposal from your report.",
     when: (item) => item.verdict === "needs_decision",
   },
   {
     id: "risks",
-    label: "What are the risks?",
-    text: () => "What are the risks or open questions here? Be specific and brief.",
+    label: "Risks?",
+    text: () => "What are the main risks or open questions here?",
     when: (item) => item.withChanges !== null || item.verdict === "needs_decision",
   },
   {
     id: "explain",
-    label: "Explain the changes",
-    text: () => "Explain what the changes on this branch do and why, file by file, in plain language.",
+    label: "Explain changes",
+    text: () => "Explain what the changes on this branch do and why, file by file.",
     when: (item) => item.withChanges !== null,
   },
   {
     id: "review",
-    label: "Address review notes",
-    text: () => "Address these review notes on the current branch. Keep the existing commits and add new ones:\n- ",
+    label: "Review notes",
+    text: () => "Address these review notes on the branch:\n- ",
     when: (item) => item.withChanges !== null && !item.withChanges.merged,
   },
   {
     id: "reproduce",
-    label: "Try to reproduce again",
-    text: () =>
-      "Try again to reproduce the report. Add logging or a failing test that captures the expected behaviour, and report exactly what you observed.",
+    label: "Retry repro",
+    text: () => "Try again to reproduce the report and share what you observed.",
     when: (item) => item.verdict === "cant_reproduce",
   },
   {
     id: "retry",
-    label: "Diagnose and retry",
-    text: (item) =>
-      `The previous attempt failed${item.latestWork.error ? ` (${item.latestWork.error})` : ""}. Diagnose the cause, fix it and finish the original task.`,
+    label: "Diagnose & retry",
+    text: () => "Diagnose why the previous attempt failed, fix it, and finish the task.",
     when: (item) => item.state === "failed",
   },
   {
     id: "update-reply",
-    label: "Update the reply",
-    text: () =>
-      'Write an updated suggested reply to the reporter that says what happened to their report now (fixed, released, or still open), in two or three plain sentences with no promised dates. Put it under a "Suggested reply" heading.',
-    when: (item) => item.runs.some((r) => splitReply(r.summary ?? "").reply !== null) && (item.state === "released" || item.state === "partial" || item.state === "review"),
+    label: "Update reply",
+    text: () => 'Write an updated plain-language reply to the reporter under a "Suggested reply" heading.',
+    when: (item) =>
+      item.runs.some((r) => splitReply(r.summary ?? "").reply !== null) &&
+      (item.state === "released" || item.state === "partial" || item.state === "review"),
   },
   {
     id: "reply",
-    label: "Shorten the reply",
-    text: () =>
-      'Rewrite your suggested reply to the reporter in two sentences at most, plain and friendly, without technical detail. Put it under a "Suggested reply" heading.',
+    label: "Shorten reply",
+    text: () => 'Shorten the reply to two plain sentences under a "Suggested reply" heading.',
     when: (item) => item.runs.some((r) => splitReply(r.summary ?? "").reply !== null),
   },
 ];
 
-/**
- * The next message to the agent, from the item's newest run. The agent decides whether it asks a
- * question (answered without touching the branch) or asks for changes (commits added to it).
- */
 export function Composer({ item, job, busy, onStarted }: { item: Item; job: Job | null; busy: Run | null; onStarted: () => void }) {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
-  // "Implement it" in the Inbox links here with ?followUp=implement: start with that preset, never submit.
   const requested = PRESETS.find((p) => p.id === params.get("followUp"));
   const [text, setText] = useState(() => requested?.text(item) ?? "");
   const serverOverride = item.latest.agentOverride ? item.latest.agent : null;
@@ -92,7 +84,7 @@ export function Composer({ item, job, busy, onStarted }: { item: Item; job: Job 
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<Error | null>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
-  const presets = PRESETS.filter((preset) => preset.when(item)).slice(0, 5);
+  const presets = PRESETS.filter((preset) => preset.when(item)).slice(0, 4);
 
   useEffect(() => {
     if (!params.has("followUp")) return;
@@ -103,7 +95,6 @@ export function Composer({ item, job, busy, onStarted }: { item: Item; job: Job 
       box.setSelectionRange(box.value.length, box.value.length);
     }
     setParams({}, { replace: true });
-    // Only on arrival: the parameter is removed right away.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -137,17 +128,11 @@ export function Composer({ item, job, busy, onStarted }: { item: Item; job: Job 
 
   const fieldError = error instanceof ApiError ? error.fields.instructions : undefined;
   const agentFieldError = error instanceof ApiError ? error.fields.agent : undefined;
-  // Whether the agent continues one conversation per item (Pi and pi-… launchers), per Settings.
   const { data: settings } = usePoll(api.settings, null);
   const defaultFollowUpAgent = job?.effectiveAgent ?? item.latest.agent;
-  const effectiveAgent = agentOverride ?? defaultFollowUpAgent;
-  const remembers = Boolean(
-    effectiveAgent === item.latest.agent &&
-      settings?.agentInfo.find((agent) => agent.id === settingsAgentOf(effectiveAgent))?.sessions,
-  );
 
   return (
-    <section aria-label="Next message" className="grid gap-3 rounded-[12px] border border-steel/30 bg-inkwell/40 p-4">
+    <section aria-label="Next message" className="grid gap-2.5 rounded-[12px] border border-steel/30 bg-inkwell/40 p-3.5">
       <label htmlFor="composer" className="sr-only">
         Message to the agent
       </label>
@@ -160,12 +145,12 @@ export function Composer({ item, job, busy, onStarted }: { item: Item; job: Job 
           ))}
         </div>
         <label className="ml-auto flex items-center gap-2 text-[12px] text-fog">
-          <span>Model</span>
+          <span className="sr-only">Model</span>
           <AgentSelect
             ariaLabel="Model for next message"
-            className="field w-auto max-w-[260px] py-1 text-[12.5px]"
+            className="field w-auto max-w-[240px] py-1 text-[12px]"
             value={agentOverride}
-            defaultLabel={`Job default (${agentLabel(defaultFollowUpAgent)})`}
+            defaultLabel={agentLabel(defaultFollowUpAgent)}
             settings={settings}
             disabled={starting || busy !== null}
             error={agentFieldError}
@@ -177,8 +162,7 @@ export function Composer({ item, job, busy, onStarted }: { item: Item; job: Job 
         id="composer"
         ref={boxRef}
         aria-invalid={Boolean(fieldError)}
-        aria-describedby="composer-hint"
-        className="field min-h-[96px] resize-y leading-relaxed"
+        className="field min-h-[84px] resize-y leading-relaxed"
         value={text}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
@@ -187,18 +171,15 @@ export function Composer({ item, job, busy, onStarted }: { item: Item; job: Job 
             void send();
           }
         }}
-        placeholder="Ask the agent something, or tell it what to change…"
+        placeholder={busy ? `Run #${busy.id} is running…` : "Ask a question or request changes on this branch…"}
       />
       {fieldError && <p className="text-[12px] text-red">{fieldError}</p>}
       {error && !fieldError && !agentFieldError && <ErrorNote error={error} />}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p id="composer-hint" className="max-w-[52ch] text-[12px] leading-snug text-fog">
-          {busy
-            ? `Run #${busy.id} is in progress. You can send the next message when it finishes.`
-            : `Ask a question or say what to change: the agent answers, or adds commits to the branch. ${
-                remembers ? "It continues the same conversation." : "It gets this item's earlier instructions and report."
-              }`}
-        </p>
+        <Link to={`/chats?runId=${item.latest.id}`} className="inline-flex items-center gap-1.5 text-[12px] text-fog hover:text-bone">
+          <MessagesSquare aria-hidden className="size-3.5" />
+          Edit job or diagnose in Chat
+        </Link>
         <button
           type="button"
           className="btn btn-primary w-full sm:w-auto"
@@ -212,4 +193,3 @@ export function Composer({ item, job, busy, onStarted }: { item: Item; job: Job 
     </section>
   );
 }
-

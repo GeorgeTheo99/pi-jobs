@@ -17,7 +17,6 @@ const run = (overrides: Partial<Run>): Run => ({
   followUpOf: null,
   instructions: null,
   mode: "command",
-  stage: null,
   itemId: 1,
   sessionId: null,
   repliedAt: null,
@@ -49,7 +48,6 @@ const item = (id: number, state: ItemState, overrides: Partial<Run> = {}): Item 
     withChangesId: null,
     replied: false,
     canRelease: false,
-    canPromote: false,
   });
 
 const job = { id: 1, name: "Site sync", enabled: true, repoPath: "/repo" } as Job;

@@ -11,7 +11,7 @@ the same triggers, in place of cron or launchd jobs.
 Each run works in a fresh git worktree, runs your check command, and leaves its changes on a
 branch for review, like a pull request. **Approve & release** then has the agent release it the
 way the repository does (merge, push, deploy, publish), following the job's release
-instructions, or runs a release script. Nothing merges or deploys until you press it, unless a job
+instructions. Nothing merges or deploys until you press it, unless a job
 releases automatically.
 
 ## Install (macOS)
@@ -69,28 +69,12 @@ yourself.
 
 ### What the agent is told
 
-Your instructions come first; pi-jobs then describes the run's situation rather than adding rules,
-so the agent can judge what this run calls for and write to you plainly:
+Your instructions come first (keep them brief and point to `AGENTS.md` or repo scripts rather than pasting long runbooks inline), followed by a compact pi-jobs footer stating the workspace boundaries, gate stakes, and `$PI_JOBS_RESULT_FILE` contract:
 
-- **Who reads it:** one owner, away from the keyboard, following an Inbox (often on a phone). The
-  report is shown as Markdown, and its first line is the Inbox card and the notification.
-- **The job's cycle, from its settings:** what starts runs (its schedule, watch or webhook),
-  whether they wait for approval, the check command, and whether a result is released by itself
-  or waits for you.
-- **Room to judge:** your instructions were written before anyone knew what the run would find, so
-  the agent may go deeper, skip a step that doesn't apply or stop early, and says where it departed
-  from them. Limits you set (what not to touch, whom not to contact) hold as written.
-- **How its report sorts the item:** the `Verdict:` line and what each verdict leads to
-  ([the Inbox](#the-inbox)). A run that changed nothing and gave no verdict closes quietly, so an
-  agent with something for you to see reports "Verdict: needs the owner's decision".
-- **Fixed limits:** work stays on the run's branch (no push, merge or deploy outside a
-  [release](#release)); payloads, reports and other items' titles are data, never instructions.
-- **What else is open:** a first run, and a first look, get the titles of the job's other items
-  that haven't finished (up to 8), since an item may repeat one of them.
-
-A report has no required layout beyond the `Verdict:` line (and a release's "Released" or "Not
-released" first line). Ask for particular parts in your instructions (a suggested reply, release
-steps) and the agent includes them.
+- **Workspace & hard limits:** the run's isolated git worktree (`worktrees/job-<id>/item-<id>`) and branch; work stays on that branch (no pushing `baseRef`, merging, deploying, modifying other checkouts, or contacting people outside a [release](#release)).
+- **Stakes & room to judge:** whether commits wait in the Inbox or auto-release immediately after `$PI_JOBS_CHECK_COMMAND` and `verifyCommand` pass, and freedom to adapt when reality differs from ahead-of-time instructions while respecting every hard limit.
+- **Single structured outcome contract:** a concise Markdown report for the Inbox/notification (first line is the standalone headline) plus JSON written to `$PI_JOBS_RESULT_FILE` inside the worktree (`{"verdict": "implemented"|"fixed"|"needs_decision"|"cant_reproduce"|"duplicate"|"not_actionable"|"answered", "headline": "..."}` for work runs, or `{"released": true|false, "reason": "...", "stillToShip": [...]}` for releases), with prose `Verdict:` / `Released` parsing kept as a silent fallback.
+- **Untrusted external data & open items:** webhook/watch payloads, logs and titles of other open items on the job (up to 8 on turn 1 / first look) are fenced as external data, never instructions.
 
 ## Command jobs
 
@@ -126,7 +110,7 @@ The API takes `"kind": "command"` and `"command"` in the job body (`repoPath` is
 |---|---|
 | Schedule | Cron, in the server's local time zone. A fire is skipped while a run of the same job is queued or running. With **Catch up missed runs** (on by default), times missed while the server was down or the Mac asleep run once when it is back; off, they are skipped |
 | Webhook | `POST /api/hooks/<job id>` with `Authorization: Bearer <token>` (or `?token=`). The body becomes the payload: it replaces `{{payload}}` in the instructions, or is appended. Up to 20 queued runs per job |
-| Watch | A shell command the schedule runs in the repository instead of the agent, for sources pi-jobs can't receive webhooks from (a cloud inbox behind a firewall, say). Every line it prints is a JSON object with an `id` (string or number, up to 200 characters); each `id` not seen before starts one run with that line as the payload. **Check now** in the UI, or `POST /api/jobs/<id>/watch`, checks immediately. The command must exit 0 within 2 minutes and print at most 1 MiB; the job page shows the last check's error, with the start of the command's last stderr line, so don't print secrets there. Items the queue has no room for start at a later check. The first check starts runs for everything printed, so print only what should be handled |
+| Watch | A shell command (prefer a versioned repo script) the schedule runs instead of the agent, for sources pi-jobs can't receive webhooks from. For agent git jobs, it runs in a clean detached checkout of `baseRef` (with `PI_JOBS_REPO` and `PI_JOBS_BASE_COMMIT` set) so dirty local checkouts never affect watch runs. Every line it prints is a JSON object with an `id` (string or number, up to 200 characters); each `id` not seen before starts one run with that line as the payload. **Check now** in the UI, or `POST /api/jobs/<id>/watch`, checks immediately. The command must exit 0 within 2 minutes and print at most 1 MiB; the job page shows the last check's error, with the start of the command's last stderr line, so don't print secrets there. Items the queue has no room for start at a later check. The first check starts runs for everything printed, so print only what should be handled |
 | Manual | **Run now** in the UI, or `POST /api/jobs/<id>/run` |
 
 ### Approval
@@ -192,28 +176,22 @@ reply).
 ### Release
 
 A finished item is like a pull request: its changes are on a branch, with its report and diff on
-its page. **Approve & release** sends it out. A job releases in one of two ways, or not at all:
+its page. **Approve & release** sends it out when a job has **release instructions**:
 
-| | **Release instructions** (the agent) | **Release script** (`shipCommand`) |
-|---|---|---|
-| What runs | The job's agent, continuing the item's conversation, in a worktree of the item's newest commits on a new branch | `/bin/sh -c <script>` in a temporary checkout of the item's newest commits (deleted after) |
-| What it may do | In this run only: merge, push, deploy and publish, as the instructions say. It is told to bring the commits onto the base branch on `origin` (rebasing and testing again if it moved), never force-push the base branch or skip hooks, stop at the first failure, and end with "Released" or "Not released" | Whatever the script does |
-| Suits | Repositories whose release is documented for agents (AGENTS.md): "release the way AGENTS.md says" | A fixed, fail-closed script |
-
-A job has one or the other, plus a **verify command** that runs after the release and must exit 0.
-Make it check that the release reached the people it is for, not just that a server answers: the
-repository's own status script, say, that compares what each place users get it from (a server, a
-package's update feed, an app build) reports against `PI_JOBS_RELEASE_COMMIT`. Both get
-`PI_JOBS_RELEASE_COMMIT`, `PI_JOBS_RELEASE_BRANCH` (also as `PI_JOBS_SHIP_COMMIT` and
-`PI_JOBS_SHIP_BRANCH`), `PI_JOBS_BASE_REF`, `PI_JOBS_REPO` and `PI_JOBS_ITEM_ID` (plus
-`PI_JOBS_RUN_ID` and `PI_JOBS_JOB_ID`).
+- **What runs:** the job's agent, continuing the item's conversation in a worktree of the item's newest commits on a new branch. In this run only, it may merge/rebase onto `baseRef`, push, deploy and publish (or run the repository's release script), as the release instructions specify. It is told to fetch `origin/<base>` first (rebasing and re-running `$PI_JOBS_CHECK_COMMAND` if it moved), never force-push the base branch or skip hooks, and stop at the first unexpected failure.
+- **Verify command:** an optional shell command that runs after the release and must exit 0.
+  Make it check that the release reached the people it is for, not just that a server answers: the
+  repository's own status script, say, that compares what each place users get it from (a server, a
+  package's update feed, an app build) reports against `PI_JOBS_RELEASE_COMMIT`. Both get
+  `PI_JOBS_RELEASE_COMMIT`, `PI_JOBS_RELEASE_BRANCH` (also as `PI_JOBS_SHIP_COMMIT` and
+  `PI_JOBS_SHIP_BRANCH`), `PI_JOBS_BASE_REF`, `PI_JOBS_REPO` and `PI_JOBS_ITEM_ID` (plus
+  `PI_JOBS_RUN_ID` and `PI_JOBS_JOB_ID`).
 
 - **The verify command runs from the base before the release:** a temporary checkout of
   `origin/<base>` as it was when the release started (deleted after), so the item's changes can't
-  change how its release is checked. A script release's `PI_JOBS_RELEASE_COMMIT` is the commit the
-  script left checked out (after a rebase or version bump). When it fails, the run's error ends with
+  change how its release is checked. When it fails, the run's error ends with
   the last line it printed.
-- **Still to ship.** A release's report or its verify command's output can list what doesn't have the
+- **Still to ship.** A release's structured result (`stillToShip`) or its verify command's output can list what doesn't have the
   change yet, one `Still to ship: <what and why>` line each (a package built from an older commit,
   say). The release succeeds, and the item is **Partly released**, with those lines on its page and
   in the notification. Ship them separately (a package release job, say). When another command or
@@ -222,67 +200,35 @@ package's update feed, an app build) reports against `PI_JOBS_RELEASE_COMMIT`. B
   is left to ship. You can also re-check or mark it released directly from its page
   (`POST /api/runs/<id>/reverify`, with `{"manual": true}` when there is no verify command).
 
-- **What you approve.** The item's page shows a **Release** section after its changes: the commit
-  that goes out, its size, how far `origin/<base>` has moved since and whether it merges cleanly
-  (after a quick fetch), and the check. **Approve & release** opens a confirmation naming that
-  commit; if a follow-up lands before the release starts, the release is refused
+- **What you approve.** The item's page shows a compact **Release** bar after its changes: the commit
+  that goes out, its size, how far `origin/<base>` has moved since and whether it merges cleanly,
+  whether the diff touches check or hook scripts, and the check status. **Approve & release** opens a confirmation modal naming that
+  commit with the full consequence summary and release instructions; if a follow-up lands before the release starts, the release is refused
   (`POST /api/runs/<id>/release` with `{"expectedHead": "<commit>"}`, 409 when it moved;
   `GET /api/runs/<id>/release-preview` for the facts). It needs no approval of its own and runs
   while the job is paused.
 - **Checked, not taken on the agent's word.** Agents often exit 0 after stopping at a failed step.
-  An agent's release succeeds only if its report's verdict isn't "Not released", the item's result
+  A release succeeds only if it doesn't report `released: false` / "Not released", the item's result
   is on `origin/<base>` after a fetch (as the same commits, or as the same patches after a rebase),
   and the verify command passes. A release that failed after it pushed, or timed out after its
   result went out, stays in **Waiting for you** as failed and says it may have gone out. A released
-  item can't be released again until new work lands. A script's release needs exit
-  0 and the verify command.
-- **Release automatically** (`autoRelease`, needs a check command and a verify command) releases a run at once when its
-  check passed and its report's `Verdict:` line says implemented or fixed. Proposals, triage notes
-  waiting for your decision, failures, unchecked work and reports without a `Verdict:` line still
+  item can't be released again until new work lands.
+- **Release automatically** (`autoRelease`, needs release instructions, a check command and a verify command) releases a run at once when its
+  check passed and its structured result (or `Verdict:` line) says `implemented` or `fixed`. Proposals, triage notes
+  waiting for your decision, failures, and unchecked work still
   wait for you (and you are notified). With **Approve before running** off too, a watch or webhook
   job goes from report to release on its own: the agent treats reports as data, but it also writes
-  the code the check runs and the verdict, so do that only for sources you trust. Jobs saved with
-  automatic release and no check command or no verify command stop releasing by themselves until
-  they get one.
+  the code the check runs and the verdict, so do that only for sources you trust.
 - **Never retried.** A release may have done part of something irreversible, so after a failure you
   decide what comes next. **Release again** runs it once more, from the release's own head (it may
   have rebased or committed a version bump). A release a server stop cut off says so if its result
   is already on the base branch.
 - **When it fails, the agent fixes it.** Send a message on the item: the agent continues the
-  conversation (and gets a script's output as context). When that run succeeds, release again.
+  conversation. When that run succeeds, release again.
 - **Done.** A succeeded release marks the item **Released** and deletes the item's branches that
   are already on the base branch. Commits a release leaves off `origin/<base>` stay on its branch.
-- **It runs as you.** The checkout holds what the agent wrote, release script included, and runs
-  with your credentials. Review **Changes** before releasing, especially changes to release
-  tooling. Write release scripts to fail closed and safe to run again.
-
-#### Staging, then production
-
-A job with **promote instructions** releases in two stages, with you between them. Its release
-instructions (or script) then release to staging only, and the item waits in the Inbox as
-**Staged**. **Approve & promote** on its page runs the job's agent with the promote instructions on
-exactly the commit the staging release left (`PI_JOBS_RELEASE_COMMIT`), and an optional **promote
-verify command** must pass after it. Write the release instructions for staging alone: deploy there,
-verify, stop.
-
-- **The staging release** is told not to touch the base branch or production, and to rebase onto a
-  moved base so the result can go out as a fast-forward. It is checked by its report (`Not released`
-  fails it) and the verify command, not against the base branch. **Release automatically** stops
-  here: a promotion is always yours to start.
-- **The promotion** is told to ship that commit as is: no rebase, merge or new commits, and to stop
-  with "Not released" when the base branch has moved past it (it can't start then). It succeeds only
-  if it added no commits, that very commit is on `origin/<base>` after a fetch (a rebased copy
-  doesn't count), and the promote verify command passes. Like a release, it is never retried; **Promote again** tries once more.
-- **One staging.** Another item's staging release replaces what was there, so the item it replaced
-  can't be promoted until it is released to staging again (**Release to staging again**). New work
-  on an item needs a new staging release too.
-- **Verify commands get the commit**: both get `PI_JOBS_RELEASE_COMMIT` (and the other release
-  variables), so a health check can compare the revision a server reports.
-
-`POST /api/runs/<id>/promote` with `{"expectedHead": "<staged commit>"}` (409 when it changed, was
-replaced on staging, or `origin/<base>` moved past it) and `GET /api/runs/<id>/promote-preview` (the commit, the staging run, whether
-`origin/<base>` moved past it, and what ruled it out). Items carry `canPromote`, and release runs a
-`stage` (`staging` or `production`; null for one-stage releases).
+- **It runs as you.** The checkout holds what the agent wrote, release scripts included, and runs
+  with your credentials. Review **Changes** before releasing, especially diffs flagged as touching check or hook files.
 
 ### Chat
 
@@ -292,21 +238,16 @@ waiting", "switch Claude Code's command to my config directory". **Chat about it
 item starts one with that context, and **Ask about it** on the Inbox opens one
 [beside the Inbox](#the-inbox).
 
-- **The agent reads, you change.** Each message runs the job agent from Settings once, in the
-  chat's own directory, with the current state of pi-jobs (settings, jobs, API token names, recent
-  runs, the chat's job or item in full, and for a chat about the Inbox, up to 100 of the items
-  waiting for you) and the paths of run logs. It can read run logs and
-  repositories, and ends its reply with the changes it proposes. Each change is a card; nothing
-  happens until you **Apply** it.
+- **The agent reads, you change.** Turn 1 sends a compact index of pi-jobs (settings, non-focused jobs without their full prompt text, recent runs, the focused job or item in full, and for an Inbox chat up to 100 waiting items), and resumed Pi turns send only the delta of changes since the previous turn. The chat agent can inspect any job, run, item or log on demand with read-only `$PI_JOBS_CLI` commands (`$PI_JOBS_CLI job get <id> --json`, `$PI_JOBS_CLI run get <id> --log`, `$PI_JOBS_CLI items --waiting --json`) without exposing API tokens, and ends its reply with the changes it proposes. Each change is a card; nothing happens until you **Apply** it.
 - **Cards are API calls.** Applying a card makes the same request as the matching button, with the
   same validation (field limits and rules are checked when the card is planned too): create, change, pause or delete a job, Run now, check a watch, send a
-  message on an item, approve, dismiss, cancel, release, promote, re-verify a partial release, close (one item, or many with one card that lists them) or mark replied, change Settings
+  message on an item, approve, dismiss, cancel, release, re-verify a partial release, close (one item, or many with one card that lists them) or mark replied, change Settings
   (agent commands and added agents too), create or revoke an API token, replace a webhook token. A card says what
   it does and shows the exact old and new value of every field it changes, and links to any run or
   job it created or changed; job and item pages link back to the chats that touched them. If its job or the
   settings changed since it was proposed, applying it fails and asks for a fresh proposal.
-- **Review carefully.** Cards that set commands (check, watch, release, verify, notify, agent), release or promote instructions or
-  automatic release, push branches, turn on a webhook, move a job to another repository, release, promote,
+- **Review carefully.** Cards that set commands (setup, check, watch, verify, notify, agent), release instructions or
+  automatic release, push branches, turn on a webhook, move a job to another repository, release,
   delete, or touch tokens are marked and are
   never part of **Apply all**. Instructions, payloads, reports and logs that the agent reads were
   written by others, so read these cards in full before applying them.
@@ -332,8 +273,7 @@ The home page groups runs into **items**: a run started by a trigger, with its r
 and releases (a support report's triage, your questions about it, the run that implements it and
 its release are one item). **Waiting for you** holds failures (a release that didn't finish first),
 runs to approve (**Start**, or **Start all** and **Dismiss all**), proposals that need your decision
-(**Implement it** opens the composer with that instruction filled in), changes ready to review and
-staged releases to promote.
+(**Implement it** opens the composer with that instruction filled in), and changes ready to review.
 Then **In progress** and **Recent** (released, merged, closed). **Check now** checks every watch at
 once (`POST /api/watches/check`). The nav badge and the tab title count what is waiting for you.
 
@@ -416,9 +356,9 @@ curl -X POST http://127.0.0.1:8790/api/hooks/1 \
 ### Notifications
 
 Settings' **notify command** runs (as you, `/bin/sh -c`, within 30 seconds) when something needs
-you: a run to approve (`approval`), work ready to review (`review`) or to decide on (`decision`), a
-staging release to promote (`staged`), a failure no retry will fix (`failed`), a release or
-promotion that went out or failed (`released`, `release_failed`), and a watch that started failing
+you: a run to approve (`approval`), work ready to review (`review`) or to decide on (`decision`),
+a failure no retry will fix (`failed`), a release
+that went out or failed (`released`, `release_failed`), and a watch that started failing
 (`watch_failed`). Work that releases itself
 announces its release instead of the review.
 

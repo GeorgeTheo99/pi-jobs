@@ -1,7 +1,7 @@
-import { AlertTriangle, CalendarClock, Play, Plus, RadioTower, Webhook } from "lucide-react";
+import { AlertTriangle, CalendarClock, Play, Plus, RadioTower } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { AgentBadge, ErrorNote, PageHeader, Skeleton, StatusPill, Switch } from "@/components/ui";
+import { ErrorNote, PageHeader, Skeleton, StatusPill, Switch } from "@/components/ui";
 import { api, type Job } from "@/lib/api";
 import { describeSchedule, relativeTime, repoName } from "@/lib/format";
 import { useNow, usePoll } from "@/lib/usePoll";
@@ -67,7 +67,6 @@ export function JobsPage() {
     <>
       <PageHeader
         title="Jobs"
-        meta="Agents that work on your repos on a schedule, from a webhook or watch, or when you run them."
         actions={
           <Link to="/jobs/new" className="btn btn-primary">
             <Plus aria-hidden className="size-4" />
@@ -91,7 +90,7 @@ export function JobsPage() {
             {jobs.map((job) => (
               <li
                 key={job.id}
-                className={`grid items-center gap-x-5 gap-y-2 px-4 py-3.5 transition-colors duration-150 hover:bg-inkwell/70 sm:px-5 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1.3fr)_auto_minmax(150px,1fr)_auto] ${
+                className={`grid items-center gap-x-5 gap-y-2 px-4 py-3.5 transition-colors duration-150 hover:bg-inkwell/70 sm:px-5 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1.2fr)_minmax(140px,0.9fr)_auto] ${
                   job.enabled ? "" : "opacity-60"
                 }`}
               >
@@ -100,52 +99,30 @@ export function JobsPage() {
                     {job.name}
                   </Link>
                   <div className="truncate font-mono text-[12px] text-fog" title={job.repoPath}>
-                    {job.kind === "command" ? job.repoPath : `${repoName(job.repoPath)} · ${job.baseRef}`}
+                    {job.kind === "command" ? `Command · ${repoName(job.repoPath)}` : `${repoName(job.repoPath)} · ${job.baseRef}`}
                   </div>
                 </div>
 
                 <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[13px]">
                   <span className="inline-flex items-center gap-1.5 text-bone">
-                    <CalendarClock aria-hidden className="size-3.5 text-fog" />
-                    {job.watchCommand && job.schedule ? `Checks ${describeSchedule(job.schedule).toLowerCase()}` : describeSchedule(job.schedule)}
+                    {job.watchCommand ? (
+                      <RadioTower aria-hidden className={`size-3.5 ${job.watchError ? "text-red" : "text-fog"}`} />
+                    ) : (
+                      <CalendarClock aria-hidden className="size-3.5 text-fog" />
+                    )}
+                    {job.watchCommand && job.schedule ? `Watches ${describeSchedule(job.schedule).toLowerCase()}` : describeSchedule(job.schedule)}
                   </span>
                   {job.nextRunAt && <span className="text-fog">next {relativeTime(job.nextRunAt, now)}</span>}
-                  {job.webhookToken && (
-                    <span className="inline-flex items-center gap-1 text-fog" title="Webhook trigger on">
-                      <Webhook aria-hidden className="size-3.5" />
-                      Webhook
-                    </span>
-                  )}
-                  {job.watchCommand && (
-                    <span
-                      className={`inline-flex items-center gap-1 ${job.watchError ? "font-semibold text-red" : "text-fog"}`}
-                      title={job.watchError ?? "Watch command on"}
-                    >
-                      {job.watchError ? <AlertTriangle aria-hidden className="size-3.5" /> : <RadioTower aria-hidden className="size-3.5" />}
-                      {job.watchError ? "Watch failing" : "Watch"}
-                    </span>
-                  )}
-                  {job.approveRuns && <span className="text-fog">Approve first</span>}
-                  {job.autoRelease && (
-                    <span className="font-semibold text-amber" title="Runs that pass their check with implemented work are released without asking">
-                      Releases automatically
-                    </span>
-                  )}
-                  {job.warnings && job.warnings.length > 0 && (
-                    <span className="inline-flex items-center gap-1 text-amber" title={job.warnings.join("\n")}>
+                  {job.watchError && (
+                    <span className="inline-flex items-center gap-1 font-semibold text-red" title={job.watchError}>
                       <AlertTriangle aria-hidden className="size-3.5" />
-                      Config drift
+                      Watch failing
                     </span>
                   )}
-                </div>
-
-                <div>
-                  {job.kind === "command" ? (
-                    <span className="chip chip-mono" title={job.command ?? ""}>
-                      Command
+                  {job.autoRelease && (
+                    <span className="text-[12px] font-semibold text-amber" title="Releases automatically when check and verify pass">
+                      Auto-release
                     </span>
-                  ) : (
-                    <AgentBadge agent={job.effectiveAgent} inherited={job.agent === null} />
                   )}
                 </div>
 

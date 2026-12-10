@@ -14,7 +14,6 @@ const PILL_CLASSES: Record<ItemState, string> = {
   running: "pill-amber pill-solid",
   decision: "pill-amber",
   review: "pill-green",
-  staged: "pill-green",
   failed: "pill-red",
   released: "pill-violet",
   partial: "pill-amber",
@@ -39,14 +38,12 @@ export function ItemPill({ item }: { item: Item }) {
         {proposing
           ? "Preparing proposal"
           : failedRelease
-          ? item.latestWork.stage === "production"
-            ? "Promote failed"
-            : "Release failed"
-          : item.state === "closed" && item.latestWork.mode === "command" && item.latestWork.status === "succeeded" && item.latestWork.closedAt === null
-            ? "Succeeded"
-            : isPastFailure(item) && item.latestWork.closedAt === null
-              ? "Failed, since succeeded"
-              : ITEM_STATE_LABELS[item.state]}
+            ? "Release failed"
+            : item.state === "closed" && item.latestWork.mode === "command" && item.latestWork.status === "succeeded" && item.latestWork.closedAt === null
+              ? "Succeeded"
+              : isPastFailure(item) && item.latestWork.closedAt === null
+                ? "Failed, since succeeded"
+                : ITEM_STATE_LABELS[item.state]}
       </span>
       {verdict && <span className="chip">{verdict}</span>}
     </span>
@@ -135,13 +132,6 @@ export function ItemList({ items, jobs }: { items: (Item | ItemGroup)[]; jobs: M
   );
 }
 
-/** What a waiting card says it needs, by the item's state. */
-const WAITING_NOTES: Partial<Record<ItemState, string>> = {
-  decision: "A proposal: implement it, ask about it, or close it",
-  review: "Changes on a branch: review them, then release",
-  failed: "It failed: see what happened, then fix or retry it",
-};
-
 /** What the Inbox's selection needs from a card: which items are ticked, and which a chat card points at. */
 export interface Selection {
   selected: ReadonlySet<number>;
@@ -229,13 +219,13 @@ export function WaitingCard({ item, job, onChanged, selection }: { item: Item; j
         <span className="text-[12px] text-fog">
           {item.state === "approval"
             ? paused
-              ? "The job is paused. Resume it to start."
+              ? "Job is paused. Resume it to start."
               : run.mode === "command"
-                ? `Command in ${job ? repoName(job.repoPath) : "its directory"}`
-                : `${agentLabel(run.agentOverride ? run.agent : (job?.effectiveAgent ?? run.agent))} on ${job ? repoName(job.repoPath) : "the repository"}`
+                ? `Command in ${job ? repoName(job.repoPath) : "directory"}`
+                : `${agentLabel(run.agentOverride ? run.agent : (job?.effectiveAgent ?? run.agent))} · ${job ? repoName(job.repoPath) : "repo"}`
             : failedRelease
-              ? "The release didn't finish: check what it did before releasing again"
-              : WAITING_NOTES[item.state]}
+              ? "Check live state before releasing again"
+              : null}
         </span>
         <div className="flex w-full flex-wrap justify-end gap-2 sm:w-auto">
           {item.state === "approval" ? (
@@ -345,8 +335,7 @@ export function FailingCard({
           {common.count < items.length && <span className="text-fog"> · {common.count} of them</span>}
         </p>
       )}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-[12px] text-fog">It keeps failing: see the latest, then fix it or close them</span>
+      <div className="flex flex-wrap items-center justify-end gap-2">
         <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto">
           <button type="button" className="btn btn-ghost col-span-2" aria-expanded={open} onClick={() => setOpen(!open)}>
             <ChevronDown aria-hidden className={`size-3.5 transition-transform duration-150 ${open ? "rotate-180" : ""}`} />

@@ -9,22 +9,15 @@ export type Trigger = "manual" | "schedule" | "webhook" | "watch";
 /**
  * A change run may commit to a branch; an ask run only answers, and its checkout is discarded. A
  * propose run reviews an item read-only before approval and writes a proposal of what Start will do;
- * its checkout is discarded. A release: a "release" run has the agent release the item's result by
- * the job's release instructions, a "ship" run runs the job's release script (shipCommand, no agent)
- * on it. A command run runs a command job's shell command in its directory: no agent, worktree or
- * branch.
+ * its checkout is discarded. A release run has the agent release the item's result by the job's
+ * release instructions. A command run runs a command job's shell command in its directory: no agent,
+ * worktree or branch.
  */
-export type RunMode = "change" | "ask" | "propose" | "ship" | "release" | "command";
+export type RunMode = "change" | "ask" | "propose" | "release" | "command";
 /** Read-only auxiliary runs that never produce work commits or change an item's verdict. */
 export const NON_WORK_MODES: readonly RunMode[] = ["ask", "propose"];
-/** Runs that release an item, by its agent or its release script. */
-export const RELEASE_MODES: readonly RunMode[] = ["ship", "release"];
-/**
- * A release run's stage, for jobs that promote: "staging" releases the item to staging (the job's
- * release instructions or script), "production" promotes the staged commit (its promote
- * instructions). Null for a release that goes all the way, and for every other run.
- */
-export type ReleaseStage = "staging" | "production";
+/** Runs that release an item. */
+export const RELEASE_MODES: readonly RunMode[] = ["release"];
 export type RunStatus = "awaiting_approval" | "queued" | "running" | "succeeded" | "failed" | "canceled" | "timed_out";
 /** Runs that haven't finished: one waiting for approval counts, so it holds back the schedule too. */
 export const ACTIVE_STATUSES: readonly RunStatus[] = ["awaiting_approval", "queued", "running"];
@@ -70,28 +63,16 @@ export interface JobInput {
   /** When approveRuns is on, run the agent read-only first to write a proposal of what Start will do. */
   proposeBeforeApproval: boolean;
   /**
-   * The release script (merge, release, deploy: whatever the repository's own script does), run on
-   * an item's result when the owner releases it, or by autoRelease. Exclusive with releaseInstructions.
-   */
-  shipCommand: string | null;
-  /**
-   * Instructions for the agent to release an item's result (merge, push, deploy, publish), in place of
-   * a ship command. The agent may push in that run only; the owner starts it, or autoRelease does.
+   * Instructions for the agent to release an item's result (merge, push, deploy, publish).
+   * The agent may push in that run only; the owner starts it, or autoRelease does.
    */
   releaseInstructions: string | null;
   /**
-   * Shell command run in the repository after a release exits 0 (a health check, say); it must exit 0
-   * too, or the release fails.
+   * Shell command run in a clean base checkout after a release exits 0 (a health check, say); it must
+   * exit 0 too, or the release fails.
    */
   verifyCommand: string | null;
-  /**
-   * Instructions for the agent to promote an item's staged commit to production. When set, releases
-   * stop at staging and the owner promotes each item afterwards; null for one-stage releases.
-   */
-  promoteInstructions: string | null;
-  /** Shell command run after a promotion exits 0 (a production health check, say); it must exit 0 too. */
-  promoteVerifyCommand: string | null;
-  /** Ship an item as soon as a run of it succeeds with changes, without waiting for the owner. */
+  /** Release an item as soon as a run of it succeeds with changes, without waiting for the owner. */
   autoRelease: boolean;
   enabled: boolean;
 }
@@ -144,8 +125,6 @@ export interface Run {
   /** A follow-up's instructions, which take the place of the job's. */
   instructions: string | null;
   mode: RunMode;
-  /** A release run's stage when its job promotes; null otherwise. */
-  stage: ReleaseStage | null;
   /** The first run of this one's item: a triggered run, with its retries and follow-ups. */
   itemId: number;
   /** The agent session the run used, which its item's later runs resume; null for agents without sessions. */
@@ -197,7 +176,7 @@ export interface Run {
 }
 
 export type RunPatch = Partial<
-  Omit<Run, "id" | "jobId" | "trigger" | "payload" | "attempt" | "retryOf" | "notBefore" | "followUpOf" | "stage" | "itemId" | "createdAt">
+  Omit<Run, "id" | "jobId" | "trigger" | "payload" | "attempt" | "retryOf" | "notBefore" | "followUpOf" | "itemId" | "createdAt">
 >;
 
 export const DEFAULT_RETRIES = 2;
@@ -559,12 +538,9 @@ function toJob(row: Row): Job {
     catchUp: row.catch_up === 1,
     retries: Number(row.retries),
     watchCommand: (row.watch_command as string | null) ?? null,
-    shipCommand: (row.ship_command as string | null) ?? null,
     releaseInstructions: (row.release_instructions as string | null) ?? null,
     autoRelease: row.auto_release === 1,
     verifyCommand: (row.verify_command as string | null) ?? null,
-    promoteInstructions: (row.promote_instructions as string | null) ?? null,
-    promoteVerifyCommand: (row.promote_verify_command as string | null) ?? null,
     approveRuns: row.approve_runs === 1,
     proposeBeforeApproval: row.propose_before_approval === 1,
     enabled: row.enabled === 1,
@@ -640,10 +616,11 @@ function toRun(row: Row): Run {
     instructions: (row.instructions as string | null) ?? null,
     summary: (row.summary as string | null) ?? null,
     mode:
-      row.mode === "ask" || row.mode === "propose" || row.mode === "ship" || row.mode === "release" || row.mode === "command"
+      row.mode === "ask" || row.mode === "propose" || row.mode === "release" || row.mode === "command"
         ? row.mode
-        : "change",
-    stage: row.stage === "staging" || row.stage === "production" ? row.stage : null,
+        : row.mode === "ship"
+          ? "release"
+          : "change",
     itemId: Number(row.item_id ?? row.id),
     sessionId: (row.session_id as string | null) ?? null,
     requestedBy: (row.requested_by as string | null) ?? null,
@@ -713,6 +690,13 @@ export class Store {
       }
       this.backfillItems();
       if (addedTurnSessionId) this.backfillChatTurnSessions();
+      this.db.exec(`
+        UPDATE jobs
+        SET release_instructions = 'Run: ' || trim(ship_command), ship_command = NULL
+        WHERE ship_command IS NOT NULL AND trim(ship_command) != ''
+          AND (release_instructions IS NULL OR trim(release_instructions) = '');
+        UPDATE runs SET mode = 'release' WHERE mode = 'ship';
+      `);
     });
     // After the columns exist: databases from before items get item_id from ALTER TABLE above.
     this.db.exec("CREATE INDEX IF NOT EXISTS runs_by_item ON runs(item_id, id)");
@@ -879,10 +863,10 @@ export class Store {
     const result = this.db
       .prepare(
         `INSERT INTO jobs (name, kind, command, repo_path, base_ref, prompt, agent, schedule, webhook_token,
-           timeout_minutes, setup_command, check_command, check_timeout_minutes, push_branch, catch_up, retries, watch_command, approve_runs, propose_before_approval, ship_command,
-           release_instructions, verify_command, promote_instructions, promote_verify_command, auto_release, enabled,
+           timeout_minutes, setup_command, check_command, check_timeout_minutes, push_branch, catch_up, retries, watch_command, approve_runs, propose_before_approval,
+           release_instructions, verify_command, auto_release, enabled,
            created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.name,
@@ -904,11 +888,8 @@ export class Store {
         input.watchCommand,
         input.approveRuns ? 1 : 0,
         input.proposeBeforeApproval ? 1 : 0,
-        input.shipCommand,
         input.releaseInstructions,
         input.verifyCommand,
-        input.promoteInstructions,
-        input.promoteVerifyCommand,
         input.autoRelease ? 1 : 0,
         input.enabled ? 1 : 0,
         ts,
@@ -922,8 +903,8 @@ export class Store {
       .prepare(
         `UPDATE jobs SET name = ?, kind = ?, command = ?, repo_path = ?, base_ref = ?, prompt = ?, agent = ?, schedule = ?,
            webhook_token = ?, timeout_minutes = ?, setup_command = ?, check_command = ?, check_timeout_minutes = ?, push_branch = ?, catch_up = ?, retries = ?,
-           watch_command = ?, approve_runs = ?, propose_before_approval = ?, ship_command = ?, release_instructions = ?, verify_command = ?,
-           promote_instructions = ?, promote_verify_command = ?, auto_release = ?, enabled = ?,
+           watch_command = ?, approve_runs = ?, propose_before_approval = ?, ship_command = NULL, release_instructions = ?, verify_command = ?,
+           promote_instructions = NULL, promote_verify_command = NULL, auto_release = ?, enabled = ?,
            updated_at = ?
          WHERE id = ?`,
       )
@@ -947,11 +928,8 @@ export class Store {
         input.watchCommand,
         input.approveRuns ? 1 : 0,
         input.proposeBeforeApproval ? 1 : 0,
-        input.shipCommand,
         input.releaseInstructions,
         input.verifyCommand,
-        input.promoteInstructions,
-        input.promoteVerifyCommand,
         input.autoRelease ? 1 : 0,
         input.enabled ? 1 : 0,
         now(),
@@ -1104,26 +1082,19 @@ export class Store {
     return this.getRun(Number(result.lastInsertRowid))!;
   }
 
-  /**
-   * Queues a ship run on `of`'s item: the job's ship command (mode "ship") or release or promote
-   * instructions (mode "release"), recorded as the run's instructions. A ship command's run carries the
-   * item's agent session on, so the agent's next follow-up continues that conversation; a release run
-   * picks its session when it starts, like a follow-up.
-   */
+  /** Queues a release run on `of`'s item using the job's release instructions. */
   createRelease(
     of: Run,
     agent: AgentId,
     instructions: string,
-    mode: "ship" | "release" = "ship",
-    stage: ReleaseStage | null = null,
     agentOverride = false,
   ): Run {
     const result = this.db
       .prepare(
-        `INSERT INTO runs (job_id, trigger, status, agent, agent_override, payload, follow_up_of, instructions, mode, stage, item_id, session_id, created_at)
-         VALUES (?, 'manual', 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO runs (job_id, trigger, status, agent, agent_override, payload, follow_up_of, instructions, mode, item_id, created_at)
+         VALUES (?, 'manual', 'queued', ?, ?, ?, ?, ?, 'release', ?, ?)`,
       )
-      .run(of.jobId, agent, agentOverride ? 1 : 0, of.payload, of.id, instructions, mode, stage, of.itemId, mode === "ship" ? of.sessionId : null, now());
+      .run(of.jobId, agent, agentOverride ? 1 : 0, of.payload, of.id, instructions, of.itemId, now());
     return this.getRun(Number(result.lastInsertRowid))!;
   }
 
@@ -1297,14 +1268,6 @@ export class Store {
       .map((row) => Number((row as { id: number }).id));
   }
 
-  /** Staging releases of the job's other items that started after run `afterId`: each replaced what was on staging. */
-  laterStagings(jobId: number, itemId: number, afterId: number): Run[] {
-    return this.db
-      .prepare("SELECT * FROM runs WHERE job_id = ? AND stage = 'staging' AND item_id != ? AND id > ? AND started_at IS NOT NULL ORDER BY id")
-      .all(jobId, itemId, afterId)
-      .map((r) => toRun(r as Row));
-  }
-
   /** Releases a server stop cut off since `since`: they may have gone out before it. */
   interruptedReleases(since: string): Run[] {
     return this.db
@@ -1314,14 +1277,14 @@ export class Store {
   }
 
   /**
-   * Succeeded non-staging release runs that still have items left to ship and remain the latest
+   * Succeeded release runs that still have items left to ship and remain the latest
    * work of their item (newest first, capped at 50).
    */
   partialReleases(limit = 50): Run[] {
     const candidates = this.db
       .prepare(
         `SELECT * FROM runs
-         WHERE mode IN ('release', 'ship') AND status = 'succeeded' AND (stage IS NULL OR stage != 'staging') AND still_to_ship IS NOT NULL
+         WHERE mode = 'release' AND status = 'succeeded' AND still_to_ship IS NOT NULL
          ORDER BY id DESC LIMIT ?`,
       )
       .all(limit)

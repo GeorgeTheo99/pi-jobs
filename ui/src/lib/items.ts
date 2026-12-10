@@ -24,8 +24,6 @@ export interface Item {
   replied: boolean;
   /** Approve & release can start now. */
   canRelease: boolean;
-  /** Approve & promote can start now. */
-  canPromote: boolean;
   /** Chats connected to this item (on single-item responses). */
   chats?: RelatedChat[];
   /** Partial releases verified as fully shipped after one of this item's runs succeeded. */
@@ -37,7 +35,6 @@ export const ITEM_STATE_LABELS: Record<ItemState, string> = {
   running: "Running",
   decision: "Needs your decision",
   review: "Ready to review",
-  staged: "Staged",
   failed: "Failed",
   released: "Released",
   partial: "Partly released",
@@ -46,7 +43,7 @@ export const ITEM_STATE_LABELS: Record<ItemState, string> = {
 };
 
 /** Items waiting on the owner: they head the Inbox and count in its badge. */
-export const WAITING_STATES: readonly ItemState[] = ["approval", "decision", "review", "staged", "failed"];
+export const WAITING_STATES: readonly ItemState[] = ["approval", "decision", "review", "failed"];
 
 export function toItem(data: ItemData): Item {
   const byId = (id: number | null) => (id === null ? null : (data.runs.find((run) => run.id === id) ?? null));
@@ -61,7 +58,6 @@ export function toItem(data: ItemData): Item {
     withChanges: byId(data.withChangesId),
     replied: data.replied,
     canRelease: data.canRelease,
-    canPromote: data.canPromote,
     chats: data.chats,
     verifiedReleases: data.verifiedReleases,
   };

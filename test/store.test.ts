@@ -37,8 +37,8 @@ test("a job's streak of failed scheduled runs counts each run by its last attemp
   const store = new Store(":memory:");
   t.after(() => store.close());
   const input = { name: "j", kind: "command", command: "true", repoPath: "/r", baseRef: "", prompt: "", agent: null, schedule: "0 * * * *", timeoutMinutes: 5,
-    checkCommand: null, pushBranch: false, catchUp: true, retries: 1, watchCommand: null, approveRuns: false, proposeBeforeApproval: false, shipCommand: null, releaseInstructions: null,
-    verifyCommand: null, promoteInstructions: null, promoteVerifyCommand: null, autoRelease: false, enabled: true } as const;
+    checkCommand: null, pushBranch: false, catchUp: true, retries: 1, watchCommand: null, approveRuns: false, proposeBeforeApproval: false, releaseInstructions: null,
+    verifyCommand: null, autoRelease: false, enabled: true } as const;
   const job = store.createJob(input, null);
   const other = store.createJob(input, null);
   const finish = (trigger: "schedule" | "manual", status: "succeeded" | "failed" | "timed_out" | "canceled", at: string, jobId = job.id) =>
@@ -80,7 +80,7 @@ test("runs from before items were stored get their item from the run they retry 
   const first = new Store(file);
   const job = first.createJob(
     { name: "j", kind: "agent", command: null, repoPath: dir, baseRef: "main", prompt: "p", agent: null, schedule: null, timeoutMinutes: 5, checkCommand: null,
-      pushBranch: false, catchUp: true, retries: 0, watchCommand: null, approveRuns: false, proposeBeforeApproval: false, shipCommand: null, releaseInstructions: null, verifyCommand: null, promoteInstructions: null, promoteVerifyCommand: null, autoRelease: false, enabled: true },
+      pushBranch: false, catchUp: true, retries: 0, watchCommand: null, approveRuns: false, proposeBeforeApproval: false, releaseInstructions: null, verifyCommand: null, autoRelease: false, enabled: true },
     null,
   );
   const root = first.createRun(job.id, "watch", "pi", null);
@@ -97,4 +97,26 @@ test("runs from before items were stored get their item from the run they retry 
   assert.deepEqual(reopened.itemRuns(other.id).map((r) => r.id), [other.id]);
   assert.equal(reopened.getRun(retry.id)!.mode, "change");
   assert.equal(statSync(file).mode & 0o777, 0o600, "SQLite database stays owner-only even under umask 022");
+});
+
+test("legacy ship_command jobs and ship-mode runs migrate cleanly to releaseInstructions and release mode", (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "pi-jobs-store-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "legacy-ship.db");
+  const first = new Store(file);
+  const job = first.createJob(
+    { name: "Legacy ship", kind: "agent", command: null, repoPath: dir, baseRef: "main", prompt: "p", agent: null, schedule: null, timeoutMinutes: 5, checkCommand: null,
+      pushBranch: false, catchUp: true, retries: 0, watchCommand: null, approveRuns: false, proposeBeforeApproval: false, releaseInstructions: null, verifyCommand: null, autoRelease: false, enabled: true },
+    null,
+  );
+  const root = first.createRun(job.id, "manual", "pi", null);
+  const rel = first.createRelease(root, "pi", "scripts/ship.sh");
+  first.db.exec(`UPDATE jobs SET ship_command = '  scripts/ship.sh --prod  ', release_instructions = NULL WHERE id = ${job.id};
+    UPDATE runs SET mode = 'ship' WHERE id = ${rel.id};`);
+  first.close();
+
+  const migrated = new Store(file);
+  t.after(() => migrated.close());
+  assert.equal(migrated.getJob(job.id)?.releaseInstructions, "Run: scripts/ship.sh --prod");
+  assert.equal(migrated.getRun(rel.id)?.mode, "release");
 });

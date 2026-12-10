@@ -1,4 +1,4 @@
-import { AlertTriangle, MessagesSquare, Play, RadioTower, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
+import { AlertTriangle, MessagesSquare, Play, Plus, RadioTower, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ItemList } from "@/components/Items";
@@ -21,7 +21,7 @@ import {
   type WatchResult,
   type WatchRunRecord,
 } from "@/lib/api";
-import { SCHEDULE_PRESETS, dateTime, describeSchedule, relativeTime } from "@/lib/format";
+import { SCHEDULE_PRESETS, dateTime, describeSchedule, relativeTime, repoName } from "@/lib/format";
 import { useNow, usePoll } from "@/lib/usePoll";
 import { useItems } from "@/lib/useItems";
 
@@ -43,16 +43,21 @@ const EMPTY_DRAFT: JobDraft = {
   catchUp: true,
   retries: 2,
   watchCommand: "",
-  shipCommand: "",
   releaseInstructions: "",
   verifyCommand: "",
-  promoteInstructions: "",
-  promoteVerifyCommand: "",
   autoRelease: false,
   approveRuns: false,
   proposeBeforeApproval: false,
   enabled: true,
 };
+
+type StartGate = "immediate" | "approve" | "propose";
+
+function startGateOf(draft: Pick<JobDraft, "kind" | "approveRuns" | "proposeBeforeApproval">): StartGate {
+  if (!draft.approveRuns) return "immediate";
+  if (draft.kind !== "command" && draft.proposeBeforeApproval) return "propose";
+  return "approve";
+}
 
 export function JobPage() {
   const { id } = useParams();
@@ -84,10 +89,21 @@ function JobEditor({ job, onSaved }: { job: Job | null; onSaved: (job: Job) => v
   const [manualPayload, setManualPayload] = useState("");
   const [preflighting, setPreflighting] = useState(false);
   const [preflight, setPreflight] = useState<JobPreflightResult | null>(null);
+  const [watchExpanded, setWatchExpanded] = useState(() => Boolean(job?.watchCommand));
+  const [releaseExpanded, setReleaseExpanded] = useState(() => Boolean(job?.releaseInstructions || job?.verifyCommand));
   const settings = usePoll(api.settings, null);
 
   const set = <K extends keyof JobDraft>(key: K, value: JobDraft[K]) => {
     setDraft((d) => ({ ...d, [key]: value }));
+    setSavedAt(null);
+  };
+
+  const setStartGate = (gate: StartGate) => {
+    setDraft((d) => ({
+      ...d,
+      approveRuns: gate !== "immediate",
+      proposeBeforeApproval: gate === "propose" && d.kind !== "command",
+    }));
     setSavedAt(null);
   };
 
@@ -97,11 +113,23 @@ function JobEditor({ job, onSaved }: { job: Job | null; onSaved: (job: Job) => v
     setError(null);
     setFields({});
     try {
-      // Pausing happens in the header, at once; saving the form leaves it as it is. A command job has
-      // no agent, checks or release: drop anything set while the form was in Agent mode.
       const changes: Partial<JobDraft> =
         draft.kind === "command"
-          ? { ...draft, agent: null, baseRef: "", prompt: "", setupCommand: "", checkCommand: "", checkTimeoutMinutes: null, watchCommand: "", pushBranch: false, proposeBeforeApproval: false, shipCommand: "", releaseInstructions: "", verifyCommand: "", promoteInstructions: "", promoteVerifyCommand: "", autoRelease: false }
+          ? {
+              ...draft,
+              agent: null,
+              baseRef: "",
+              prompt: "",
+              setupCommand: "",
+              checkCommand: "",
+              checkTimeoutMinutes: null,
+              watchCommand: "",
+              pushBranch: false,
+              proposeBeforeApproval: false,
+              releaseInstructions: "",
+              verifyCommand: "",
+              autoRelease: false,
+            }
           : { ...draft, command: "", proposeBeforeApproval: draft.approveRuns && draft.proposeBeforeApproval };
       delete changes.enabled;
       const saved = job ? await api.patchJob(job.id, changes) : await api.createJob({ ...draft, ...changes });
@@ -181,12 +209,29 @@ function JobEditor({ job, onSaved }: { job: Job | null; onSaved: (job: Job) => v
   };
 
   const isCommand = draft.kind === "command";
+  const gate = startGateOf(draft);
   const defaultAgent = settings.data?.defaultAgent;
-  // Settings' agents (built-ins, then added launchers and the like), plus the job's own if it was since removed.
-  // Pi on one of its models ("pi:<alias>") is Pi here, with the model picked below.
   const agentIds = Object.keys(settings.data?.agents ?? { pi: null, claude: null, codex: null });
   const chosen = draft.agent === null ? null : settingsAgentOf(draft.agent);
   if (chosen && !agentIds.includes(chosen)) agentIds.push(chosen);
+
+  const showWatch = watchExpanded || Boolean(draft.watchCommand.trim() || fields.watchCommand);
+  const showRelease = releaseExpanded || Boolean(draft.releaseInstructions.trim() || draft.verifyCommand.trim() || fields.releaseInstructions || fields.verifyCommand || fields.autoRelease);
+  const advancedHasError = Boolean(fields.agent || fields.setupCommand || fields.checkTimeoutMinutes || fields.timeoutMinutes || fields.retries);
+  const effectiveAgentLabel = isCommand
+    ? null
+    : draft.agent === null
+      ? `Default (${agentLabel(defaultAgent ?? "pi")})`
+      : agentLabel(draft.agent);
+  const advancedSummary = [
+    effectiveAgentLabel,
+    `${draft.timeoutMinutes}m timeout`,
+    `${draft.retries} retr${draft.retries === 1 ? "y" : "ies"}`,
+    !isCommand && draft.setupCommand.trim() ? "setup set" : null,
+    !isCommand && draft.pushBranch ? "pushes branch" : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
     <>
@@ -202,7 +247,7 @@ function JobEditor({ job, onSaved }: { job: Job | null; onSaved: (job: Job) => v
             <>
               <Link to={`/chats?jobId=${job.id}`} className="btn btn-ghost">
                 <MessagesSquare aria-hidden className="size-3.5" />
-                Chat about it
+                Chat
               </Link>
               <label className="flex items-center gap-2 text-[13px] text-fog">
                 {job.enabled ? "Enabled" : "Paused"}
@@ -236,11 +281,7 @@ function JobEditor({ job, onSaved }: { job: Job | null; onSaved: (job: Job) => v
 
       {job && showPayloadBox && (
         <div className="mb-6 grid max-w-[760px] gap-3 rounded-[12px] border border-steel/50 bg-inkwell/60 p-4">
-          <div className="text-[13px] text-bone">
-            {job.watchCommand
-              ? "This job normally starts runs from its watch command. Paste a JSON or text payload to test one item manually:"
-              : "This job expects {{payload}} in its instructions. Paste a payload for this manual run:"}
-          </div>
+          <div className="text-[13px] text-bone">Payload for manual run:</div>
           <textarea
             className="field min-h-[88px] resize-y font-mono text-[12px]"
             placeholder='{"id": "test-1", "title": "Sample item"}'
@@ -257,11 +298,7 @@ function JobEditor({ job, onSaved }: { job: Job | null; onSaved: (job: Job) => v
               <Play aria-hidden className="size-3.5" />
               Start run with payload
             </button>
-            <button
-              type="button"
-              className="btn btn-ghost"
-              onClick={() => void runNow({ allowEmptyPayload: true })}
-            >
+            <button type="button" className="btn btn-ghost" onClick={() => void runNow({ allowEmptyPayload: true })}>
               Run without payload
             </button>
             <button type="button" className="btn btn-ghost ml-auto" onClick={() => setShowPayloadBox(false)}>
@@ -279,495 +316,417 @@ function JobEditor({ job, onSaved }: { job: Job | null; onSaved: (job: Job) => v
 
       <div className="grid gap-8">
         {job && <JobItems job={job} />}
-        {job && job.chats && job.chats.length > 0 && <JobChats job={job} />}
         <EditSection open={!job}>
-        <form onSubmit={(e) => void submit(e)} className="grid max-w-[760px] gap-7" noValidate>
-          <Section title="What">
-            {!job && (
-              <div className="grid gap-2">
-                <div role="radiogroup" aria-label="Kind of job" className="segmented justify-self-start">
-                  <SegmentButton checked={!isCommand} onClick={() => set("kind", "agent")}>
-                    Agent
-                  </SegmentButton>
-                  <SegmentButton checked={isCommand} onClick={() => set("kind", "command")}>
-                    Command
-                  </SegmentButton>
+          <form onSubmit={(e) => void submit(e)} className="grid max-w-[760px] gap-7" noValidate>
+            <Section title="Task">
+              {!job && (
+                <div className="grid gap-1.5">
+                  <div role="radiogroup" aria-label="Kind of job" className="segmented justify-self-start">
+                    <SegmentButton checked={!isCommand} onClick={() => set("kind", "agent")}>
+                      Agent
+                    </SegmentButton>
+                    <SegmentButton checked={isCommand} onClick={() => set("kind", "command")}>
+                      Command
+                    </SegmentButton>
+                  </div>
+                  {fields.kind && <p className="text-[12px] text-red">{fields.kind}</p>}
                 </div>
-                <p className="text-[12px] text-fog">
-                  {isCommand
-                    ? "Runs a shell command in a directory on its triggers, like a cron or launchd job: no agent, worktree or branch. Its output and exit code are the run."
-                    : "Runs a coding agent in a fresh worktree of a git repository and leaves its changes on a branch for review."}
-                </p>
-                {fields.kind && <p className="text-[12px] text-red">{fields.kind}</p>}
-              </div>
-            )}
-            <Field label="Name" error={fields.name}>
-              {(p) => (
-                <input
-                  {...p}
-                  className="field"
-                  value={draft.name}
-                  onChange={(e) => set("name", e.target.value)}
-                  placeholder={isCommand ? "Nightly backup" : "Check for new gateway models"}
-                />
               )}
-            </Field>
-            {isCommand ? (
-              <>
-                <Field label="Directory" error={fields.repoPath} hint="Directory the command runs in. It doesn't need to be a git repository.">
-                  {(p) => (
-                    <PathPicker
-                      {...p}
-                      mode="directory"
-                      value={draft.repoPath}
-                      onChange={(value) => set("repoPath", value)}
-                      placeholder="/Users/me/local_code/backups"
-                    />
+              <Field label="Name" error={fields.name}>
+                {(p) => (
+                  <input
+                    {...p}
+                    className="field"
+                    value={draft.name}
+                    onChange={(e) => set("name", e.target.value)}
+                    placeholder={isCommand ? "Publish Mac package" : "Support triage"}
+                  />
+                )}
+              </Field>
+              {isCommand ? (
+                <>
+                  <Field label="Directory" error={fields.repoPath}>
+                    {(p) => (
+                      <PathPicker
+                        {...p}
+                        mode="directory"
+                        value={draft.repoPath}
+                        onChange={(value) => set("repoPath", value)}
+                        placeholder="/Users/me/local_code/my-app"
+                      />
+                    )}
+                  </Field>
+                  <Field label="Shell command" error={fields.command}>
+                    {(p) => (
+                      <textarea
+                        {...p}
+                        className="field min-h-[88px] resize-y font-mono text-[13px] leading-relaxed"
+                        value={draft.command}
+                        onChange={(e) => set("command", e.target.value)}
+                        placeholder="scripts/publish.sh"
+                        spellCheck={false}
+                        autoCapitalize="off"
+                      />
+                    )}
+                  </Field>
+                </>
+              ) : (
+                <>
+                  <div className="grid items-start gap-4 sm:grid-cols-[minmax(0,1fr)_160px]">
+                    <Field label="Repository" error={fields.repoPath}>
+                      {(p) => (
+                        <PathPicker
+                          {...p}
+                          mode="repo"
+                          value={draft.repoPath}
+                          onChange={(value) => set("repoPath", value)}
+                          placeholder="/Users/me/local_code/my-app"
+                        />
+                      )}
+                    </Field>
+                    <Field label="Base branch" error={fields.baseRef}>
+                      {(p) => (
+                        <input
+                          {...p}
+                          className="field font-mono text-[13px]"
+                          value={draft.baseRef}
+                          onChange={(e) => set("baseRef", e.target.value)}
+                          spellCheck={false}
+                          autoCapitalize="off"
+                        />
+                      )}
+                    </Field>
+                  </div>
+                  <Field label="Instructions" error={fields.prompt} hint="Keep brief (5 to 10 lines); point to repo docs or scripts. Use {{payload}} for watch or webhook input.">
+                    {(p) => (
+                      <textarea
+                        {...p}
+                        className="field min-h-[150px] resize-y leading-relaxed"
+                        value={draft.prompt}
+                        onChange={(e) => set("prompt", e.target.value)}
+                        placeholder="Triage and implement {{payload}} following docs/support-triage.md."
+                      />
+                    )}
+                  </Field>
+                </>
+              )}
+            </Section>
+
+            <Section title="Triggers & gate">
+              <ScheduleField value={draft.schedule} error={fields.schedule} onChange={(v) => set("schedule", v)} />
+              {!isCommand && (
+                showWatch ? (
+                  <div className="grid gap-3">
+                    <Field label="Watch filter command (JSON lines with id)" error={fields.watchCommand}>
+                      {(p) => (
+                        <input
+                          {...p}
+                          className="field font-mono text-[13px]"
+                          value={draft.watchCommand}
+                          onChange={(e) => set("watchCommand", e.target.value)}
+                          placeholder="node scripts/watch-feed.mjs"
+                          spellCheck={false}
+                          autoCapitalize="off"
+                        />
+                      )}
+                    </Field>
+                    {job?.watchCommand && <WatchStatus job={job} />}
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm justify-self-start"
+                    onClick={() => setWatchExpanded(true)}
+                  >
+                    <Plus aria-hidden className="size-3.5" />
+                    Filter schedule with a watch command
+                  </button>
+                )
+              )}
+              <div className="grid gap-3">
+                <ToggleRow
+                  label="Webhook trigger"
+                  checked={draft.webhookEnabled}
+                  onChange={(v) => set("webhookEnabled", v)}
+                />
+                {draft.webhookEnabled && <WebhookDetails job={job} onRotated={onSaved} />}
+              </div>
+              <div className="grid gap-1.5">
+                <span className="control-label text-bone">Start gate (scheduled, watch &amp; webhook runs)</span>
+                <div role="radiogroup" aria-label="Start gate" className="segmented justify-self-start">
+                  <SegmentButton checked={gate === "immediate"} onClick={() => setStartGate("immediate")}>
+                    Run immediately
+                  </SegmentButton>
+                  <SegmentButton checked={gate === "approve"} onClick={() => setStartGate("approve")}>
+                    Approve first
+                  </SegmentButton>
+                  {!isCommand && (
+                    <SegmentButton checked={gate === "propose"} onClick={() => setStartGate("propose")}>
+                      Propose, then approve
+                    </SegmentButton>
                   )}
-                </Field>
-                <Field
-                  label="Command"
-                  error={fields.command}
-                  hint={
-                    <>
-                      Run with <code className="font-mono text-bone">/bin/sh -c</code> as you, with the server's PATH. A webhook's body is in{" "}
-                      <code className="font-mono text-bone">PI_JOBS_PAYLOAD</code>. A non-zero exit fails the run.
-                    </>
-                  }
-                >
+                </div>
+              </div>
+            </Section>
+
+            {!isCommand && (
+              <Section title="Checks & release">
+                <Field label="Check command" error={fields.checkCommand}>
                   {(p) => (
-                    <textarea
+                    <input
                       {...p}
-                      className="field min-h-[96px] resize-y font-mono text-[13px] leading-relaxed"
-                      value={draft.command}
-                      onChange={(e) => set("command", e.target.value)}
-                      placeholder="python3 backup.py run"
+                      className="field font-mono text-[13px]"
+                      value={draft.checkCommand}
+                      onChange={(e) => set("checkCommand", e.target.value)}
+                      placeholder="scripts/check-changes.sh"
                       spellCheck={false}
                       autoCapitalize="off"
                     />
                   )}
                 </Field>
-              </>
-            ) : (
-              <>
-            <div className="grid items-start gap-4 sm:grid-cols-[minmax(0,1fr)_180px]">
-              <Field label="Repository" error={fields.repoPath} hint="Local git repository this job works on.">
-                {(p) => (
-                  <PathPicker
-                    {...p}
-                    mode="repo"
-                    value={draft.repoPath}
-                    onChange={(value) => set("repoPath", value)}
-                    placeholder="/Users/me/local_code/model-gateway"
-                  />
-                )}
-              </Field>
-              <Field label="Base" error={fields.baseRef} hint="Branch or ref to start from.">
-                {(p) => (
-                  <input
-                    {...p}
-                    className="field font-mono text-[13px]"
-                    value={draft.baseRef}
-                    onChange={(e) => set("baseRef", e.target.value)}
-                    spellCheck={false}
-                    autoCapitalize="off"
-                  />
-                )}
-              </Field>
-            </div>
-            <Field
-              label="Instructions"
-              error={fields.prompt}
-              hint={
-                <>
-                  Sent to the agent with notes about its worktree and branch. Put <code className="font-mono text-bone">{"{{payload}}"}</code> where webhook
-                  or watch data should go; otherwise it is appended.
-                </>
-              }
-            >
-              {(p) => (
-                <textarea
-                  {...p}
-                  className="field min-h-[180px] resize-y leading-relaxed"
-                  value={draft.prompt}
-                  onChange={(e) => set("prompt", e.target.value)}
-                  placeholder="Compare the providers' current model lists with config/config.yaml. Add any new models and update the tests."
-                />
-              )}
-            </Field>
-              </>
-            )}
-          </Section>
-
-          {!isCommand && (
-          <Section title="Agent & model">
-            <div role="radiogroup" aria-label="Agent" className="segmented">
-              <SegmentButton checked={draft.agent === null} onClick={() => set("agent", null)}>
-                Default{defaultAgent ? ` (${agentLabel(defaultAgent)})` : ""}
-              </SegmentButton>
-              {agentIds.map((agent: AgentId) => (
-                <SegmentButton key={agent} checked={chosen === agent} onClick={() => chosen !== agent && set("agent", agent)}>
-                  {agentLabel(agent)}
-                </SegmentButton>
-              ))}
-            </div>
-            {(chosen === "pi" || (draft.agent === null && (!defaultAgent || settingsAgentOf(defaultAgent) === "pi"))) && (
-              <div className="grid gap-1.5 rounded-[12px] border border-steel/40 bg-inkwell/40 p-4">
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <label htmlFor="job-pi-model" className="text-[13px] font-semibold text-bone">
-                    Pi model for this job
-                  </label>
-                  <span className="text-[12px] text-fog">
-                    {draft.agent === null
-                      ? `Inheriting server default (${agentLabel(defaultAgent ?? "pi")}) — pick any Pi model alias to override`
-                      : "Overrides the server default for this job"}
-                  </span>
-                </div>
-                <PiModelSelect
-                  id="job-pi-model"
-                  value={draft.agent === null ? null : piModelOf(draft.agent)}
-                  placeholder={draft.agent === null ? `Use server default (${agentLabel(defaultAgent ?? "pi")})` : undefined}
-                  onChange={(alias) => {
-                    if (draft.agent === null) {
-                      set("agent", alias ? `pi:${alias}` : null);
-                    } else {
-                      set("agent", alias ? `pi:${alias}` : "pi");
-                    }
-                  }}
-                />
-              </div>
-            )}
-            {fields.agent && <p className="text-[12px] text-red">{fields.agent}</p>}
-          </Section>
-          )}
-
-          <Section title="Triggers">
-            <ScheduleField value={draft.schedule} error={fields.schedule} onChange={(v) => set("schedule", v)} />
-            {draft.schedule.trim() && (
-              <ToggleRow
-                label="Catch up missed runs"
-                hint="If the server was off or the Mac asleep at a scheduled time, run once when it is back. Several missed times run once."
-                checked={draft.catchUp}
-                onChange={(v) => set("catchUp", v)}
-              />
-            )}
-            <div className="grid gap-3">
-              <ToggleRow
-                label="Trigger from a webhook"
-                hint="Let another service start a run with a POST, for example when a bug is filed or an error is logged."
-                checked={draft.webhookEnabled}
-                onChange={(v) => set("webhookEnabled", v)}
-              />
-              {draft.webhookEnabled && <WebhookDetails job={job} onRotated={onSaved} />}
-            </div>
-            {!isCommand && (
-            <Field
-              label="Watch command"
-              error={fields.watchCommand}
-              hint={
-                <>
-                  Optional. When set, each scheduled time runs this in the repository instead of the agent. Every JSON line it prints
-                  with an <code className="font-mono text-bone">id</code> not seen before starts one run, with that line as the payload.
-                </>
-              }
-            >
-              {(p) => (
-                <input
-                  {...p}
-                  className="field font-mono text-[13px]"
-                  value={draft.watchCommand}
-                  onChange={(e) => set("watchCommand", e.target.value)}
-                  placeholder="node scripts/new-reports.mjs"
-                  spellCheck={false}
-                  autoCapitalize="off"
-                />
-              )}
-            </Field>
-            )}
-            {job?.watchCommand && <WatchStatus job={job} />}
-            <ToggleRow
-              label="Approve before running"
-              hint={`Runs started by the schedule${isCommand ? " or webhook" : ", webhook or watch"} wait as Needs approval until you approve or dismiss them. Manual runs start right away.`}
-              checked={draft.approveRuns}
-              onChange={(v) => {
-                set("approveRuns", v);
-                if (!v) set("proposeBeforeApproval", false);
-              }}
-            />
-            {!isCommand && draft.approveRuns && (
-              <div className="border-l-2 border-steel/40 pl-4">
-                <ToggleRow
-                  label="Propose before approval"
-                  hint="The agent takes a read-only first look at each waiting item and tells you what it would do in your place and why, above Start and Dismiss. Nothing is edited, committed or released until you approve."
-                  checked={draft.proposeBeforeApproval}
-                  onChange={(v) => set("proposeBeforeApproval", v)}
-                />
-              </div>
-            )}
-          </Section>
-
-          <Section title="Limits and checks">
-            {!isCommand && (
-              <Field
-                label="Setup command"
-                error={fields.setupCommand}
-                hint="Optional. Runs in each fresh worktree before the agent starts (for example dependency install or cache link)."
-              >
-                {(p) => (
-                  <input
-                    {...p}
-                    className="field font-mono text-[13px]"
-                    value={draft.setupCommand}
-                    onChange={(e) => set("setupCommand", e.target.value)}
-                    placeholder="npm ci --ignore-scripts --silent"
-                    spellCheck={false}
-                    autoCapitalize="off"
-                  />
-                )}
-              </Field>
-            )}
-            <div className={`grid gap-4 ${isCommand ? "sm:grid-cols-[140px_140px]" : "sm:grid-cols-[minmax(0,1fr)_140px_150px_120px]"}`}>
-              {!isCommand && (
-              <Field label="Check command" error={fields.checkCommand} hint="Optional. Runs after the agent commits; also exposed as $PI_JOBS_CHECK_COMMAND in releases.">
-                {(p) => (
-                  <input
-                    {...p}
-                    className="field font-mono text-[13px]"
-                    value={draft.checkCommand}
-                    onChange={(e) => set("checkCommand", e.target.value)}
-                    placeholder="npm test"
-                    spellCheck={false}
-                    autoCapitalize="off"
-                  />
-                )}
-              </Field>
-              )}
-              {!isCommand && (
-              <Field label="Check timeout (min)" error={fields.checkTimeoutMinutes} hint="Separate cap on check (default ≤20m).">
-                {(p) => (
-                  <input
-                    {...p}
-                    type="number"
-                    min={1}
-                    max={1440}
-                    placeholder="20"
-                    className="field tabular-nums"
-                    value={draft.checkTimeoutMinutes ?? ""}
-                    onChange={(e) => set("checkTimeoutMinutes", e.target.value === "" ? null : Number(e.target.value))}
-                  />
-                )}
-              </Field>
-              )}
-              <Field label="Timeout (minutes)" error={fields.timeoutMinutes} hint="Counts time the Mac is awake: a run that sleeps with it isn't cut short.">
-                {(p) => (
-                  <input
-                    {...p}
-                    type="number"
-                    min={1}
-                    max={1440}
-                    className="field tabular-nums"
-                    value={draft.timeoutMinutes}
-                    onChange={(e) => set("timeoutMinutes", Number(e.target.value))}
-                  />
-                )}
-              </Field>
-              <Field label="Retries" error={fields.retries}>
-                {(p) => (
-                  <input
-                    {...p}
-                    type="number"
-                    min={0}
-                    max={5}
-                    className="field tabular-nums"
-                    value={draft.retries}
-                    onChange={(e) => set("retries", Number(e.target.value))}
-                  />
-                )}
-              </Field>
-            </div>
-            <p className="-mt-2 text-[12px] leading-snug text-fog">
-              A run that fails or times out is tried again after 1 minute, then 4, 16 and so on. Canceled runs
-              {isCommand ? "" : " and failed checks or pushes"} are not retried.
-            </p>
-            {!isCommand && (
-            <ToggleRow
-              label="Push the result branch"
-              hint="After a successful run with changes, push its branch to the repository's origin so any machine can fetch it. If origin is GitHub, the branch becomes visible there."
-              checked={draft.pushBranch}
-              onChange={(v) => set("pushBranch", v)}
-            />
-            )}
-          </Section>
-
-          {!isCommand && (
-          <Section title="Release">
-            <p className="-mt-1 text-[13px] leading-snug text-fog">
-              How a finished item goes out, like merging an approved pull request. Either gives finished items with changes an{" "}
-              <span className="text-bone">Approve &amp; release</span> button.
-            </p>
-            <Field
-              label="Release instructions"
-              error={fields.releaseInstructions}
-              hint="For the agent. It continues the item's conversation in a worktree of its result and, in that run only, may merge, push, deploy and publish. Say how this repository releases, or point to its AGENTS.md. It is never retried; a failure goes back to the agent with your next message."
-            >
-              {(p) => (
-                <textarea
-                  {...p}
-                  className="field min-h-[120px] resize-y leading-relaxed"
-                  value={draft.releaseInstructions}
-                  onChange={(e) => set("releaseInstructions", e.target.value)}
-                  placeholder="Release this the way AGENTS.md says: rebase onto origin/main, run the tests, push main, wait for the deploy and check /api/health."
-                />
-              )}
-            </Field>
-            <Field
-              label="Or a release script"
-              error={fields.shipCommand}
-              hint="A script instead of the agent: it runs in a checkout of the item's result with PI_JOBS_SHIP_COMMIT, PI_JOBS_SHIP_BRANCH, PI_JOBS_BASE_REF and PI_JOBS_REPO. Write it to fail closed; its output goes back to the agent with your next message."
-            >
-              {(p) => (
-                <input
-                  {...p}
-                  className="field font-mono text-[13px]"
-                  value={draft.shipCommand}
-                  onChange={(e) => set("shipCommand", e.target.value)}
-                  placeholder="scripts/ship.sh"
-                  spellCheck={false}
-                  autoCapitalize="off"
-                />
-              )}
-            </Field>
-            <Field
-              label="Verify command"
-              error={fields.verifyCommand}
-              hint="Optional. Runs after a release (a health check, say), with the released commit in PI_JOBS_RELEASE_COMMIT; the release fails unless it exits 0."
-            >
-              {(p) => (
-                <input
-                  {...p}
-                  className="field font-mono text-[13px]"
-                  value={draft.verifyCommand}
-                  onChange={(e) => set("verifyCommand", e.target.value)}
-                  placeholder="curl -fsS http://127.0.0.1:8100/api/health"
-                  spellCheck={false}
-                  autoCapitalize="off"
-                />
-              )}
-            </Field>
-            <Field
-              label="Promote instructions"
-              error={fields.promoteInstructions}
-              hint="Optional, for a release in two stages. With these, the release above goes to staging only, and a released item waits as Staged until you promote it: the agent then ships exactly the commit staging verified, as these say. Promotions are never automatic or retried, and another item's staging release rules out promoting the one it replaced."
-            >
-              {(p) => (
-                <textarea
-                  {...p}
-                  className="field min-h-[96px] resize-y leading-relaxed"
-                  value={draft.promoteInstructions}
-                  onChange={(e) => set("promoteInstructions", e.target.value)}
-                  placeholder='Promote the staged commit the way docs/deployment.md says: git push origin "$PI_JOBS_RELEASE_COMMIT:refs/heads/main", then check that production reports that revision.'
-                />
-              )}
-            </Field>
-            <Field
-              label="Promote verify command"
-              error={fields.promoteVerifyCommand}
-              hint="Optional. Runs after a promotion, with the promoted commit in PI_JOBS_RELEASE_COMMIT; the promotion fails unless it exits 0."
-            >
-              {(p) => (
-                <input
-                  {...p}
-                  className="field font-mono text-[13px]"
-                  value={draft.promoteVerifyCommand}
-                  onChange={(e) => set("promoteVerifyCommand", e.target.value)}
-                  placeholder="curl -fsS http://127.0.0.1:8121/api/health"
-                  spellCheck={false}
-                  autoCapitalize="off"
-                />
-              )}
-            </Field>
-            <ToggleRow
-              label="Release automatically"
-              hint="Release each run whose check passed and whose report says the work was implemented or fixed, without waiting for you. Proposals, failures and unchecked work still wait. Needs a check command."
-              checked={draft.autoRelease}
-              onChange={(v) => {
-                if (v && !window.confirm("Release automatically? Work that passes its check will merge, push and deploy without your review.")) return;
-                set("autoRelease", v);
-              }}
-            />
-            {fields.autoRelease && <p className="-mt-3 text-[12px] text-red">{fields.autoRelease}</p>}
-            {draft.autoRelease && !draft.approveRuns && (draft.webhookEnabled || draft.watchCommand.trim()) && (
-              <p className="-mt-3 text-[12px] leading-snug text-amber">
-                With Approve before running off, a report from the {draft.watchCommand.trim() ? "watch" : "webhook"} can go to a release without
-                anyone reading it. The agent treats reports as data, and the check and the report's verdict gate the release, but the agent
-                writes both. Keep Approve before running on unless you trust where reports come from.
-              </p>
-            )}
-          </Section>
-          )}
-
-          {preflight && (
-            <div className="grid gap-1.5 rounded-[12px] border border-steel/40 bg-inkwell/50 p-3.5 text-[13px]">
-              <div className="font-semibold text-bone">
-                {preflight.ok ? "Preflight checks passed" : "Preflight found issues"}
-              </div>
-              <ul className="grid gap-1 text-[12px]">
-                {preflight.steps.map((s) => (
-                  <li
-                    key={s.name}
-                    className={s.status === "passed" ? "text-green" : s.status === "warning" ? "text-amber" : "text-red"}
+                {showRelease ? (
+                  <div className="grid gap-4">
+                    <Field label="Release instructions" error={fields.releaseInstructions}>
+                      {(p) => (
+                        <textarea
+                          {...p}
+                          className="field min-h-[104px] resize-y leading-relaxed"
+                          value={draft.releaseInstructions}
+                          onChange={(e) => set("releaseInstructions", e.target.value)}
+                          placeholder='Rebase onto origin/main, run eval "$PI_JOBS_CHECK_COMMAND", deploy per AGENTS.md.'
+                        />
+                      )}
+                    </Field>
+                    <Field label="Verify command (runs on clean base after release)" error={fields.verifyCommand}>
+                      {(p) => (
+                        <input
+                          {...p}
+                          className="field font-mono text-[13px]"
+                          value={draft.verifyCommand}
+                          onChange={(e) => set("verifyCommand", e.target.value)}
+                          placeholder="scripts/release-status"
+                          spellCheck={false}
+                          autoCapitalize="off"
+                        />
+                      )}
+                    </Field>
+                    <div className="grid gap-1.5">
+                      <span className="control-label text-bone">Release gate</span>
+                      <div role="radiogroup" aria-label="Release gate" className="segmented justify-self-start">
+                        <SegmentButton checked={!draft.autoRelease} onClick={() => set("autoRelease", false)}>
+                          Manual approval
+                        </SegmentButton>
+                        <SegmentButton
+                          checked={draft.autoRelease}
+                          onClick={() => {
+                            if (!draft.autoRelease && !window.confirm("Release automatically when check and verify pass?")) return;
+                            set("autoRelease", true);
+                          }}
+                        >
+                          Auto-release on passing check
+                        </SegmentButton>
+                      </div>
+                      {fields.autoRelease && <p className="text-[12px] text-red">{fields.autoRelease}</p>}
+                      {draft.autoRelease && !draft.approveRuns && (draft.webhookEnabled || draft.watchCommand.trim()) && (
+                        <p className="text-[12px] leading-snug text-amber">
+                          External {draft.watchCommand.trim() ? "watch" : "webhook"} payloads can run and release without human review. Keep a start gate on unless the source is trusted.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm justify-self-start"
+                    onClick={() => setReleaseExpanded(true)}
                   >
-                    <span className="font-mono">[{s.name}]</span> {s.detail}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          <div className="save-bar flex flex-wrap items-center gap-3">
-            <button type="submit" className="btn btn-primary" disabled={saving}>
-              {saving ? "Saving…" : job ? "Save changes" : "Create job"}
-            </button>
-            <button type="button" className="btn btn-ghost" disabled={preflighting} onClick={() => void runPreflight()}>
-              <ShieldCheck aria-hidden className="size-3.5" />
-              {preflighting ? "Checking…" : "Preflight check"}
-            </button>
-            {savedAt && <span className="text-[13px] text-green">Saved</span>}
-            {error && <span className="text-[13px] text-red">{error}</span>}
-            {job && (
-              <button type="button" className="btn btn-danger ml-auto" onClick={() => void remove()}>
-                <Trash2 aria-hidden className="size-3.5" />
-                Delete job
-              </button>
+                    <Plus aria-hidden className="size-3.5" />
+                    Add release step
+                  </button>
+                )}
+              </Section>
             )}
-          </div>
-        </form>
+
+            <details open={advancedHasError || undefined} className="rounded-[12px] border border-steel/30 bg-inkwell/25">
+              <summary className="flex min-h-11 cursor-pointer flex-wrap items-center justify-between gap-2 px-4 py-2 text-[13px] font-semibold text-bone hover:text-amber">
+                <span>Advanced</span>
+                <span className="font-normal text-fog">{advancedSummary}</span>
+              </summary>
+              <div className="grid gap-5 border-t border-steel/30 px-4 py-4">
+                {!isCommand && (
+                  <div className="grid gap-3">
+                    <span className="control-label text-bone">Agent &amp; model</span>
+                    <div role="radiogroup" aria-label="Agent" className="segmented justify-self-start">
+                      <SegmentButton checked={draft.agent === null} onClick={() => set("agent", null)}>
+                        Default{defaultAgent ? ` (${agentLabel(defaultAgent)})` : ""}
+                      </SegmentButton>
+                      {agentIds.map((agent: AgentId) => (
+                        <SegmentButton key={agent} checked={chosen === agent} onClick={() => chosen !== agent && set("agent", agent)}>
+                          {agentLabel(agent)}
+                        </SegmentButton>
+                      ))}
+                    </div>
+                    {(chosen === "pi" || (draft.agent === null && (!defaultAgent || settingsAgentOf(defaultAgent) === "pi"))) && (
+                      <div className="grid gap-1.5">
+                        <label htmlFor="job-pi-model" className="text-[12px] font-semibold text-fog">
+                          Pi model override
+                        </label>
+                        <PiModelSelect
+                          id="job-pi-model"
+                          value={draft.agent === null ? null : piModelOf(draft.agent)}
+                          placeholder={draft.agent === null ? `Server default (${agentLabel(defaultAgent ?? "pi")})` : undefined}
+                          onChange={(alias) => {
+                            if (draft.agent === null) set("agent", alias ? `pi:${alias}` : null);
+                            else set("agent", alias ? `pi:${alias}` : "pi");
+                          }}
+                        />
+                      </div>
+                    )}
+                    {fields.agent && <p className="text-[12px] text-red">{fields.agent}</p>}
+                  </div>
+                )}
+
+                {!isCommand && (
+                  <Field label="Worktree setup command" error={fields.setupCommand}>
+                    {(p) => (
+                      <input
+                        {...p}
+                        className="field font-mono text-[13px]"
+                        value={draft.setupCommand}
+                        onChange={(e) => set("setupCommand", e.target.value)}
+                        placeholder="npm ci --ignore-scripts --silent"
+                        spellCheck={false}
+                        autoCapitalize="off"
+                      />
+                    )}
+                  </Field>
+                )}
+
+                <div className={`grid gap-4 ${isCommand ? "sm:grid-cols-2" : "sm:grid-cols-3"}`}>
+                  <Field label="Timeout (awake min)" error={fields.timeoutMinutes}>
+                    {(p) => (
+                      <input
+                        {...p}
+                        type="number"
+                        min={1}
+                        max={1440}
+                        className="field tabular-nums"
+                        value={draft.timeoutMinutes}
+                        onChange={(e) => set("timeoutMinutes", Number(e.target.value))}
+                      />
+                    )}
+                  </Field>
+                  {!isCommand && (
+                    <Field label="Check timeout (min)" error={fields.checkTimeoutMinutes}>
+                      {(p) => (
+                        <input
+                          {...p}
+                          type="number"
+                          min={1}
+                          max={1440}
+                          placeholder="20"
+                          className="field tabular-nums"
+                          value={draft.checkTimeoutMinutes ?? ""}
+                          onChange={(e) => set("checkTimeoutMinutes", e.target.value === "" ? null : Number(e.target.value))}
+                        />
+                      )}
+                    </Field>
+                  )}
+                  <Field label="Retries" error={fields.retries}>
+                    {(p) => (
+                      <input
+                        {...p}
+                        type="number"
+                        min={0}
+                        max={5}
+                        className="field tabular-nums"
+                        value={draft.retries}
+                        onChange={(e) => set("retries", Number(e.target.value))}
+                      />
+                    )}
+                  </Field>
+                </div>
+
+                {draft.schedule.trim() && (
+                  <ToggleRow
+                    label="Catch up missed scheduled runs after sleep or downtime"
+                    checked={draft.catchUp}
+                    onChange={(v) => set("catchUp", v)}
+                  />
+                )}
+                {!isCommand && (
+                  <ToggleRow
+                    label="Push result branch to origin"
+                    checked={draft.pushBranch}
+                    onChange={(v) => set("pushBranch", v)}
+                  />
+                )}
+              </div>
+            </details>
+
+            {preflight && (
+              <div className="grid gap-1.5 rounded-[12px] border border-steel/40 bg-inkwell/50 p-3.5 text-[13px]">
+                <div className="font-semibold text-bone">
+                  {preflight.ok ? "Preflight passed" : "Preflight found issues"}
+                </div>
+                <ul className="grid gap-1 text-[12px]">
+                  {preflight.steps.map((s) => (
+                    <li
+                      key={s.name}
+                      className={s.status === "passed" ? "text-green" : s.status === "warning" ? "text-amber" : "text-red"}
+                    >
+                      <span className="font-mono">[{s.name}]</span> {s.detail}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <div className="save-bar flex flex-wrap items-center gap-3">
+              <button type="submit" className="btn btn-primary" disabled={saving}>
+                {saving ? "Saving…" : job ? "Save changes" : "Create job"}
+              </button>
+              <button type="button" className="btn btn-ghost" disabled={preflighting} onClick={() => void runPreflight()}>
+                <ShieldCheck aria-hidden className="size-3.5" />
+                {preflighting ? "Checking…" : "Preflight"}
+              </button>
+              {savedAt && <span className="text-[13px] text-green">Saved</span>}
+              {error && <span className="text-[13px] text-red">{error}</span>}
+              {job && (
+                <button type="button" className="btn btn-danger ml-auto" onClick={() => void remove()}>
+                  <Trash2 aria-hidden className="size-3.5" />
+                  Delete job
+                </button>
+              )}
+            </div>
+          </form>
         </EditSection>
+        {job && job.chats && job.chats.length > 0 && <JobChats job={job} />}
       </div>
     </>
   );
 }
 
-/** The job's work, newest first, grouped into items like the Inbox. */
 function JobItems({ job }: { job: Job }) {
   const { items, jobs, error } = useItems(4000, job.id);
   const byId = jobs.size > 0 ? jobs : new Map([[job.id, job]]);
   const now = useNow(30_000);
   const facts = [
     job.enabled ? null : "Paused",
-    job.watchCommand ? "Watches for new items" : null,
-    job.releaseInstructions || job.shipCommand ? (job.autoRelease ? "Releases automatically" : "Approve & release on finished items") : null,
-    job.promoteInstructions ? "Releases to staging; you promote" : null,
-    job.schedule ? `${describeSchedule(job.schedule)}${job.nextRunAt ? `, next ${relativeTime(job.nextRunAt, now)}` : ""}` : "No schedule",
-    job.watchCommand && job.watchCheckedAt ? `checked ${relativeTime(job.watchCheckedAt, now)}` : null,
-    job.webhookToken ? "Webhook on" : null,
-    job.approveRuns ? (job.proposeBeforeApproval ? "Proposes before approval" : "Runs wait for approval") : null,
-    job.kind === "command" ? `Command in ${job.repoPath}` : `${agentLabel(job.effectiveAgent)} on ${job.repoPath} from ${job.baseRef}`,
+    job.kind === "command" ? `Command in ${repoName(job.repoPath)}` : `${agentLabel(job.effectiveAgent)} · ${repoName(job.repoPath)} @ ${job.baseRef}`,
+    job.schedule
+      ? `${job.watchCommand ? "Watches" : "Runs"} ${describeSchedule(job.schedule).toLowerCase()}${job.nextRunAt ? ` (next ${relativeTime(job.nextRunAt, now)})` : ""}`
+      : job.watchCommand
+        ? "Manual watch"
+        : "Manual",
+    job.webhookToken ? "Webhook" : null,
+    job.approveRuns ? (job.proposeBeforeApproval ? "Propose + approve" : "Approve first") : null,
+    job.releaseInstructions ? (job.autoRelease ? "Auto-release" : "Manual release") : null,
   ].filter(Boolean);
   return (
     <section className="grid gap-3">
       <p className="text-[13px] text-fog">{facts.join(" · ")}</p>
-      {job.watchError && <p className="text-[13px] text-red">Last watch check failed: {job.watchError}</p>}
+      {job.watchError && <p className="text-[13px] text-red">Watch failed: {job.watchError}</p>}
       {job.warnings && job.warnings.length > 0 && (
         <div className="grid gap-1 rounded-[10px] border border-amber/40 bg-amber/10 px-3.5 py-2.5 text-[12px] text-amber">
           {job.warnings.map((w, idx) => (
@@ -778,13 +737,13 @@ function JobItems({ job }: { job: Job }) {
           ))}
         </div>
       )}
-      <h2 className="section-label mt-3">Items</h2>
+      <h2 className="section-label mt-2">Items</h2>
       <ErrorNote error={error} />
       {items === null ? (
         <Skeleton />
       ) : items.length === 0 ? (
         <p className="rounded-[12px] border border-dashed border-steel/50 px-4 py-6 text-center text-[13px] text-fog">
-          No runs yet. Use Run now, or wait for the schedule.
+          No runs yet.
         </p>
       ) : (
         <ItemList items={items.slice(0, 30)} jobs={byId} />
@@ -793,7 +752,6 @@ function JobItems({ job }: { job: Job }) {
   );
 }
 
-/** An existing job's settings stay folded away under its items; a new job's form is the page. */
 function EditSection({ open, children }: { open: boolean; children: ReactNode }) {
   if (open) return <>{children}</>;
   return (
@@ -809,7 +767,7 @@ function EditSection({ open, children }: { open: boolean; children: ReactNode })
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
     <fieldset className="grid gap-4">
-      <legend className="section-label mb-4">{title}</legend>
+      <legend className="section-label mb-3">{title}</legend>
       {children}
     </fieldset>
   );
@@ -823,12 +781,12 @@ function SegmentButton({ checked, onClick, children }: { checked: boolean; onCli
   );
 }
 
-function ToggleRow({ label, hint, checked, onChange }: { label: string; hint: string; checked: boolean; onChange: (v: boolean) => void }) {
+function ToggleRow({ label, hint, checked, onChange }: { label: string; hint?: string; checked: boolean; onChange: (v: boolean) => void }) {
   return (
-    <div className="flex items-start justify-between gap-5">
+    <div className="flex items-center justify-between gap-5">
       <div>
         <div className="text-[13px] font-semibold">{label}</div>
-        <p className="text-[12px] text-fog">{hint}</p>
+        {hint && <p className="text-[12px] text-fog">{hint}</p>}
       </div>
       <Switch checked={checked} onChange={onChange} label={label} />
     </div>
@@ -852,13 +810,13 @@ function ScheduleField({ value, error, onChange }: { value: string; error?: stri
   }, [expression]);
 
   const note = !expression
-    ? "No schedule: the job runs only by hand or from its webhook."
+    ? undefined
     : preview && preview.valid
       ? `Next: ${preview.next.map(dateTime).join(" · ")}`
-      : (preview?.error ?? " ");
+      : (preview?.error ?? undefined);
 
   return (
-    <Field label="Schedule" error={error ?? (expression && preview && !preview.valid ? note : undefined)} hint={note}>
+    <Field label="Schedule" error={error ?? (expression && preview && !preview.valid ? note : undefined)} hint={expression && preview?.valid ? note : undefined}>
       {(p) => (
         <div className="grid gap-2">
           <input
@@ -866,7 +824,7 @@ function ScheduleField({ value, error, onChange }: { value: string; error?: stri
             className="field font-mono text-[13px]"
             value={value}
             onChange={(e) => onChange(e.target.value)}
-            placeholder="Cron, for example 0 6 * * *"
+            placeholder="Cron expression, e.g. 0 6 * * * (leave empty for manual/webhook only)"
             spellCheck={false}
             autoCapitalize="off"
           />
@@ -894,11 +852,13 @@ function JobChats({ job }: { job: Job }) {
   const chats = job.chats ?? [];
   if (chats.length === 0) return null;
   return (
-    <section aria-label="Related chats" className="grid max-w-[760px] gap-2">
-      <h2 className="section-label">Related chats &amp; changes</h2>
-      <ul className="grid gap-1.5">
+    <details className="max-w-[760px] rounded-[12px] border border-steel/30">
+      <summary className="flex min-h-11 cursor-pointer items-center justify-between px-4 text-[13px] font-semibold text-fog hover:text-bone">
+        <span>Related chats ({chats.length})</span>
+      </summary>
+      <ul className="grid gap-1.5 border-t border-steel/30 p-3">
         {chats.map((c) => (
-          <li key={c.id} className="flex flex-wrap items-baseline justify-between gap-2 rounded-[10px] border border-steel/30 bg-inkwell/40 px-3.5 py-2 text-[13px]">
+          <li key={c.id} className="flex flex-wrap items-baseline justify-between gap-2 text-[13px]">
             <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
               <Link to={`/chats/${c.id}`} className="font-semibold text-bone hover:text-amber">
                 Chat #{c.id}: {c.title}
@@ -909,7 +869,7 @@ function JobChats({ job }: { job: Job }) {
           </li>
         ))}
       </ul>
-    </section>
+    </details>
   );
 }
 
@@ -938,33 +898,33 @@ function WatchStatus({ job }: { job: Job }) {
   };
   const problem = error ?? (result ? result.error : job.watchError);
   const summary = result
-    ? `Checked now: ${result.runs.length} new, ${result.seen} seen before.`
+    ? `Checked: ${result.runs.length} new, ${result.seen} seen.`
     : job.watchCheckedAt
       ? `Last checked ${dateTime(job.watchCheckedAt)}.`
       : "Not checked yet.";
   return (
-    <div className="grid gap-2 rounded-[12px] border border-steel/40 bg-inkwell/40 p-3">
+    <div className="grid gap-2 rounded-[10px] border border-steel/40 bg-inkwell/40 px-3.5 py-2.5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <span className="text-[13px] text-fog" role="status">
+        <span className="text-[12.5px] text-fog" role="status">
           {summary}
         </span>
-        <button type="button" className="btn btn-ghost" disabled={checking || !job.enabled} onClick={() => void check()}>
+        <button type="button" className="btn btn-ghost btn-sm" disabled={checking || !job.enabled} onClick={() => void check()}>
           <RadioTower aria-hidden className="size-3.5" />
           {checking ? "Checking…" : "Check now"}
         </button>
       </div>
       {problem && <p className="text-[12px] leading-snug text-red">{problem}</p>}
       <details className="text-[12px] text-fog" onToggle={(e) => (e.currentTarget as HTMLDetailsElement).open && void loadHistory()}>
-        <summary className="cursor-pointer hover:text-bone">Recent watch checks &amp; stderr</summary>
+        <summary className="cursor-pointer hover:text-bone">Recent checks</summary>
         <div className="mt-2 grid gap-1.5">
           {!history || history.length === 0 ? (
-            <span>No watch history recorded yet.</span>
+            <span>No watch history yet.</span>
           ) : (
             history.slice(0, 6).map((w) => (
               <div key={w.id} className="rounded-[8px] border border-steel/30 bg-midnight/60 px-2.5 py-1.5">
                 <div className="flex flex-wrap justify-between gap-2">
                   <span className={w.status === "failed" ? "text-red" : "text-green"}>
-                    {w.status} · {w.startedCount} started, {w.seenCount} seen ({w.durationMs} ms{w.attempts > 1 ? `, ${w.attempts} tries` : ""})
+                    {w.status} · {w.startedCount} started, {w.seenCount} seen ({w.durationMs} ms)
                   </span>
                   <span>{dateTime(w.checkedAt)}</span>
                 </div>
@@ -981,17 +941,17 @@ function WatchStatus({ job }: { job: Job }) {
 
 function WebhookDetails({ job, onRotated }: { job: Job | null; onRotated: (job: Job) => void }) {
   if (!job?.webhookToken) {
-    return <p className="rounded-[10px] border border-steel/40 px-3.5 py-2.5 text-[13px] text-fog">Save the job to create its webhook URL and token.</p>;
+    return <p className="text-[12.5px] text-fog">Save the job to generate its webhook URL and token.</p>;
   }
   const url = apiUrl(job.webhookPath);
-  const curl = `curl -X POST ${url} \\\n  -H "Authorization: Bearer ${job.webhookToken}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"title": "Crash when saving", "details": "..."}'`;
+  const curl = `curl -X POST ${url} \\\n  -H "Authorization: Bearer ${job.webhookToken}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"title": "Crash when saving"}'`;
   const rotate = async () => {
-    if (window.confirm("Make a new token? Services using the current one will stop working.")) onRotated(await api.rotateToken(job.id));
+    if (window.confirm("Rotate webhook token? Callers using the current one will stop working.")) onRotated(await api.rotateToken(job.id));
   };
   return (
-    <div className="grid gap-2 rounded-[12px] border border-steel/40 bg-inkwell/40 p-3">
+    <div className="grid gap-2 rounded-[10px] border border-steel/40 bg-inkwell/40 p-3">
       <div className="flex items-center justify-between gap-3">
-        <span className="control-label text-fog">POST with the token as a Bearer header or ?token=. The body becomes the payload.</span>
+        <span className="font-mono text-[12px] text-fog">{url}</span>
         <div className="flex shrink-0">
           <CopyButton value={curl} label="Copy curl command" />
           <button type="button" className="icon-btn" title="Make a new token" aria-label="Make a new token" onClick={() => void rotate()}>
@@ -999,7 +959,7 @@ function WebhookDetails({ job, onRotated }: { job: Job | null; onRotated: (job: 
           </button>
         </div>
       </div>
-      <pre className="log-view overflow-x-auto rounded-[9px] px-3 py-2.5 text-bone">{curl}</pre>
+      <pre className="log-view overflow-x-auto rounded-[9px] px-3 py-2 text-bone">{curl}</pre>
     </div>
   );
 }

@@ -83,15 +83,6 @@ export function runRoutes(ctx: AppContext): Route[] {
     ],
     [
       "GET",
-      /^\/api\/runs\/(\d+)\/promote-preview$/,
-      async (_req, [id]) => {
-        const preview = await runner.promotePreview(ctx.findRun(id));
-        if (!preview) throw new HttpError(404, "This item has nothing staged to promote");
-        return preview;
-      },
-    ],
-    [
-      "GET",
       /^\/api\/runs\/(\d+)\/item$/,
       async (_req, [id]) => itemOf(ctx.findRun(id)),
     ],
@@ -254,19 +245,6 @@ export function runRoutes(ctx: AppContext): Route[] {
     ],
     [
       "POST",
-      /^\/api\/runs\/(\d+)\/promote$/,
-      async (req, [id]) => {
-        const run = ctx.findRun(id);
-        // The staged commit the owner reviewed (optional): promoting refuses if it changed.
-        const body = await readJson(req);
-        if (body.expectedHead !== undefined && (typeof body.expectedHead !== "string" || !/^[0-9a-f]{40}$/.test(body.expectedHead))) {
-          throw new HttpError(400, "expectedHead must be a full commit id");
-        }
-        return runner.promote(run, { expectedHead: body.expectedHead as string | undefined, requestedBy: ctx.sessions.get(req)?.name });
-      },
-    ],
-    [
-      "POST",
       /^\/api\/runs\/(\d+)\/reverify$/,
       async (req, [id]) => {
         const run = ctx.findRun(id);
@@ -274,11 +252,11 @@ export function runRoutes(ctx: AppContext): Route[] {
         if (body.manual !== undefined && typeof body.manual !== "boolean") {
           throw new HttpError(400, 'Send {"manual": true} or {}');
         }
-        // Act on the item's newest succeeded non-staging release, whether called with the item's root or release run.
+        // Act on the item's newest succeeded release, whether called with the item's root or release run.
         const target =
-          RELEASE_MODES.includes(run.mode) && run.status === "succeeded" && run.stage !== "staging"
+          RELEASE_MODES.includes(run.mode) && run.status === "succeeded"
             ? run
-            : [...store.itemRuns(run.itemId)].reverse().find((r) => RELEASE_MODES.includes(r.mode) && r.status === "succeeded" && r.stage !== "staging");
+            : [...store.itemRuns(run.itemId)].reverse().find((r) => RELEASE_MODES.includes(r.mode) && r.status === "succeeded");
         if (!target) throw new HttpError(409, "This item has no succeeded release to re-verify");
         const result = await runner.reverify(target, { manual: body.manual === true });
         return { ...result, item: await itemOf(target) };

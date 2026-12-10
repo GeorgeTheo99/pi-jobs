@@ -4,19 +4,31 @@ import { Disclosure, ErrorNote } from "@/components/ui";
 import { agentLabel, api, isReleaseMode, type Job, type ReleasePreview } from "@/lib/api";
 import type { Item } from "@/lib/items";
 
+function checkSummary(preview: ReleasePreview): { text: string; tone: string } {
+  if (preview.checkStatus === "passed") return { text: "Check passed", tone: "text-green" };
+  if (preview.checkStatus === "failed") return { text: "Check failed", tone: "text-red" };
+  return {
+    text: preview.checkCommand ? "Check didn't run" : "No check configured",
+    tone: "text-amber",
+  };
+}
+
+function baseSummary(preview: ReleasePreview): string {
+  return preview.behind === 0
+    ? `Up to date with ${preview.base}`
+    : `${preview.base} has ${preview.behind} newer commit${preview.behind === 1 ? "" : "s"}; ${preview.conflicts ? "conflicts" : "merges cleanly"}`;
+}
+
 /**
- * The release, after the changes it releases: what goes out against the base branch on origin, the
- * check, and how the job releases. Approve & release opens a confirmation naming the exact commit, and
- * the release is refused if the item moves on before it starts.
+ * Compact inline release bar on the item page; clicking Approve & release opens the full consequence
+ * table and instructions in a confirmation modal pinned to the reviewed commit.
  */
 export function ReleaseBox({ item, job, onReleased }: { item: Item; job: Job; onReleased: () => void }) {
   const [preview, setPreview] = useState<ReleasePreview | null>(null);
   const [error, setError] = useState<Error | null>(null);
   const [confirming, setConfirming] = useState(false);
   const again = isReleaseMode(item.latestWork.mode);
-  // A failed promotion is tried again from the Promote section.
-  const primary = item.state === "review" || (item.state === "failed" && item.latestWork.stage !== "production");
-  const staging = preview?.staging ?? job.promoteInstructions !== null;
+  const primary = item.state === "review" || item.state === "failed";
 
   useEffect(() => {
     let stale = false;
@@ -29,47 +41,70 @@ export function ReleaseBox({ item, job, onReleased }: { item: Item; job: Job; on
     };
   }, [item.latest.id]);
 
+  const check = preview ? checkSummary(preview) : null;
+  const base = preview ? baseSummary(preview) : null;
+  const touchedWarning =
+    preview?.touchedHooks && preview.touchedHooks.length > 0
+      ? `Modifies check or hook files (${preview.touchedHooks.join(", ")}); review those diffs before releasing.`
+      : null;
+  const modalWarning = preview
+    ? [
+        touchedWarning,
+        preview.conflicts
+          ? "Conflicts with the base branch: the release run will need to resolve them."
+          : preview.checkStatus !== "passed"
+            ? "Nothing checked this result: review the changes before releasing."
+            : null,
+      ]
+        .filter(Boolean)
+        .join(" ") || null
+    : null;
+
   return (
-    <section id="release" aria-labelledby="release-title" className="grid scroll-mt-6 gap-3">
-      <h2 id="release-title" className="section-heading">
-        Release
-      </h2>
+    <section id="release" aria-label="Release" className="grid scroll-mt-6 gap-2">
       <ErrorNote error={error} />
-      {preview && <PreviewFacts preview={preview} />}
-      <p className="max-w-[72ch] text-[13px] leading-relaxed text-fog">
-        {job.releaseInstructions
-          ? `${agentLabel(preview?.agent ?? job.effectiveAgent)} continues this item's conversation and releases it${staging ? " to staging" : ""} by the job's release instructions. In that run only it may ${staging ? "push and deploy to staging" : "merge, push, deploy and publish"}.`
-          : `The job's release script runs on this item's result${staging ? " to release it to staging" : ""}.`}{" "}
-        {staging ? "Once it is staged, you promote it to production. " : ""}
-        {preview?.verifyCommand ? "Then the verify command must pass. " : ""}It isn't retried; a failure comes back here.
-      </p>
-      <div className="sticky-actions flex justify-end">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-steel/35 bg-inkwell/40 px-4 py-3">
+        {preview && check && base ? (
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-[13px]">
+            <span className="font-mono text-bone">{preview.head.slice(0, 10)}</span>
+            <span className="text-fog">
+              {preview.ahead} commit{preview.ahead === 1 ? "" : "s"}, {preview.files} file{preview.files === 1 ? "" : "s"} (
+              <span className="text-green">+{preview.additions}</span> <span className="text-red">−{preview.deletions}</span>)
+            </span>
+            <span aria-hidden className="text-fog">·</span>
+            <span className={preview.conflicts ? "text-red" : "text-fog"}>{base}</span>
+            <span aria-hidden className="text-fog">·</span>
+            <span className={check.tone}>{check.text}</span>
+            {touchedWarning && (
+              <span className="inline-flex items-center gap-1 font-semibold text-amber">
+                <AlertTriangle aria-hidden className="size-3.5" />
+                Touches check/hook files
+              </span>
+            )}
+          </div>
+        ) : (
+          <span className="text-[13px] text-fog">Checking release status against {job.baseRef}…</span>
+        )}
         <button
           type="button"
-          className={`btn ${primary ? "btn-primary" : "btn-ghost"}`}
+          className={`btn ml-auto ${primary ? "btn-primary" : "btn-ghost"}`}
           disabled={!preview}
           onClick={() => setConfirming(true)}
         >
           <Rocket aria-hidden className="size-3.5" />
-          {again ? `Release${staging ? " to staging" : ""} again…` : `Approve & release${staging ? " to staging" : ""}…`}
+          {again ? "Release again…" : "Approve & release…"}
         </button>
       </div>
+
       {confirming && preview && (
         <ConfirmDialog
           title={
             <>
-              Release <span className="font-mono">{preview.head.slice(0, 12)}</span>
-              {preview.staging ? " to staging" : ""}?
+              Release <span className="font-mono">{preview.head.slice(0, 12)}</span>?
             </>
           }
-          warning={
-            preview.conflicts
-              ? "It conflicts with the base branch: the release will have to resolve that."
-              : preview.checkStatus !== "passed"
-                ? "Nothing checked this result: review the changes before releasing."
-                : null
-          }
-          instructionsTitle={preview.kind === "agent" ? `What ${agentLabel(preview.agent ?? "")} is told to do` : "The release script"}
+          warning={modalWarning}
+          instructionsTitle={`Release instructions (${agentLabel(preview.agent ?? job.effectiveAgent)})`}
           instructions={preview.instructions}
           confirmLabel="Release"
           onCancel={() => setConfirming(false)}
@@ -87,19 +122,11 @@ export function ReleaseBox({ item, job, onReleased }: { item: Item; job: Job; on
 }
 
 function PreviewFacts({ preview }: { preview: ReleasePreview }) {
-  const check =
-    preview.checkStatus === "passed"
-      ? { text: "Check passed", tone: "text-green" }
-      : preview.checkStatus === "failed"
-        ? { text: "Check failed", tone: "text-red" }
-        : { text: preview.checkCommand ? "Check didn't run" : "No check configured: the tests are the agent's word", tone: "text-amber" };
-  const base =
-    preview.behind === 0
-      ? `Up to date with ${preview.base}`
-      : `${preview.base} has ${preview.behind} newer commit${preview.behind === 1 ? "" : "s"}; ${preview.conflicts ? "it conflicts with them" : "merges cleanly"}`;
+  const check = checkSummary(preview);
+  const base = baseSummary(preview);
   return (
     <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-5 gap-y-1.5 rounded-[12px] border border-steel/30 bg-inkwell/40 px-4 py-3 text-[13px]">
-      <dt className="text-fog">Releases</dt>
+      <dt className="text-fog">Commit</dt>
       <dd className="min-w-0 break-words text-bone">
         <span className="font-mono">{preview.head.slice(0, 12)}</span> ({preview.headLabel}) · {preview.ahead} commit{preview.ahead === 1 ? "" : "s"}, {preview.files}{" "}
         file{preview.files === 1 ? "" : "s"}, <span className="text-green">+{preview.additions}</span> <span className="text-red">−{preview.deletions}</span>
@@ -108,11 +135,16 @@ function PreviewFacts({ preview }: { preview: ReleasePreview }) {
       <dd className={`min-w-0 ${preview.conflicts ? "text-red" : "text-bone"}`}>{base}</dd>
       <dt className="text-fog">Check</dt>
       <dd className={`min-w-0 ${check.tone}`}>{check.text}</dd>
+      {preview.verifyCommand && (
+        <>
+          <dt className="text-fog">Verify</dt>
+          <dd className="min-w-0 truncate font-mono text-[12px] text-bone">{preview.verifyCommand}</dd>
+        </>
+      )}
     </dl>
   );
 }
 
-/** A modal confirmation with what exactly goes out; Escape or Cancel closes it. */
 export function ConfirmDialog({
   title,
   children,
@@ -124,7 +156,6 @@ export function ConfirmDialog({
   onConfirm,
 }: {
   title: ReactNode;
-  /** What goes out. */
   children: ReactNode;
   warning: string | null;
   instructionsTitle: string;
@@ -139,7 +170,6 @@ export function ConfirmDialog({
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
-    // Modal where the browser supports it (all current ones); open in place otherwise.
     if (typeof dialog.showModal === "function") dialog.showModal();
     else dialog.setAttribute("open", "");
     return () => (typeof dialog.close === "function" ? dialog.close() : dialog.removeAttribute("open"));
@@ -173,9 +203,6 @@ export function ConfirmDialog({
         <Disclosure title={instructionsTitle}>
           <pre className="log-view max-h-60 overflow-auto px-4 py-3 whitespace-pre-wrap text-bone">{instructions}</pre>
         </Disclosure>
-        <p className="text-[12px] leading-snug text-fog">
-          It runs as you, with your credentials, and may do things that can't be undone. If the item changes before it starts, it is refused.
-        </p>
         <ErrorNote error={error} />
         <div className="grid grid-cols-2 gap-2 sm:flex sm:justify-end">
           <button type="button" className="btn btn-ghost" onClick={onCancel}>

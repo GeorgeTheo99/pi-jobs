@@ -3,7 +3,7 @@ import { statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { agentCommand, isBuiltinAgent } from "./agents.ts";
-import { MAX_BULK_ITEMS, closableWork, itemHeadCommit, promotableStage } from "./items.ts";
+import { MAX_BULK_ITEMS, closableWork, itemHeadCommit } from "./items.ts";
 import { parseVerdict, summarizePayload } from "./report.ts";
 import { cronError } from "./scheduler.ts";
 import { DEFAULT_RETRIES, MAX_RETRIES, NON_WORK_MODES, RELEASE_MODES, type Chat, type ChatAction, type Job, type Run, type Settings, type Store } from "./store.ts";
@@ -50,11 +50,8 @@ const JOB_FIELDS = [
   "watchCommand",
   "approveRuns",
   "proposeBeforeApproval",
-  "shipCommand",
   "releaseInstructions",
   "verifyCommand",
-  "promoteInstructions",
-  "promoteVerifyCommand",
   "autoRelease",
   "enabled",
 ] as const;
@@ -67,11 +64,8 @@ const RISKY_JOB_FIELDS: ReadonlySet<JobField> = new Set([
   "setupCommand",
   "checkCommand",
   "watchCommand",
-  "shipCommand",
   "releaseInstructions",
   "verifyCommand",
-  "promoteInstructions",
-  "promoteVerifyCommand",
   "autoRelease",
   "pushBranch",
   "webhookEnabled",
@@ -142,11 +136,8 @@ export function jobBody(job: Job): Record<JobField, unknown> {
     watchCommand: job.watchCommand ?? "",
     approveRuns: job.approveRuns,
     proposeBeforeApproval: job.proposeBeforeApproval,
-    shipCommand: job.shipCommand ?? "",
     releaseInstructions: job.releaseInstructions ?? "",
     verifyCommand: job.verifyCommand ?? "",
-    promoteInstructions: job.promoteInstructions ?? "",
-    promoteVerifyCommand: job.promoteVerifyCommand ?? "",
     autoRelease: job.autoRelease,
     enabled: job.enabled,
   };
@@ -189,7 +180,7 @@ function checkJobFieldsSync(sent: Partial<Record<JobField, unknown>>, existing: 
   if (!isCommand && !text("prompt")) problems.push("prompt: Tell the agent what to do");
 
   if (isCommand) {
-    const agentOnly = ["setupCommand", "checkCommand", "watchCommand", "shipCommand", "releaseInstructions", "verifyCommand", "promoteInstructions", "promoteVerifyCommand"] as const;
+    const agentOnly = ["setupCommand", "checkCommand", "watchCommand", "releaseInstructions", "verifyCommand"] as const;
     for (const key of agentOnly) if (text(key)) problems.push(`${key}: Command jobs don't use this`);
     if (body.checkTimeoutMinutes != null && body.checkTimeoutMinutes !== "") problems.push("checkTimeoutMinutes: Command jobs don't use this");
     if (body.pushBranch === true) problems.push("pushBranch: Command jobs don't use this");
@@ -215,33 +206,14 @@ function checkJobFieldsSync(sent: Partial<Record<JobField, unknown>>, existing: 
   const watchCommand = text("watchCommand") || null;
   if (watchCommand && watchCommand.length > 4000) problems.push("watchCommand: Keep the watch command under 4,000 characters");
 
-  const shipCommand = text("shipCommand") || null;
-  if (shipCommand && shipCommand.length > 4000) problems.push("shipCommand: Keep the release script under 4,000 characters");
-
   const releaseInstructions = text("releaseInstructions") || null;
   if (releaseInstructions && releaseInstructions.length > MAX_INSTRUCTIONS) {
     problems.push(`releaseInstructions: Keep the release instructions under ${MAX_INSTRUCTIONS.toLocaleString("en-US")} characters`);
   }
-  if (releaseInstructions && shipCommand) {
-    problems.push("releaseInstructions: Use release instructions or a release script, not both");
-  }
 
   const verifyCommand = text("verifyCommand") || null;
   if (verifyCommand && verifyCommand.length > 4000) problems.push("verifyCommand: Keep the verify command under 4,000 characters");
-  if (verifyCommand && !releaseInstructions && !shipCommand) problems.push("verifyCommand: Add release instructions or a release script first");
-
-  const promoteInstructions = text("promoteInstructions") || null;
-  if (promoteInstructions && promoteInstructions.length > MAX_INSTRUCTIONS) {
-    problems.push(`promoteInstructions: Keep the promote instructions under ${MAX_INSTRUCTIONS.toLocaleString("en-US")} characters`);
-  } else if (promoteInstructions && !releaseInstructions && !shipCommand) {
-    problems.push("promoteInstructions: Add release instructions or a release script first: they release to staging");
-  }
-
-  const promoteVerifyCommand = text("promoteVerifyCommand") || null;
-  if (promoteVerifyCommand && promoteVerifyCommand.length > 4000) {
-    problems.push("promoteVerifyCommand: Keep the verify command under 4,000 characters");
-  }
-  if (promoteVerifyCommand && !promoteInstructions) problems.push("promoteVerifyCommand: Add promote instructions first");
+  if (verifyCommand && !releaseInstructions) problems.push("verifyCommand: Add release instructions first");
 
   const setupCommand = isCommand ? null : (text("setupCommand") || null);
   if (setupCommand && setupCommand.length > 4000) problems.push("setupCommand: Keep the setup command under 4,000 characters");
@@ -256,8 +228,8 @@ function checkJobFieldsSync(sent: Partial<Record<JobField, unknown>>, existing: 
     }
   }
   const autoRelease = body.autoRelease === true;
-  if (autoRelease && !releaseInstructions && !shipCommand) {
-    problems.push("autoRelease: Add release instructions or a release script first");
+  if (autoRelease && !releaseInstructions) {
+    problems.push("autoRelease: Add release instructions first");
   } else if (autoRelease && !checkCommand && (!existing || "autoRelease" in sent || "checkCommand" in sent)) {
     problems.push("autoRelease: Add a check command first: automatic releases need a passing check");
   } else if (autoRelease && !verifyCommand && (!existing || "autoRelease" in sent || "verifyCommand" in sent)) {
@@ -429,7 +401,7 @@ function optionalRunAgent(args: Record<string, unknown>, job: Job | null, store:
 
 const DEFINITIONS: Record<string, Definition> = {
   create_job: {
-    help: `create_job {"job": {name, repoPath, prompt, ...optional job fields}, "checkWatchAfter"?: true, "runAfter"?: true}: a new agent job; or {"job": {name, "kind": "command", repoPath (any directory), command (a shell command), ...}} for a job that runs the command on its triggers without an agent (no baseRef, prompt, agent, setupCommand, checkCommand, checkTimeoutMinutes, watchCommand, pushBranch or release fields; it has no follow-ups). Pass "checkWatchAfter": true (for a watch job) or "runAfter": true (for a non-payload job) when the owner asks to create and run it immediately. Job fields: ${JOB_FIELDS.join(", ")}.`,
+    help: `create_job {"job": {name, repoPath, prompt, ...fields}, "checkWatchAfter"?: true, "runAfter"?: true}: new agent job (or {"kind": "command", name, repoPath, command} for a shell job). Fields: ${JOB_FIELDS.join(", ")}.`,
     plan(args) {
       const fields = jobFields(args.job, "job");
       checkJobFieldsSync(fields, null);
@@ -518,7 +490,7 @@ const DEFINITIONS: Record<string, Definition> = {
     outcome: (_response, args) => ({ text: `Deleted job #${String(args.jobId)}` }),
   },
   run_job: {
-    help: `run_job {"jobId", "payload"?, "allowEmptyPayload"?: true, "agent"?}: Run now (optionally overriding "agent" for this run; for watch jobs, prefer check_watch; if the job uses {{payload}}, pass payload or allowEmptyPayload: true).`,
+    help: `run_job {"jobId", "payload"?, "allowEmptyPayload"?: true, "agent"?}: run now (for watch jobs, prefer check_watch).`,
     plan(args, store) {
       const job = findJob(args, store);
       const agent = optionalRunAgent(args, job, store);
@@ -575,7 +547,7 @@ const DEFINITIONS: Record<string, Definition> = {
     outcome: (response) => ({ text: "Replaced the webhook token (shown once on this card)", secret: (response as Job).webhookToken ?? undefined }),
   },
   follow_up: {
-    help: `follow_up {"runId", "instructions", "mode"?: "ask", "agent"?}: continue an item (any of its runs) with a message, as the owner would: its agent answers a question or makes the changes asked for (optionally overriding "agent" for this run). "mode": "ask" keeps it to an answer, with no changes.`,
+    help: `follow_up {"runId", "instructions", "mode"?: "ask", "agent"?}: message an item's agent ("ask" answers read-only).`,
     plan(args, store) {
       const run = findRun(args, store);
       const job = store.getJob(run.jobId);
@@ -617,7 +589,7 @@ const DEFINITIONS: Record<string, Definition> = {
     },
   },
   approve_run: {
-    help: `approve_run {"runId", "instructions"?, "agent"?}: approve a run waiting for approval (optionally passing "instructions" as a start note or overriding "agent" for this run, e.g. "pi:agy neon").`,
+    help: `approve_run {"runId", "instructions"?, "agent"?}: approve a waiting run (optional start note or agent override).`,
     plan(args, store) {
       const run = findRun(args, store);
       if (run.status !== "awaiting_approval") throw new ActionError(`Run #${run.id} isn't waiting for approval (it is ${run.status})`);
@@ -666,16 +638,14 @@ const DEFINITIONS: Record<string, Definition> = {
     outcome: (response) => ({ text: `Run #${(response as Run).id}: ${(response as Run).status}` }),
   },
   release: {
-    help: `release {"runId"}: release the item's result (any run of the item): the job's agent follows its release instructions, or its ship command runs.`,
+    help: `release {"runId"}: release the item's result using the job's releaseInstructions.`,
     plan(args, store) {
       const run = findRun(args, store);
       const job = store.getJob(run.jobId);
-      if (!job?.releaseInstructions && !job?.shipCommand) throw new ActionError("This job has no release instructions or ship command");
+      if (!job?.releaseInstructions) throw new ActionError("This job has no release instructions");
       return {
         title: `Release ${runLabel(run, store)}'s item`,
-        changes: job.releaseInstructions
-          ? [{ field: "releaseInstructions", before: null, after: job.releaseInstructions }]
-          : [{ field: "shipCommand", before: null, after: job.shipCommand }],
+        changes: [{ field: "releaseInstructions", before: null, after: job.releaseInstructions }],
         risky: true,
         // Refused once the job or the item changed: a new run, or new commits, since the proposal.
         basis: `${job.updatedAt} ${store.itemRuns(run.itemId).at(-1)!.id} ${itemHeadCommit(store.itemRuns(run.itemId)) ?? ""}`,
@@ -691,45 +661,18 @@ const DEFINITIONS: Record<string, Definition> = {
       return { text: `Started release run #${run.id}`, runId: run.id, jobId: run.jobId };
     },
   },
-  promote: {
-    help: `promote {"runId"}: promote an item released to staging (any run of the item) to production: the job's agent follows its promote instructions with the staged commit.`,
-    plan(args, store) {
-      const run = findRun(args, store);
-      const job = store.getJob(run.jobId);
-      if (!job?.promoteInstructions) throw new ActionError("This job has no promote instructions");
-      const staged = promotableStage(store.itemRuns(run.itemId));
-      if (!staged?.headCommit) throw new ActionError("This item has nothing staged to promote");
-      return {
-        title: `Promote ${runLabel(run, store)}'s item to production (${staged.headCommit.slice(0, 12)})`,
-        changes: [{ field: "promoteInstructions", before: null, after: job.promoteInstructions }],
-        risky: true,
-        // Refused once the job or the item changed: a new run, or another staged commit, since the proposal.
-        basis: `${job.updatedAt} ${store.itemRuns(run.itemId).at(-1)!.id} ${staged.headCommit}`,
-      };
-    },
-    request(args, store) {
-      const run = findRun(args, store);
-      const head = promotableStage(store.itemRuns(run.itemId))?.headCommit;
-      return { method: "POST", path: `/api/runs/${run.id}/promote`, body: head ? { expectedHead: head } : {} };
-    },
-    outcome: (response) => {
-      const run = response as Run;
-      return { text: `Started promotion run #${run.id}`, runId: run.id, jobId: run.jobId };
-    },
-  },
   reverify_run: {
-    help: `reverify_run {"runId", "manual"?: true}: re-run a partly-released item's verify command to see whether what was still to ship has now gone out (or "manual": true to mark it released directly when there is no verify command).`,
+    help: `reverify_run {"runId", "manual"?: true}: re-run verifyCommand on a partial release (or manual: true to mark released).`,
     plan(args, store) {
       const run = findRun(args, store);
       const manual = boolArg(args, "manual", false);
       const target =
-        RELEASE_MODES.includes(run.mode) && run.status === "succeeded" && run.stage !== "staging"
+        RELEASE_MODES.includes(run.mode) && run.status === "succeeded"
           ? run
-          : [...store.itemRuns(run.itemId)].reverse().find((r) => RELEASE_MODES.includes(r.mode) && r.status === "succeeded" && r.stage !== "staging");
+          : [...store.itemRuns(run.itemId)].reverse().find((r) => RELEASE_MODES.includes(r.mode) && r.status === "succeeded");
       if (!target) throw new ActionError(`Run #${run.id}'s item has no succeeded release to re-verify`);
       const job = store.getJob(target.jobId);
-      const verifyCmd = target.stage === "production" ? job?.promoteVerifyCommand : job?.verifyCommand;
-      if (!manual && !verifyCmd) throw new ActionError("This job has no verify command; pass manual: true to mark it released directly");
+      if (!manual && !job?.verifyCommand) throw new ActionError("This job has no verify command; pass manual: true to mark it released directly");
       return {
         title: manual ? `Mark ${runLabel(target, store)}'s item fully released` : `Re-verify release of ${runLabel(target, store)}'s item`,
         changes: [],
@@ -764,7 +707,7 @@ const DEFINITIONS: Record<string, Definition> = {
     outcome: (_response, args) => ({ text: boolArg(args, "closed", true) ? "Closed the item" : "Reopened the item" }),
   },
   close_items: {
-    help: `close_items {"runIds": [...], "closed": true | false}: close many items at once without merging (one run id per item, up to ${MAX_BULK_ITEMS}), or reopen them. Use this instead of several close_item actions when cleaning up the Inbox, with failures in one action and proposals or changes in another: the owner reviews those apart. Not for items with a run in progress or waiting for approval (cancel_run), or that ended with a release.`,
+    help: `close_items {"runIds": [...], "closed": true | false}: bulk close/reopen items (up to ${MAX_BULK_ITEMS}; group failures separately from succeeded work).`,
     plan(args, store) {
       const { closed, items, targets } = bulkCloseTargets(args, store);
       const perJob = new Map<string, number>();
@@ -813,7 +756,7 @@ const DEFINITIONS: Record<string, Definition> = {
     outcome: (_response, args) => ({ text: boolArg(args, "replied", true) ? "Marked replied" : "Marked not replied" }),
   },
   update_settings: {
-    help: `update_settings {"changes": {"defaultAgent"?, "maxConcurrent"?, "notifyCommand"?, "publicUrl"?, "agents"?: {"<agent id>": {"command"} | null}}}: change Settings. Agents are pi, claude, codex and any added by name (another launcher); a new name adds one, null removes an added one. "pi:<alias>" (an alias in piModelAliases) is Pi on that model, for defaultAgent or a job's agent, without adding anything.`,
+    help: `update_settings {"changes": {"defaultAgent"?, "maxConcurrent"?, "notifyCommand"?, "publicUrl"?, "agents"?: {"<id>": {"command"} | null}}}: update Settings ("pi:<alias>" uses Pi model aliases directly).`,
     plan(args, store) {
       const settings = store.getSettings();
       const { changes } = settingsChanges(args, settings);
@@ -855,7 +798,7 @@ const DEFINITIONS: Record<string, Definition> = {
     outcome: (_response, args) => ({ text: `Revoked API token "${String(args.name)}"` }),
   },
   start_session: {
-    help: `start_session {"cwd"?: dir, "allowedDirs"?: [dir, ...], "message", "agent"?: agentId}: start a new agent session with direct read/write/command access in one or more local repositories or folders (working directory is the first folder), for fixes that belong in a repo rather than in pi-jobs config.`,
+    help: `start_session {"cwd"?: dir, "allowedDirs"?: [dir, ...], "message", "agent"?: agentId}: launch a folder-backed session for direct repo edits.`,
     plan(args, store) {
       const dirs = sessionDirs(args);
       const message = typeof args.message === "string" ? args.message.trim() : "";

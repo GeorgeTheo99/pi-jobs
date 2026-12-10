@@ -2,7 +2,7 @@
 export type AgentId = string;
 
 export type Verdict = "implemented" | "fixed" | "needs_decision" | "cant_reproduce" | "duplicate" | "not_actionable" | "unknown";
-export type ItemState = "approval" | "running" | "decision" | "review" | "staged" | "failed" | "released" | "partial" | "merged" | "closed";
+export type ItemState = "approval" | "running" | "decision" | "review" | "failed" | "released" | "partial" | "merged" | "closed";
 
 /** What a release would release: the item's head against the base branch on origin, and how the job releases. */
 export interface ReleasePreview {
@@ -17,27 +17,10 @@ export interface ReleasePreview {
   deletions: number;
   checkCommand: string | null;
   checkStatus: "passed" | "failed" | null;
-  kind: "agent" | "script";
   agent: string | null;
   instructions: string;
   verifyCommand: string | null;
-  /** The release goes to staging; the item is promoted afterwards. */
-  staging: boolean;
-}
-
-/** What promoting an item would ship: its staged commit, against the base branch on origin. */
-export interface PromotePreview {
-  head: string;
-  /** The staging release that left it. */
-  stagedBy: number;
-  base: string;
-  /** Commits on the base branch the staged commit lacks: then it isn't a fast-forward. */
-  behind: number;
-  /** Why another item's staging release since rules this promotion out, or null. */
-  replaced: string | null;
-  agent: string;
-  instructions: string;
-  verifyCommand: string | null;
+  touchedHooks?: string[];
 }
 
 /** A chat connected to a job or item (started from it, or applied actions touching it). */
@@ -67,21 +50,15 @@ export interface ItemData {
   withChangesId: number | null;
   replied: boolean;
   canRelease: boolean;
-  canPromote: boolean;
   chats?: RelatedChat[];
   verifiedReleases?: VerifiedReleaseLink[];
 }
 export type Trigger = "manual" | "schedule" | "webhook" | "watch";
-/**
- * A change run may commit to a branch; an ask run only answers, and its checkout is discarded. A
- * ship run runs the job's ship command (no agent) on the item's result; a release run has the agent
- * release it by the job's release instructions.
- */
-export type RunMode = "change" | "ask" | "propose" | "ship" | "release" | "command";
+export type RunMode = "change" | "ask" | "propose" | "release" | "command";
 /** An agent job runs a coding agent in a worktree; a command job runs a shell command in a directory. */
 export type JobKind = "agent" | "command";
-/** Runs that release an item: its agent, or its release script ("ship"). */
-export const isReleaseMode = (mode: RunMode) => mode === "ship" || mode === "release";
+/** Runs that release an item. */
+export const isReleaseMode = (mode: RunMode) => mode === "release";
 export type RunStatus = "awaiting_approval" | "queued" | "running" | "succeeded" | "failed" | "canceled" | "timed_out";
 
 const BUILTIN_LABELS: Record<string, string> = { pi: "Pi", claude: "Claude Code", codex: "Codex" };
@@ -185,8 +162,6 @@ export interface Run {
   /** A follow-up's instructions, which take the place of the job's. */
   instructions: string | null;
   mode: RunMode;
-  /** A release's stage when its job promotes: "staging", or "production" for a promotion. */
-  stage: "staging" | "production" | null;
   /** The first run of this run's item. */
   itemId: number;
   /** The agent session the item's runs continue; null for agents without sessions. */
@@ -271,16 +246,10 @@ export interface Job {
   watchCommand: string | null;
   approveRuns: boolean;
   proposeBeforeApproval: boolean;
-  /** The release script run on an item's result; null without one. */
-  shipCommand: string | null;
   /** What the agent follows to release an item's result; null when it doesn't. */
   releaseInstructions: string | null;
   /** Run after a release; it must exit 0. */
   verifyCommand: string | null;
-  /** What the agent follows to promote a staged item to production; null when releases go all the way. */
-  promoteInstructions: string | null;
-  /** Run after a promotion; it must exit 0. */
-  promoteVerifyCommand: string | null;
   /** Release each result that succeeds with changes, without waiting for the owner. */
   autoRelease: boolean;
   enabled: boolean;
@@ -322,11 +291,8 @@ export interface JobDraft {
   watchCommand: string;
   approveRuns: boolean;
   proposeBeforeApproval: boolean;
-  shipCommand: string;
   releaseInstructions: string;
   verifyCommand: string;
-  promoteInstructions: string;
-  promoteVerifyCommand: string;
   autoRelease: boolean;
   enabled: boolean;
 }
@@ -606,14 +572,10 @@ export const api = {
     request<Run>("POST", `/api/runs/${id}/propose`, agent !== undefined ? { agent } : {}),
   followUp: (id: number, instructions: string, mode: RunMode = "change", agent?: AgentId | null) =>
     request<Run>("POST", `/api/runs/${id}/follow-up`, { instructions, mode, ...(agent !== undefined ? { agent } : {}) }),
-  /** Releases the run's item: the job's agent by its release instructions, or its release script. */
+  /** Releases the run's item using the job's release instructions. */
   release: (id: number, expectedHead?: string) => request<Run>("POST", `/api/runs/${id}/release`, expectedHead ? { expectedHead } : {}),
   /** What releasing the run's item would release, for the confirmation. */
   releasePreview: (id: number) => request<ReleasePreview>("GET", `/api/runs/${id}/release-preview`),
-  /** Promotes the run's item: the job's agent ships its staged commit by the promote instructions. */
-  promote: (id: number, expectedHead: string) => request<Run>("POST", `/api/runs/${id}/promote`, { expectedHead }),
-  /** What promoting the run's item would ship, for the confirmation. */
-  promotePreview: (id: number) => request<PromotePreview>("GET", `/api/runs/${id}/promote-preview`),
   /** Re-runs a partly-released item's verify command (or marks it released directly with `manual: true`). */
   reverify: (id: number, manual = false) =>
     request<{ run: Run; stillToShip: string[]; error: string | null; item: ItemData }>("POST", `/api/runs/${id}/reverify`, manual ? { manual: true } : {}),
@@ -690,11 +652,8 @@ export function jobToDraft(job: Job): JobDraft {
     watchCommand: job.watchCommand ?? "",
     approveRuns: job.approveRuns,
     proposeBeforeApproval: job.proposeBeforeApproval,
-    shipCommand: job.shipCommand ?? "",
     releaseInstructions: job.releaseInstructions ?? "",
     verifyCommand: job.verifyCommand ?? "",
-    promoteInstructions: job.promoteInstructions ?? "",
-    promoteVerifyCommand: job.promoteVerifyCommand ?? "",
     autoRelease: job.autoRelease,
     enabled: job.enabled,
   };

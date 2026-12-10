@@ -27,10 +27,10 @@ export function autoReleaseBlocker(
  * (a support report's triage, the run that implements it, and its release). Its state says what it
  * needs next.
  */
-export type ItemState = "approval" | "running" | "decision" | "review" | "staged" | "failed" | "released" | "partial" | "merged" | "closed";
+export type ItemState = "approval" | "running" | "decision" | "review" | "failed" | "released" | "partial" | "merged" | "closed";
 
 /** States that wait on the owner: they head the Inbox and count in its badge. */
-export const WAITING_STATES: readonly ItemState[] = ["approval", "decision", "review", "staged", "failed"];
+export const WAITING_STATES: readonly ItemState[] = ["approval", "decision", "review", "failed"];
 
 export type WaitReason = "sleep_settle" | "retry_backoff" | "slot";
 
@@ -52,7 +52,7 @@ export type RunView = Run & {
 
 /** Whether a persisted error string is only the generic exit-code placeholder, so an extracted cause is more informative. */
 const isGenericExitError = (error: string | null) =>
-  !error || /^The (?:command|release script) exited with (?:code \d+|a signal)$/.test(error);
+  !error || /^The command exited with (?:code \d+|a signal)$/.test(error);
 
 export function runView(run: Run, merged: boolean, waitReason: WaitReason | null = null, live: LiveStatus | null = null): RunView {
   const failed = run.status === "failed" || run.status === "timed_out";
@@ -64,9 +64,11 @@ export function runView(run: Run, merged: boolean, waitReason: WaitReason | null
     : null;
   const fixCommand = extractFixCommand(run.checkStatus === "failed" ? run.error : (run.summary ?? run.error), run.payload);
   const structuredVerdict = run.structuredResult?.verdict && run.structuredResult.verdict !== "answered" ? run.structuredResult.verdict : null;
+  const rawHeadline = run.structuredResult?.headline ?? summaryHeadline(run.summary);
+  const headline = rawHeadline ?? (run.mode === "command" && run.status === "succeeded" ? "Command succeeded" : null);
   return {
     ...run,
-    summaryHeadline: run.structuredResult?.headline ?? summaryHeadline(run.summary),
+    summaryHeadline: headline,
     summaryVerdict: summaryVerdict(run.summary) ?? (structuredVerdict ? `Verdict: ${structuredVerdict.replaceAll("_", " ")}` : null),
     // A command prints output, not a verdict.
     verdict: run.mode === "command" ? "unknown" : (structuredVerdict ?? parseVerdict(run.summary)),
@@ -93,19 +95,6 @@ export function itemHeadCommit(runs: Pick<Run, "mode" | "headCommit" | "commits"
   return null;
 }
 
-/**
- * The staging release an item can promote, from its runs (oldest first): its newest work is that
- * succeeded staging release, or promotions of it that didn't succeed. Null otherwise: new work, a
- * newer staging attempt or a promotion that went out ends it.
- */
-export function promotableStage<R extends Pick<Run, "mode" | "stage" | "status">>(runs: R[]): R | null {
-  for (const run of runs.filter((r) => !NON_WORK_MODES.includes(r.mode)).reverse()) {
-    if (run.stage === "production" && run.status !== "succeeded") continue;
-    return run.stage === "staging" && run.status === "succeeded" ? run : null;
-  }
-  return null;
-}
-
 export type ListedRun = Omit<RunView, "summary">;
 
 export interface ItemView<R extends Omit<RunView, "summary">> {
@@ -124,8 +113,6 @@ export interface ItemView<R extends Omit<RunView, "summary">> {
   replied: boolean;
   /** Approve & release can start now. */
   canRelease: boolean;
-  /** Approve & promote can start now: the job promotes and the item's staging release can go to production. */
-  canPromote: boolean;
 }
 
 const isOpen = (run: Pick<Run, "status">) => ACTIVE_STATUSES.includes(run.status);
@@ -145,7 +132,7 @@ export function itemView<R extends Omit<RunView, "summary">>(runs: R[], job: Job
   const finished = [...work].reverse().find((run) => !isOpen(run) && !RELEASE_MODES.includes(run.mode)) ?? null;
   const withChanges = [...runs].reverse().find((run) => (run.commits ?? 0) > 0) ?? null;
   const verdict = finished?.verdict ?? "unknown";
-  const releasable = Boolean(job?.releaseInstructions || job?.shipCommand);
+  const releasable = Boolean(job?.releaseInstructions);
   return {
     id: runs[0]!.itemId,
     jobId: runs[0]!.jobId,
@@ -161,14 +148,11 @@ export function itemView<R extends Omit<RunView, "summary">>(runs: R[], job: Job
     latestWorkId: latestWork.id,
     withChangesId: withChanges?.id ?? null,
     replied: runs.some((run) => run.repliedAt !== null),
-    // Work that succeeded, or a release that failed (to try again); a release that went out is done until
-    // new work. A staged item can go to staging again (it may have been replaced there).
     canRelease:
       releasable &&
       !runs.some(isOpen) &&
       withChanges !== null &&
-      (RELEASE_MODES.includes(latestWork.mode) ? latestWork.status !== "succeeded" || latestWork.stage === "staging" : latestWork.status === "succeeded"),
-    canPromote: Boolean(job?.promoteInstructions) && !runs.some(isOpen) && promotableStage(runs) !== null,
+      (RELEASE_MODES.includes(latestWork.mode) ? latestWork.status !== "succeeded" : latestWork.status === "succeeded"),
   };
 }
 
@@ -179,10 +163,7 @@ function stateOf(runs: ListedRun[], latestWork: ListedRun, verdict: Verdict, wit
   // While a pre-approval proposal (or any run) is queued or running, show the item as in progress.
   if (runs.some((run) => run.status === "queued" || run.status === "running")) return "running";
   if (runs.some((run) => run.status === "awaiting_approval")) return "approval";
-  // A promotion canceled before it started leaves the item on staging.
-  if (latestWork.stage === "production" && latestWork.status === "canceled" && promotableStage(runs)) return "staged";
   if (RELEASE_MODES.includes(latestWork.mode) && latestWork.status === "succeeded") {
-    if (latestWork.stage === "staging") return "staged";
     // Out, but not everywhere: its report or verify command named what is still to ship (a package, say).
     return latestWork.stillToShip ? "partial" : "released";
   }

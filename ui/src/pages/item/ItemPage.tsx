@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowUpCircle, CheckCircle2, MessagesSquare, Play, RefreshCw, Rocket, Sparkles, Square } from "lucide-react";
+import { AlertTriangle, CheckCircle2, MessagesSquare, Play, RefreshCw, Sparkles, Square } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { Changes } from "@/components/Changes";
@@ -12,16 +12,10 @@ import { useNow, usePoll, useRefreshOnChange } from "@/lib/usePoll";
 import { Approval } from "./Approval";
 import { Composer } from "./Composer";
 import { Turn } from "./Conversation";
-import { PromoteBox } from "./PromoteBox";
 import { ReleaseBox } from "./ReleaseBox";
 import { Reply } from "./Reply";
 import { LogView, RunDetails } from "./RunDetails";
 
-/**
- * An item's page, like a pull request: the conversation of its runs (what started it, the owner's
- * questions and change requests, the agent's reports), its changes, the release, and a composer for
- * the next message. The run in the URL is the selected one, whose details and log are at the bottom.
- */
 export function ItemPage() {
   const runId = Number(useParams().id);
   const navigate = useNavigate();
@@ -76,27 +70,28 @@ export function ItemPage() {
   });
   const replyRun = replyIndex === -1 ? null : item.runs[replyIndex]!;
   const reply = replyRun ? splitReply(replyRun.summary ?? "").reply : null;
-  // A reply written before later changes or a release may no longer say what happened.
   const replyStale =
     replyRun !== null &&
     item.runs.slice(replyIndex + 1).some((r) => r.mode !== "ask" && r.mode !== "propose" && r.status === "succeeded");
   const proposal = latestProposal(item);
   const selectedActive = isActive(run.status);
-  const selectedSilent = (run.status === "failed" || run.status === "timed_out") && !run.summary;
+  const selectedFailed = run.status === "failed" || run.status === "timed_out";
   const latestWork = item.latestWork;
   const itemFailed = latestWork.status === "failed" || latestWork.status === "timed_out";
   const failureCause = latestWork.failureSummary ?? latestWork.error;
   const fixCommand = latestWork.fixCommand ?? item.root.fixCommand ?? null;
   const autoReleaseNote = latestWork.autoReleaseNote ?? null;
   const rootDelay = runDelaySummary(item.latest, now);
+  const isCommandItem = job?.kind === "command" || run.mode === "command";
+  const hasResumableWorktree = !isCommandItem && !(itemFailed && latestWork.failureKind === "config" && !latestWork.sessionId);
 
   const diagnoseInChat = async () => {
     setDiagnosing(true);
     setActionError(null);
     try {
       const prompt = itemFailed
-        ? `What went wrong in run #${latestWork.id} and what's the cleanest way to fix it? Only propose a pi-jobs change or retry if that's actually the right fix (if the real fix belongs in the repo or on this machine, say so first).`
-        : `What does run #${latestWork.id} need from me and how should I handle it?`;
+        ? `What went wrong in run #${latestWork.id} and what is the cleanest fix? Only propose a pi-jobs change or retry if that is the right fix (if the real fix belongs in the repo or on this machine, say so first).`
+        : `What does run #${latestWork.id} need from me?`;
       const chat = await api.createChat(prompt, { runId: latestWork.id });
       navigate(`/chats/${chat.id}`);
     } catch (err) {
@@ -136,7 +131,7 @@ export function ItemPage() {
   };
 
   return (
-    <article className="grid max-w-[880px] gap-8">
+    <article className="grid max-w-[880px] gap-7">
       <ItemHeader
         item={item}
         job={job}
@@ -148,28 +143,12 @@ export function ItemPage() {
                 {activeRun.status === "queued" ? "Cancel" : "Stop"}
               </button>
             )}
-            {itemFinished && job?.kind === "command" && (
+            {itemFinished && isCommandItem && !itemFailed && (
               <button type="button" className="btn btn-primary" disabled={runningAgain} onClick={() => void runJobAgain()}>
                 <Play aria-hidden className="size-3.5" />
                 {runningAgain ? "Starting…" : "Run again"}
               </button>
             )}
-            {item.canPromote && (
-              <a href="#promote" className="btn btn-ghost">
-                <ArrowUpCircle aria-hidden className="size-3.5" />
-                Promote…
-              </a>
-            )}
-            {item.canRelease && (
-              <a href="#release" className="btn btn-ghost">
-                <Rocket aria-hidden className="size-3.5" />
-                Release…
-              </a>
-            )}
-            <Link to={`/chats?runId=${item.latest.id}`} className="btn btn-ghost">
-              <MessagesSquare aria-hidden className="size-3.5" />
-              Chat about it
-            </Link>
             {itemFinished && item.state !== "merged" && item.state !== "released" && item.state !== "partial" && (
               <button
                 type="button"
@@ -197,18 +176,18 @@ export function ItemPage() {
             <div className="grid min-w-0 gap-1">
               <p className="flex items-center gap-2 text-[14px] font-semibold text-red">
                 <AlertTriangle aria-hidden className="size-4 shrink-0" />
-                {latestWork.status === "timed_out" ? "Timed out" : "Why this run failed"}
+                {latestWork.status === "timed_out" ? "Timed out" : "Run failed"}
               </p>
               <p className="text-[13px] leading-relaxed break-words text-bone">
-                {failureCause ?? "No error line was captured — check the log below or ask Chat to diagnose it."}
+                {failureCause ?? "No error line captured; check the log below."}
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
               <button type="button" className="btn btn-ghost btn-sm" disabled={diagnosing} onClick={() => void diagnoseInChat()}>
                 <Sparkles aria-hidden className="size-3.5" />
-                {diagnosing ? "Opening chat…" : "Diagnose & fix"}
+                {diagnosing ? "Opening chat…" : "Diagnose in Chat"}
               </button>
-              {job?.kind === "command" && (
+              {isCommandItem && (
                 <button type="button" className="btn btn-primary btn-sm" disabled={runningAgain} onClick={() => void runJobAgain()}>
                   <Play aria-hidden className="size-3.5" />
                   {runningAgain ? "Starting…" : "Run again"}
@@ -217,41 +196,24 @@ export function ItemPage() {
             </div>
           </div>
           {fixCommand && (
-            <div className="grid gap-1.5 rounded-[8px] border border-steel/40 bg-inkwell/70 px-3 py-2">
-              <span className="text-[11px] font-semibold tracking-wide text-fog uppercase">Suggested command to run locally</span>
-              <div className="flex items-center justify-between gap-2">
-                <code className="min-w-0 flex-1 overflow-x-auto font-mono text-[12px] text-bone">{fixCommand}</code>
-                <CopyButton value={fixCommand} label="Copy command" />
-              </div>
+            <div className="flex items-center justify-between gap-2 rounded-[8px] border border-steel/40 bg-inkwell/70 px-3 py-2">
+              <code className="min-w-0 flex-1 overflow-x-auto font-mono text-[12px] text-bone">{fixCommand}</code>
+              <CopyButton value={fixCommand} label="Copy command" />
             </div>
           )}
         </section>
       )}
 
       {!itemFailed && fixCommand && itemFinished && (
-        <section aria-label="Suggested command" className="grid gap-1.5 rounded-[12px] border border-amber/40 bg-amber/10 p-4">
-          <span className="text-[12px] font-semibold text-amber">Suggested command to resolve this</span>
-          <div className="flex items-center justify-between gap-2 rounded-[8px] border border-steel/40 bg-inkwell/70 px-3 py-2">
-            <code className="min-w-0 flex-1 overflow-x-auto font-mono text-[12px] text-bone">{fixCommand}</code>
-            <CopyButton value={fixCommand} label="Copy command" />
-          </div>
+        <section aria-label="Suggested command" className="flex items-center justify-between gap-2 rounded-[10px] border border-amber/40 bg-amber/10 px-3.5 py-2.5">
+          <code className="min-w-0 flex-1 overflow-x-auto font-mono text-[12px] text-bone">{fixCommand}</code>
+          <CopyButton value={fixCommand} label="Copy command" />
         </section>
       )}
 
       {autoReleaseNote && item.state === "review" && (
-        <section aria-label="Automatic release skipped" className="rounded-[10px] border border-amber/40 bg-amber/10 px-3.5 py-2.5 text-[13px]">
-          <p className="font-semibold text-amber">{autoReleaseNote}</p>
-          <p className="mt-1 text-fog">
-            Release it by hand below, or{" "}
-            {job ? (
-              <Link to={`/jobs/${job.id}`} className="text-bone underline hover:text-amber">
-                update the job settings
-              </Link>
-            ) : (
-              "update the job settings"
-            )}{" "}
-            so future runs can release automatically.
-          </p>
+        <section aria-label="Automatic release skipped" className="rounded-[10px] border border-amber/40 bg-amber/10 px-3.5 py-2.5 text-[13px] text-amber">
+          {autoReleaseNote}
         </section>
       )}
 
@@ -267,10 +229,10 @@ export function ItemPage() {
               </ul>
             </div>
             <div className="flex flex-wrap gap-2">
-              {Boolean(item.latestWork.stage === "production" ? job?.promoteVerifyCommand : job?.verifyCommand) && (
+              {Boolean(job?.verifyCommand) && (
                 <button type="button" className="btn btn-primary btn-sm" disabled={reverifying} onClick={() => void reverifyRelease(false)}>
                   <RefreshCw aria-hidden className="size-3.5" />
-                  {reverifying ? "Checking…" : "Re-check now"}
+                  {reverifying ? "Checking…" : "Re-check"}
                 </button>
               )}
               <button type="button" className="btn btn-ghost btn-sm" disabled={reverifying} onClick={() => void reverifyRelease(true)}>
@@ -287,7 +249,7 @@ export function ItemPage() {
         <section aria-label="Release verified" className="flex flex-wrap items-center gap-2 rounded-[10px] border border-green/35 bg-green/10 px-3.5 py-2.5 text-[13px] text-green">
           <CheckCircle2 aria-hidden className="size-4 shrink-0" />
           <span>
-            Fully released · verified {relativeTime(item.latestWork.verifiedAt, now)}
+            Verified {relativeTime(item.latestWork.verifiedAt, now)}
             {item.latestWork.verifiedByRunId !== null && item.latestWork.verifiedByRunId !== undefined && (
               <>
                 {" "}
@@ -354,68 +316,79 @@ export function ItemPage() {
         />
       )}
 
-      {item.withChanges && itemFinished && (
-        <Changes key={`changes-${item.withChanges.id}`} run={item.withChanges} job={job} wholeBranch shipped={item.state === "released" || item.state === "partial" || item.state === "merged"} />
-      )}
-
-      {item.canPromote && <PromoteBox key={`promote-${item.latest.id}`} item={item} onPromoted={() => void poll.refresh()} />}
-
       {item.canRelease && job && <ReleaseBox key={`release-${item.latest.id}`} item={item} job={job} onReleased={() => void poll.refresh()} />}
 
-      {!waiting && job?.kind !== "command" && run.mode !== "command" && (
-        <Composer
-          key={`composer-${item.root.id}`}
-          item={item}
+      {item.withChanges && itemFinished && (
+        <Changes
+          key={`changes-${item.withChanges.id}`}
+          run={item.withChanges}
           job={job}
-          busy={activeRun}
-          onStarted={() => void poll.refresh()}
+          wholeBranch
+          shipped={item.state === "released" || item.state === "partial" || item.state === "merged"}
         />
       )}
 
-      {item.chats && item.chats.length > 0 && (
-        <section aria-label="Related chats" className="grid gap-2">
-          <h2 className="section-label">Related chats</h2>
-          <ul className="grid gap-1.5">
-            {item.chats.map((c) => (
-              <li key={c.id} className="flex flex-wrap items-baseline justify-between gap-2 rounded-[10px] border border-steel/30 bg-inkwell/40 px-3.5 py-2 text-[13px]">
-                <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
-                  <Link to={`/chats/${c.id}`} className="font-semibold text-bone hover:text-amber">
-                    Chat #{c.id}: {c.title}
-                  </Link>
-                  {c.actions.length > 0 && <span className="text-[12px] text-fog">· {c.actions.join(" · ")}</span>}
-                </div>
-                <span className="shrink-0 text-[12px] text-fog">{relativeTime(c.updatedAt, now)}</span>
-              </li>
-            ))}
-          </ul>
-        </section>
+      {!waiting && (
+        hasResumableWorktree ? (
+          <Composer key={`composer-${item.root.id}`} item={item} job={job} busy={activeRun} onStarted={() => void poll.refresh()} />
+        ) : (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-steel/30 bg-inkwell/35 px-4 py-3 text-[13px]">
+            <span className="text-fog">
+              {isCommandItem ? "Command runs have no worktree session to resume." : "Setup failed before an agent session started."}
+            </span>
+            <Link to={`/chats?runId=${item.latest.id}`} className="btn btn-ghost btn-sm">
+              <MessagesSquare aria-hidden className="size-3.5" />
+              Ask or edit job in Chat
+            </Link>
+          </div>
+        )
       )}
 
-      <section aria-label={`Run #${run.id}`} className="grid gap-2">
-        <h2 className="section-label">
-          Run #{run.id}
-          {item.runs.length > 1 && " (selected above)"}
-        </h2>
-        <RunDetails run={run} job={job} />
-        {run.payload && (
-          <Disclosure title={item.root.trigger === "watch" ? "Raw report" : "Raw payload"}>
-            <pre className="log-view overflow-x-auto px-4 py-3 whitespace-pre-wrap text-bone">{run.payload}</pre>
-          </Disclosure>
-        )}
-        <Disclosure key={`log-${run.id}`} title="Log" defaultOpen={selectedActive || selectedSilent || (itemFailed && run.mode === "command")}>
-          <LogView key={run.id} runId={run.id} live={selectedActive} />
-        </Disclosure>
-      </section>
+      <Disclosure
+        key={`inspect-${run.id}`}
+        title={`Details & log · Run #${run.id}${item.runs.length > 1 ? " (selected)" : ""}`}
+        defaultOpen={selectedActive || selectedFailed}
+      >
+        <div className="grid gap-4 px-4 py-4">
+          <RunDetails run={run} job={job} />
+          {run.payload && (
+            <details className="text-[12.5px]">
+              <summary className="cursor-pointer font-semibold text-fog hover:text-bone">
+                {item.root.trigger === "watch" ? "Raw report payload" : "Raw payload"}
+              </summary>
+              <pre className="log-view mt-2 overflow-x-auto rounded-[9px] px-4 py-3 whitespace-pre-wrap text-bone">{run.payload}</pre>
+            </details>
+          )}
+          {item.chats && item.chats.length > 0 && (
+            <div className="grid gap-1.5 text-[12.5px]">
+              <span className="font-semibold text-fog">Related chats</span>
+              <ul className="grid gap-1">
+                {item.chats.map((c) => (
+                  <li key={c.id} className="flex flex-wrap items-baseline justify-between gap-2">
+                    <Link to={`/chats/${c.id}`} className="font-semibold text-bone hover:text-amber">
+                      Chat #{c.id}: {c.title}
+                    </Link>
+                    <span className="text-fog">{relativeTime(c.updatedAt, now)}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <div className="grid gap-1.5">
+            <span className="text-[12px] font-semibold text-fog">Log</span>
+            <LogView key={run.id} runId={run.id} live={selectedActive} />
+          </div>
+        </div>
+      </Disclosure>
     </article>
   );
 }
 
 function ItemHeader({ item, job, actions }: { item: Item; job: Job | null; actions: ReactNode }) {
   const { reference, kind } = itemFields(item.root);
-  // The agents that actually ran its runs (a release script runs none), not the job's current one.
-  const agents = [...new Set(item.runs.filter((r) => r.mode !== "ship" && r.status !== "awaiting_approval").map((r) => r.agent))];
+  const agents = [...new Set(item.runs.filter((r) => r.status !== "awaiting_approval" && r.mode !== "command").map((r) => r.agent))];
   return (
-    <header className="grid gap-3">
+    <header className="grid gap-2.5">
       <Link to="/" className="justify-self-start text-[13px] text-fog hover:text-bone">
         ← Inbox
       </Link>
@@ -429,7 +402,7 @@ function ItemHeader({ item, job, actions }: { item: Item; job: Job | null; actio
         )}
         {item.root.sourceChatId !== null && item.root.sourceChatId !== undefined && (
           <Link to={`/chats/${item.root.sourceChatId}`} className="chip hover:text-bone">
-            From Chat #{item.root.sourceChatId}
+            Chat #{item.root.sourceChatId}
           </Link>
         )}
       </div>
@@ -444,7 +417,7 @@ function ItemHeader({ item, job, actions }: { item: Item; job: Job | null; actio
             ) : (
               <>
                 {agents.length > 0 && ` · ${agents.map(agentLabel).join(", ")}`}
-                {job && ` on ${repoName(job.repoPath)}`}
+                {job && ` · ${repoName(job.repoPath)}`}
               </>
             )}
           </span>
@@ -454,4 +427,3 @@ function ItemHeader({ item, job, actions }: { item: Item; job: Job | null; actio
     </header>
   );
 }
-

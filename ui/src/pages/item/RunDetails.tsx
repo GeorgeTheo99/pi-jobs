@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { Disclosure } from "@/components/ui";
 import { TRIGGER_LABELS, agentLabel, api, type Job, type Run, type RunPhase } from "@/lib/api";
 import { dateTime, runDelaySummary, runDuration } from "@/lib/format";
 import { useNow } from "@/lib/usePoll";
@@ -15,18 +14,16 @@ export function RunDetails({ run, job }: { run: Run; job: Job | null }) {
     [
       "Trigger",
       run.followUpOf !== null
-        ? `${run.mode === "ask" ? "Question" : run.mode === "propose" ? "Proposal" : run.stage === "production" ? "Promotion" : run.mode === "ship" || run.mode === "release" ? "Release" : "Message"} after #${run.followUpOf}`
+        ? `${run.mode === "ask" ? "Question" : run.mode === "propose" ? "Proposal" : run.mode === "release" ? "Release" : "Follow-up"} after #${run.followUpOf}`
         : `${TRIGGER_LABELS[run.trigger]}${run.caughtUp ? " (caught up)" : ""}`,
     ],
     [
       "Agent",
-      run.mode === "ship"
-        ? "None (release script)"
-        : run.mode === "command"
-          ? "None (command job)"
-          : agentLabel(run.status === "awaiting_approval" && !run.agentOverride ? (job?.effectiveAgent ?? run.agent) : run.agent),
+      run.mode === "command"
+        ? "None (command job)"
+        : agentLabel(run.status === "awaiting_approval" && !run.agentOverride ? (job?.effectiveAgent ?? run.agent) : run.agent),
     ],
-    ["Started by", run.requestedBy === "autoRelease" ? "Release automatically" : (run.requestedBy ?? (run.followUpOf === null && run.trigger !== "manual" ? `Its ${TRIGGER_LABELS[run.trigger].toLowerCase()}` : "—"))],
+    ["Started by", run.requestedBy === "autoRelease" ? "Auto-release" : (run.requestedBy ?? (run.followUpOf === null && run.trigger !== "manual" ? TRIGGER_LABELS[run.trigger] : "Manual"))],
     ...(run.scheduledFor ? [["Scheduled for", dateTime(run.scheduledFor)] as [string, ReactNode]] : []),
     ["Created", dateTime(run.createdAt)],
     [
@@ -36,15 +33,15 @@ export function RunDetails({ run, job }: { run: Run; job: Job | null }) {
         : run.status === "awaiting_approval"
           ? "Waiting for approval"
           : run.waitReason === "sleep_settle"
-            ? "Waiting for Mac to stay awake (1 min after sleep)"
+            ? "Waiting 1 min after sleep"
             : run.status === "queued" && run.notBefore && Date.parse(run.notBefore) > now
               ? `Retry at ${dateTime(run.notBefore)}`
               : "Not started",
     ],
     ...(delay ? [["Delay", <span key="delay" className="text-amber">{delay}</span>] as [string, ReactNode]] : []),
     ["Duration", dur.slept ? <span key="dur" className="text-amber">{dur.text}</span> : dur.text],
-    ["Exit code", run.exitCode ?? "—"],
-    ["Check", run.checkStatus ? (run.checkStatus === "passed" ? "Passed" : "Failed") : "—"],
+    ["Exit code", run.exitCode ?? "n/a"],
+    ["Check", run.checkStatus ? (run.checkStatus === "passed" ? "Passed" : "Failed") : "n/a"],
     ...(run.failureKind ? [["Failure kind", <span key="fk" className="font-mono text-[12px] text-amber">{run.failureKind}</span>] as [string, ReactNode]] : []),
     ...(run.phases && run.phases.length > 0
       ? [["Phases", <PhaseBadges key="phases" phases={run.phases} />] as [string, ReactNode]]
@@ -64,16 +61,14 @@ export function RunDetails({ run, job }: { run: Run; job: Job | null }) {
   } else if (job) rows.push(["Repository", <span key="repo" className="font-mono text-[12px]">{job.repoPath}</span>]);
   if (run.worktree) rows.push([run.status === "running" ? "Worktree" : "Worktree (kept)", <span key="wt" className="font-mono text-[12px]">{run.worktree}</span>]);
   return (
-    <Disclosure title="Run details">
-      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-5 gap-y-1.5 px-4 py-3 text-[13px]">
-        {rows.map(([label, value]) => (
-          <div key={label} className="contents">
-            <dt className="text-fog">{label}</dt>
-            <dd className="min-w-0 truncate text-bone">{value}</dd>
-          </div>
-        ))}
-      </dl>
-    </Disclosure>
+    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-5 gap-y-1.5 text-[12.5px]">
+      {rows.map(([label, value]) => (
+        <div key={label} className="contents">
+          <dt className="text-fog">{label}</dt>
+          <dd className="min-w-0 truncate text-bone">{value}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 
@@ -114,7 +109,6 @@ export function LogView({ runId, live }: { runId: number; live: boolean }) {
     let timer: number | undefined;
     const tick = async () => {
       try {
-        // Drain everything available, then wait before polling again.
         for (;;) {
           const chunk = await api.log(runId, offsetRef.current);
           if (stopped) return;
@@ -124,7 +118,7 @@ export function LogView({ runId, live }: { runId: number; live: boolean }) {
           if (chunk.offset >= chunk.size) break;
         }
       } catch {
-        // Try again on the next tick.
+        // Retry on next tick.
       }
       if (!stopped && !doneRef.current) timer = window.setTimeout(() => void tick(), 1500);
     };
@@ -147,7 +141,7 @@ export function LogView({ runId, live }: { runId: number; live: boolean }) {
         const box = e.currentTarget;
         followRef.current = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
       }}
-      className="log-view max-h-[min(62vh,640px)] min-h-24 overflow-auto px-4 py-3 whitespace-pre-wrap break-words text-bone/90"
+      className="log-view max-h-[min(62vh,640px)] min-h-24 overflow-auto rounded-[9px] px-4 py-3 whitespace-pre-wrap break-words text-bone/90"
     >
       {text || (live ? "Waiting for output…" : "No output.")}
     </pre>

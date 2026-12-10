@@ -15,7 +15,6 @@ const run = (overrides: Partial<Run>): Run => ({
   followUpOf: null,
   instructions: null,
   mode: "command",
-  stage: null,
   itemId: 1,
   sessionId: null,
   repliedAt: null,
@@ -47,7 +46,6 @@ const item = (id: number, state: ItemState, overrides: Partial<Run> = {}): Item 
     withChangesId: null,
     replied: false,
     canRelease: false,
-    canPromote: false,
   });
 
 const failed = (id: number, overrides: Partial<Run> = {}) => item(id, "failed", { status: "failed", error: "The command exited with code 1", ...overrides });
@@ -96,7 +94,7 @@ test("only finished items that didn't end with a release can be closed from the 
   expect(canClose(item(2, "decision", { mode: "change" }))).toEqual(true);
   expect(canClose(item(3, "approval", { status: "awaiting_approval" }))).toEqual(false);
   expect(canClose(failed(4, { mode: "release" }))).toEqual(false);
-  expect(canClose(item(5, "staged", { mode: "release", stage: "staging" }))).toEqual(false);
+  expect(canClose(item(5, "partial", { mode: "release", stillToShip: "Mac DMG" }))).toEqual(false);
 });
 
 test("a chat card points at the items of the runs it names", () => {

@@ -15,11 +15,10 @@ const preview: ReleasePreview = {
   deletions: 2,
   checkCommand: null,
   checkStatus: null,
-  kind: "agent",
+  touchedHooks: ["scripts/check.sh"],
   agent: "pi-claude",
   instructions: "Release it the way AGENTS.md says.",
   verifyCommand: "curl -f localhost",
-  staging: false,
 };
 
 const release = vi.fn(async () => ({}) as Run);
@@ -30,14 +29,16 @@ vi.mock("@/lib/api", async (importOriginal) => {
 
 const run = { id: 4, mode: "change", status: "succeeded" } as Run;
 const item = { id: 4, root: run, runs: [run], latest: run, latestWork: run, state: "review", verdict: "implemented", withChanges: run, replied: false, canRelease: true } as Item;
-const job = { id: 1, releaseInstructions: "Release it", shipCommand: null, effectiveAgent: "pi-claude" } as Job;
+const job = { id: 1, releaseInstructions: "Release it", effectiveAgent: "pi-claude" } as Job;
 
-test("release shows what goes out, warns about an unchecked result, and is pinned to the reviewed commit", async () => {
+test("release shows what goes out, warns about touched hooks and an unchecked result, and is pinned to the reviewed commit", async () => {
   const onReleased = vi.fn();
   render(<ReleaseBox item={item} job={job} onReleased={onReleased} />);
   await screen.findByText(/origin\/main has 2 newer commits; merges cleanly/);
   expect(screen.getByText(/No check configured/)).toBeTruthy();
+  expect(screen.getByText(/Touches check\/hook files/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: /Approve & release/ }));
+  expect(screen.getByText(/Modifies check or hook files \(scripts\/check\.sh\)/)).toBeTruthy();
   expect(screen.getByText(/Nothing checked this result/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Release" }));
   await waitFor(() => expect(onReleased).toHaveBeenCalled());

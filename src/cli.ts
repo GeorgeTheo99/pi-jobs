@@ -7,7 +7,10 @@ import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
+import { RepoState } from "./changes.ts";
 import { loadConfig } from "./config.ts";
+import { listItems, listRunView, runView } from "./items.ts";
+import { jobConsistencyWarnings } from "./result.ts";
 import { ACTIVE_STATUSES, Store, TOKEN_PATTERN, TOKEN_RULE, type Job, type Run, type WatchRunRecord } from "./store.ts";
 import type { DoctorReport, JobPreflightResult } from "./runner.ts";
 import type { WatchResult } from "./watch.ts";
@@ -45,7 +48,6 @@ const USAGE = `Usage:
   pi-jobs run cancel <id> [--json]
   pi-jobs run follow-up <id> '<instructions>' [--agent '<agent>'] [--ask] [--wait] [--json]
   pi-jobs run release <id> [--expected-head <sha>] [--wait] [--json]
-  pi-jobs run promote <id> [--expected-head <sha>] [--wait] [--json]
   pi-jobs run reverify <id> [--manual] [--json]
 
   pi-jobs token create <name> [--set] [--client-config]
@@ -243,7 +245,8 @@ type ApiJob = Job & {
   initialWatch?: WatchResult | null;
 };
 
-type ApiRun = Run & {
+type ApiRun = Omit<Run, "summary"> & {
+  summary?: string | null;
   summaryHeadline?: string | null;
   summaryVerdict?: string | null;
   verdict?: string;
@@ -260,7 +263,6 @@ interface ApiItem {
   latestWorkId: number;
   withChangesId: number | null;
   canRelease: boolean;
-  canPromote: boolean;
 }
 
 function printRunSummary(run: ApiRun): void {
@@ -269,7 +271,7 @@ function printRunSummary(run: ApiRun): void {
       ? `  phases: ${run.phases.map((p) => `${p.name}:${p.status}`).join(" → ")}`
       : "";
   console.log(
-    `Run #${run.id} (item #${run.itemId}, job #${run.jobId}) [${run.mode}${run.stage ? `/${run.stage}` : ""}] — ${run.status}` +
+    `Run #${run.id} (item #${run.itemId}, job #${run.jobId}) [${run.mode}] — ${run.status}` +
       `${run.checkStatus ? ` (check: ${run.checkStatus})` : ""}${run.commits != null ? ` (${run.commits} commit${run.commits === 1 ? "" : "s"})` : ""}`,
   );
   if (phaseStr) console.log(phaseStr);
@@ -379,7 +381,6 @@ async function runApiCommand(argv: string[]): Promise<number> {
         if (job.checkCommand) console.log(`  checkCommand: ${job.checkCommand}${job.checkTimeoutMinutes ? ` (timeout ${job.checkTimeoutMinutes}m)` : ""}`);
         if (job.watchCommand) console.log(`  watchCommand: [set] ${job.watchError ? `ERROR: ${job.watchError}` : `last checked ${job.watchCheckedAt ?? "never"}`}`);
         if (job.releaseInstructions) console.log(`  releaseInstructions: ${job.releaseInstructions}`);
-        if (job.shipCommand) console.log(`  shipCommand: ${job.shipCommand}`);
         if (job.verifyCommand) console.log(`  verifyCommand: ${job.verifyCommand}`);
         for (const w of job.warnings ?? []) console.log(`  ⚠ ${w}`);
       }
@@ -425,10 +426,7 @@ async function runApiCommand(argv: string[]): Promise<number> {
         ["--check-command", "checkCommand"],
         ["--watch-command", "watchCommand"],
         ["--release-instructions", "releaseInstructions"],
-        ["--ship-command", "shipCommand"],
         ["--verify-command", "verifyCommand"],
-        ["--promote-instructions", "promoteInstructions"],
-        ["--promote-verify-command", "promoteVerifyCommand"],
       ];
       for (const [flag, key] of strOpts) {
         const val = takeOption(rest, flag);
@@ -577,7 +575,7 @@ async function runApiCommand(argv: string[]): Promise<number> {
       const latest = item.runs.at(-1)!;
       const note = latest.error ?? latest.summaryHeadline ?? latest.status;
       console.log(
-        `item #${item.id} (latest run #${latest.id}, job #${item.jobId}) [${item.state}${item.canRelease ? ", canRelease" : ""}${item.canPromote ? ", canPromote" : ""}] — ${note}`,
+        `item #${item.id} (latest run #${latest.id}, job #${item.jobId}) [${item.state}${item.canRelease ? ", canRelease" : ""}] — ${note}`,
       );
     }
     return 0;
@@ -685,7 +683,7 @@ async function runApiCommand(argv: string[]): Promise<number> {
       else printRunSummary(run);
       return 0;
     }
-    if (sub === "release" || sub === "promote") {
+    if (sub === "release") {
       const wait = takeFlag(rest, "--wait");
       const expectedHead = takeOption(rest, "--expected-head");
       const timeoutOpt = takeOption(rest, "--timeout");
@@ -693,7 +691,7 @@ async function runApiCommand(argv: string[]): Promise<number> {
       if (rest.length > 0) throw new Error(`Unknown option(s): ${rest.join(" ")}`);
       const run = await client.request<ApiRun>(
         "POST",
-        `/api/runs/${id}/${sub}`,
+        `/api/runs/${id}/release`,
         expectedHead ? { expectedHead } : {},
       );
       if (wait) return waitForRun(client, run.id, timeoutOpt ? Number(timeoutOpt) : 7200, asJson);
@@ -724,11 +722,211 @@ async function runApiCommand(argv: string[]): Promise<number> {
 
 const API_COMMANDS = new Set(["doctor", "jobs", "job", "watches", "items", "item", "runs", "run"]);
 
+/** True when `argv` is strictly a read-only inspection query (safe inside unattended runs and Chat). */
+export function isReadOnlyCliInvocation(argv: string[]): boolean {
+  const clean = argv.filter((a) => a !== "--json");
+  const [cmd, sub] = clean;
+  if (cmd === "verify" || cmd === "doctor" || cmd === "jobs" || cmd === "items" || cmd === "runs") return true;
+  if (cmd === "job" && sub === "list" && clean.length === 2) return true;
+  if (cmd === "job" && (sub === "get" || sub === "show") && clean.length === 3) return true;
+  if (cmd === "job" && sub === "watch" && clean.includes("--logs") && !clean.includes("--all")) return true;
+  if (cmd === "item" && (sub === "get" || sub === "show") && clean.length === 3) return true;
+  if (cmd === "run" && (sub === "get" || sub === "show" || sub === "log")) return true;
+  return false;
+}
+
+/**
+ * Direct read-only local state inspection used when `PI_JOBS_RUN_ID` is set (inside Chat or a run,
+ * where no API bearer token is exposed and mutations are prohibited). Never reads or prints tokens.
+ */
+async function runLocalReadOnly(argv: string[]): Promise<number> {
+  const args = [...argv];
+  const asJson = takeFlag(args, "--json");
+  const cfg = loadConfig();
+  const dbPath = path.join(cfg.stateDir, "pi-jobs.db");
+  if (!existsSync(dbPath)) throw new Error(`No pi-jobs state database at ${dbPath}`);
+  const store = new Store(dbPath);
+  const repos = new RepoState(store);
+  try {
+    const [command, sub] = args;
+    const toSafeJob = (job: Job): Omit<ApiJob, "webhookToken"> & { webhookEnabled: boolean } => {
+      const { webhookToken, ...rest } = job;
+      const last = store.latestRuns().get(job.id) ?? null;
+      return {
+        ...rest,
+        webhookEnabled: webhookToken !== null,
+        effectiveAgent: job.kind === "command" ? "command" : (job.agent ?? store.getSettings().defaultAgent),
+        nextRunAt: null,
+        lastRun: last,
+        warnings: jobConsistencyWarnings({
+          kind: job.kind,
+          prompt: job.prompt,
+          watchCommand: job.watchCommand,
+          webhookEnabled: webhookToken !== null,
+        }),
+      };
+    };
+
+    if ((command === "jobs" && args.length === 1) || (command === "job" && sub === "list" && args.length === 2)) {
+      const jobs = store.listJobs().map(toSafeJob);
+      if (asJson) console.log(JSON.stringify(jobs, null, 2));
+      else {
+        for (const j of jobs) {
+          const state = j.enabled ? "enabled" : "paused";
+          const watch = j.watchCommand ? (j.watchError ? `WATCH FAIL: ${j.watchError}` : "watch ok") : j.schedule ?? "manual";
+          const last = j.lastRun ? `last #${j.lastRun.id} ${j.lastRun.status}` : "never run";
+          console.log(`#${j.id}\t${j.name}\t[${j.kind}, ${state}]\t${watch}\t(${last})`);
+        }
+      }
+      return 0;
+    }
+
+    if (command === "job" && (sub === "get" || sub === "show") && args.length === 3) {
+      const id = parseId(args[2], "jobId");
+      const raw = store.getJob(id);
+      if (!raw) throw new Error("Job not found");
+      const safe = { ...toSafeJob(raw), watchRuns: store.listWatchRuns(id, 10) };
+      if (asJson) console.log(JSON.stringify(safe, null, 2));
+      else {
+        console.log(`Job #${safe.id}: ${safe.name} (${safe.kind}, ${safe.enabled ? "enabled" : "paused"})`);
+        console.log(`  path: ${safe.repoPath}${safe.kind === "agent" ? ` @ ${safe.baseRef}` : ""}`);
+        if (safe.kind === "agent") console.log(`  agent: ${safe.effectiveAgent}${safe.agent === null ? " (default)" : ""}`);
+        if (safe.schedule) console.log(`  schedule: ${safe.schedule}`);
+        if (safe.setupCommand) console.log(`  setupCommand: ${safe.setupCommand}`);
+        if (safe.checkCommand) console.log(`  checkCommand: ${safe.checkCommand}`);
+        if (safe.watchCommand) console.log(`  watchCommand:\n${safe.watchCommand}`);
+        if (safe.releaseInstructions) console.log(`  releaseInstructions:\n${safe.releaseInstructions}`);
+        if (safe.verifyCommand) console.log(`  verifyCommand: ${safe.verifyCommand}`);
+        if (safe.kind === "command" && safe.command) console.log(`  command: ${safe.command}`);
+        if (safe.prompt) console.log(`  prompt:\n${safe.prompt}`);
+      }
+      return 0;
+    }
+
+    if (command === "job" && sub === "watch") {
+      const rest = args.slice(2);
+      takeFlag(rest, "--logs");
+      const id = parseId(rest.shift(), "jobId");
+      const runs = store.listWatchRuns(id, 25);
+      const logFile = path.join(cfg.stateDir, "watches", `job-${id}.log`);
+      const log = existsSync(logFile) ? readFileSync(logFile, "utf8").slice(-32_768) : "";
+      if (asJson) console.log(JSON.stringify({ runs, log }, null, 2));
+      else {
+        for (const w of runs.slice(0, 10)) {
+          console.log(`${w.checkedAt}  [${w.status}] (${w.durationMs}ms, attempt ${w.attempts}) seen=${w.seenCount} started=${w.startedCount}${w.error ? ` — ${w.error}` : ""}`);
+        }
+        if (log) console.log(`\n--- watch log ---\n${log.trimEnd()}`);
+      }
+      return 0;
+    }
+
+    if (command === "items") {
+      const rest = args.slice(1);
+      const waiting = takeFlag(rest, "--waiting");
+      const jobIdOpt = takeOption(rest, "--job");
+      const limitOpt = takeOption(rest, "--limit");
+      if (rest.length > 0) throw new Error(`Unknown option(s): ${rest.join(" ")}`);
+      const limit = limitOpt ? parseId(limitOpt, "--limit") : 100;
+      const all = await listItems(store, repos, jobIdOpt ? parseId(jobIdOpt, "--job") : undefined);
+      const filtered = waiting ? all.filter((i) => ["approval", "decision", "review", "failed"].includes(i.state)) : all.slice(0, limit);
+      if (asJson) console.log(JSON.stringify(filtered, null, 2));
+      else if (filtered.length === 0) console.log(waiting ? "No items waiting for you." : "No items.");
+      else {
+        for (const item of filtered) {
+          const latest = item.runs.at(-1)!;
+          const note = latest.error ?? latest.summaryHeadline ?? latest.status;
+          console.log(`item #${item.id} (latest run #${latest.id}, job #${item.jobId}) [${item.state}${item.canRelease ? ", canRelease" : ""}] — ${note}`);
+        }
+      }
+      return 0;
+    }
+
+    if (command === "item" && (sub === "get" || sub === "show") && args.length === 3) {
+      const id = parseId(args[2], "runId");
+      const run = store.getRun(id);
+      if (!run) throw new Error("Run not found");
+      const itemRuns = store.itemRuns(run.itemId);
+      const merged = await repos.mergedRuns(itemRuns);
+      const views = itemRuns.map((r) => runView(r, merged.has(r.id)));
+      if (asJson) console.log(JSON.stringify({ id: run.itemId, jobId: run.jobId, runs: views }, null, 2));
+      else for (const v of views) printRunSummary(v);
+      return 0;
+    }
+
+    if (command === "runs") {
+      const rest = args.slice(1);
+      const jobIdOpt = takeOption(rest, "--job");
+      const limitOpt = takeOption(rest, "--limit");
+      if (rest.length > 0) throw new Error(`Unknown option(s): ${rest.join(" ")}`);
+      const runs = store.listRuns({
+        jobId: jobIdOpt ? parseId(jobIdOpt, "--job") : undefined,
+        limit: limitOpt ? parseId(limitOpt, "--limit") : undefined,
+      });
+      const merged = await repos.mergedRuns(runs);
+      const views = runs.map((r) => listRunView(r, merged.has(r.id)));
+      if (asJson) console.log(JSON.stringify(views, null, 2));
+      else for (const v of views) printRunSummary(v);
+      return 0;
+    }
+
+    if (command === "run" && (sub === "get" || sub === "show")) {
+      const rest = args.slice(2);
+      const showLog = takeFlag(rest, "--log");
+      const id = parseId(rest.shift(), "runId");
+      const raw = store.getRun(id);
+      if (!raw) throw new Error("Run not found");
+      const merged = await repos.mergedRuns([raw]);
+      const view = runView(raw, merged.has(raw.id));
+      const logFile = path.join(cfg.stateDir, "runs", `${id}.log`);
+      const log = showLog && existsSync(logFile) ? readFileSync(logFile, "utf8").slice(-65_536) : undefined;
+      if (asJson) console.log(JSON.stringify({ ...view, ...(log !== undefined ? { log } : {}) }, null, 2));
+      else {
+        printRunSummary(view);
+        if (view.summary) console.log(`\n--- summary ---\n${view.summary}`);
+        if (log !== undefined) console.log(`\n--- log tail ---\n${log.trimEnd()}`);
+      }
+      return 0;
+    }
+
+    if (command === "run" && sub === "log") {
+      const rest = args.slice(2);
+      const tailOpt = takeOption(rest, "--tail");
+      const id = parseId(rest.shift(), "runId");
+      if (rest.length > 0) throw new Error(`Unknown option(s): ${rest.join(" ")}`);
+      const raw = store.getRun(id);
+      if (!raw) throw new Error("Run not found");
+      const tail = tailOpt ? parseId(tailOpt, "--tail") : 65_536;
+      const logFile = path.join(cfg.stateDir, "runs", `${id}.log`);
+      const text = existsSync(logFile) ? readFileSync(logFile, "utf8").slice(-tail) : "";
+      if (asJson) console.log(JSON.stringify({ text, done: raw.status !== "queued" && raw.status !== "running" }, null, 2));
+      else process.stdout.write(text.endsWith("\n") || !text ? text : `${text}\n`);
+      return 0;
+    }
+
+    throw new Error("Command requires a running server API connection");
+  } finally {
+    store.close();
+  }
+}
+
 async function main(argv: string[]): Promise<number> {
   const [command, sub, ...rest] = argv;
   if (!command || command === "--help" || command === "-h" || command === "help") {
     console.log(USAGE);
     return command ? 0 : 2;
+  }
+  if (process.env.PI_JOBS_RUN_ID) {
+    if (!isReadOnlyCliInvocation(argv)) {
+      console.error("pi-jobs CLI is read-only inside a run or chat (PI_JOBS_RUN_ID is set). In Chat, propose a pi-jobs-actions card instead.");
+      return 1;
+    }
+    if (command === "verify" && !sub) return verify(loadConfig().port);
+    try {
+      return await runLocalReadOnly(argv);
+    } catch (error) {
+      console.error((error as Error).message);
+      return 1;
+    }
   }
   if (command === "verify" && !sub) return verify(loadConfig().port);
   if (command === "client-config" && sub && rest.length === 0) {

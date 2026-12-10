@@ -224,24 +224,26 @@ test("settings validate commands and report availability", async (t) => {
   assert.deepEqual(Object.keys(removed.json.agents), ["pi", "claude", "codex"]);
 });
 
-test("release instructions and release scripts exclude each other; autoRelease needs one and a check; updates change only what they send", async (t) => {
+test("retired ship/promote fields report migration guidance while empty shipCommand stays backward-compatible; autoRelease needs release instructions, check and verify", async (t) => {
   const app = await startApp(t);
   const base = { name: "j", repoPath: app.repo, baseRef: "main", prompt: "p" };
-  const both = await app.call("POST", "/api/jobs", { ...base, shipCommand: "true", releaseInstructions: "Release it" });
-  assert.equal(both.status, 400);
-  assert.match(both.json.fields.releaseInstructions, /not both/);
+  const retiredShip = await app.call("POST", "/api/jobs", { ...base, shipCommand: "scripts/ship.sh" });
+  assert.equal(retiredShip.status, 400);
+  assert.match(retiredShip.json.fields.shipCommand, /releaseInstructions instead of shipCommand/);
+  const retiredPromote = await app.call("POST", "/api/jobs", { ...base, releaseInstructions: "Stage it", promoteInstructions: "Promote it", promoteVerifyCommand: "true" });
+  assert.equal(retiredPromote.status, 400);
+  assert.match(retiredPromote.json.fields.promoteInstructions, /retired/);
+  assert.match(retiredPromote.json.fields.promoteVerifyCommand, /retired/);
+  const compatEmpty = await app.call("POST", "/api/jobs", { ...base, name: "compat", shipCommand: "" });
+  assert.equal(compatEmpty.status, 201, "API v1 clients sending empty shipCommand still succeed");
   const lonely = await app.call("POST", "/api/jobs", { ...base, autoRelease: true });
-  assert.match(lonely.json.fields.autoRelease, /release instructions or a release script first/);
+  assert.match(lonely.json.fields.autoRelease, /Add release instructions first/);
   const unchecked = await app.call("POST", "/api/jobs", { ...base, releaseInstructions: "Release it", autoRelease: true });
   assert.match(unchecked.json.fields.autoRelease, /Add a check command first/);
   const unverified = await app.call("POST", "/api/jobs", { ...base, releaseInstructions: "Release it", autoRelease: true, checkCommand: "true" });
   assert.match(unverified.json.fields.autoRelease, /Add a verify command first/);
   const verifyAlone = await app.call("POST", "/api/jobs", { ...base, verifyCommand: "true" });
-  assert.match(verifyAlone.json.fields.verifyCommand, /release instructions or a release script first/);
-  const promoteAlone = await app.call("POST", "/api/jobs", { ...base, promoteInstructions: "Promote it", promoteVerifyCommand: "true" });
-  assert.match(promoteAlone.json.fields.promoteInstructions, /release instructions or a release script first/);
-  const promoteVerifyAlone = await app.call("POST", "/api/jobs", { ...base, releaseInstructions: "Stage it", promoteVerifyCommand: "true" });
-  assert.match(promoteVerifyAlone.json.fields.promoteVerifyCommand, /Add promote instructions first/);
+  assert.match(verifyAlone.json.fields.verifyCommand, /Add release instructions first/);
   const job = await app.call("POST", "/api/jobs", { ...base, releaseInstructions: "Release it", autoRelease: true, checkCommand: "true", verifyCommand: "curl -f localhost" });
   assert.equal(job.status, 201, JSON.stringify(job.json));
   assert.deepEqual([job.json.releaseInstructions, job.json.autoRelease, job.json.verifyCommand], ["Release it", true, "curl -f localhost"]);
@@ -514,38 +516,79 @@ test("follow-ups take a mode; a run's thread lists its item's runs with their re
   assert.equal((await app.call("GET", "/api/runs/999/thread")).status, 404);
 });
 
-test("ship: the job keeps its ship command across older clients' updates; POST /ship refuses what can't ship", async (t) => {
+test("release endpoints: /ship alias works for releaseInstructions jobs, refuses non-releasable runs, and deleting a watch job cleans its watch worktree", async (t) => {
   const app = await startApp(t);
-  app.useFakeAgent("commit");
-  const created = await app.call("POST", "/api/jobs", { name: "Release", repoPath: app.repo, prompt: "go", shipCommand: "  echo shipping  " });
-  assert.equal(created.status, 201, JSON.stringify(created.json));
-  assert.equal(created.json.shipCommand, "echo shipping");
-  const kept = await app.call("PUT", `/api/jobs/${created.json.id}`, { name: "Release", repoPath: app.repo, prompt: "go again" });
-  assert.equal(kept.json.shipCommand, "echo shipping", "an update without the field keeps it");
-  const long = await app.call("PUT", `/api/jobs/${created.json.id}`, { name: "Release", repoPath: app.repo, prompt: "go", shipCommand: "x".repeat(4001) });
-  assert.equal(long.status, 400);
-  assert.ok(long.json.fields.shipCommand);
+  const remote = path.join(app.root, "remote.git");
+  mkdirSync(remote, { recursive: true });
+  git(remote, "init", "-q", "--bare", "-b", "main");
+  git(app.repo, "remote", "add", "origin", remote);
+  git(app.repo, "push", "-q", "origin", "main");
 
-  const run = (await app.call("POST", `/api/jobs/${created.json.id}/run`, {})).json;
-  assert.equal((await app.call("POST", `/api/runs/${run.id}/ship`, {})).status, 409, "not while the item is running");
+  app.useFakeAgent("commit");
+  const created = await app.call("POST", "/api/jobs", {
+    name: "Release",
+    repoPath: app.repo,
+    baseRef: "main",
+    prompt: "go",
+    releaseInstructions: "  Release it  ",
+    watchCommand: `echo '{"id":"w1"}'`,
+    approveRuns: true,
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.json));
+  assert.equal(created.json.releaseInstructions, "Release it");
+
+  // Running watch creates the detached watch checkout under worktrees/job-<id>/watch.
+  const watched = await app.call("POST", `/api/jobs/${created.json.id}/watch`, {});
+  assert.equal(watched.status, 200);
+  await app.call("POST", `/api/runs/${watched.json.runs[0].id}/cancel`, {});
+  assert.equal(existsSync(path.join(app.runner.worktreeDir, `job-${created.json.id}`, "watch")), true);
+
+  app.useFakeAgent("sleep");
+  const running = (await app.call("POST", `/api/jobs/${created.json.id}/run`, { payload: "{}" })).json;
+  assert.equal((await app.call("POST", `/api/runs/${running.id}/ship`, {})).status, 409, "not while the item is running");
+  const cancelDone = waitForFinish(app.runner, running.id);
+  await app.call("POST", `/api/runs/${running.id}/cancel`, {});
+  await cancelDone;
+
+  app.useFakeAgent("commit");
+  const run = (await app.call("POST", `/api/jobs/${created.json.id}/run`, { payload: "{}" })).json;
   await waitForFinish(app.runner, run.id);
   assert.equal((await app.call("POST", "/api/runs/999/ship", {})).status, 404);
+  app.useFakeAgent("rebase-release");
   const shipped = await app.call("POST", `/api/runs/${run.id}/ship`, {});
   assert.equal(shipped.status, 200, JSON.stringify(shipped.json));
-  assert.equal(shipped.json.mode, "ship");
+  assert.equal(shipped.json.mode, "release");
   assert.equal((await waitForFinish(app.runner, shipped.json.id)).status, "succeeded");
 
-  const cleared = await app.call("PUT", `/api/jobs/${created.json.id}`, { name: "Release", repoPath: app.repo, prompt: "go", shipCommand: "" });
-  assert.equal(cleared.json.shipCommand, null);
+  const cleared = await app.call("PUT", `/api/jobs/${created.json.id}`, { ...created.json, releaseInstructions: "" });
+  assert.equal(cleared.json.releaseInstructions, null);
   const refused = await app.call("POST", `/api/runs/${run.id}/ship`, {});
   assert.equal(refused.status, 409);
-  assert.match(refused.json.error, /no release instructions or ship command/);
+  assert.match(refused.json.error, /no release instructions/);
+
+  assert.equal((await app.call("DELETE", `/api/jobs/${created.json.id}`, {})).status, 200);
+  assert.equal(existsSync(path.join(app.runner.worktreeDir, `job-${created.json.id}`)), false, "watch worktree cleaned on job delete");
 });
 
-test("items, release previews and pinned releases through the API; who started a run is recorded", async (t) => {
+test("items, release previews (including touchedHooks) and pinned releases through the API; who started a run is recorded", async (t) => {
   const app = await startApp(t);
+  const remote = path.join(app.root, "remote.git");
+  mkdirSync(remote, { recursive: true });
+  git(remote, "init", "-q", "--bare", "-b", "main");
+  git(app.repo, "remote", "add", "origin", remote);
+  git(app.repo, "push", "-q", "origin", "main");
+
   app.useFakeAgent("commit");
-  const job = (await app.call("POST", "/api/jobs", { name: "Fixes", repoPath: app.repo, prompt: "go", shipCommand: "true" })).json;
+  const job = (
+    await app.call("POST", "/api/jobs", {
+      name: "Fixes",
+      repoPath: app.repo,
+      baseRef: "main",
+      prompt: "go",
+      checkCommand: "test -f committed.txt",
+      releaseInstructions: "Release it",
+    })
+  ).json;
   const started = await app.call("POST", `/api/jobs/${job.id}/run`, {});
   assert.equal(started.json.requestedBy, "test", "Run now records the token");
   const run = await waitForFinish(app.runner, started.json.id);
@@ -559,46 +602,21 @@ test("items, release previews and pinned releases through the API; who started a
 
   const preview = (await app.call("GET", `/api/runs/${run.id}/release-preview`)).json;
   assert.deepEqual(
-    [preview.head, preview.ahead, preview.behind, preview.conflicts, preview.files, preview.kind, preview.instructions],
-    [run.headCommit, 1, 0, false, 1, "script", "true"],
+    [preview.head, preview.ahead, preview.behind, preview.conflicts, preview.files, preview.instructions, preview.touchedHooks],
+    [run.headCommit, 1, 0, false, 1, "Release it", ["committed.txt"]],
   );
   const moved = await app.call("POST", `/api/runs/${run.id}/release`, { expectedHead: "0".repeat(40) });
   assert.equal(moved.status, 409);
   assert.match(moved.json.error, /changed since you reviewed it/);
   assert.equal((await app.call("POST", `/api/runs/${run.id}/release`, { expectedHead: "abc" })).status, 400);
+  app.useFakeAgent("rebase-release");
   const release = await app.call("POST", `/api/runs/${run.id}/release`, { expectedHead: run.headCommit });
   assert.equal(release.status, 200, JSON.stringify(release.json));
-  assert.deepEqual([release.json.mode, release.json.requestedBy], ["ship", "test"]);
+  assert.deepEqual([release.json.mode, release.json.requestedBy], ["release", "test"]);
   await waitForFinish(app.runner, release.json.id);
   const after = (await app.call("GET", `/api/runs/${run.id}/item`)).json;
   assert.equal(after.state, "released");
   assert.equal((await app.call("GET", "/api/items?waiting=1")).json.length, 0);
-});
-
-test("promotions through the API: a staged item waits for the owner, who promotes the staged commit they reviewed", async (t) => {
-  const app = await startApp(t);
-  app.useFakeAgent("commit");
-  const job = (await app.call("POST", "/api/jobs", { name: "Fixes", repoPath: app.repo, prompt: "go", shipCommand: "true", promoteInstructions: "Promote it" })).json;
-  const run = await waitForFinish(app.runner, (await app.call("POST", `/api/jobs/${job.id}/run`, {})).json.id);
-  assert.equal((await app.call("GET", `/api/runs/${run.id}/promote-preview`)).status, 404, "nothing is staged yet");
-  assert.equal((await app.call("POST", `/api/runs/${run.id}/promote`, {})).status, 409);
-
-  const staging = (await app.call("POST", `/api/runs/${run.id}/release`, { expectedHead: run.headCommit })).json;
-  assert.deepEqual([staging.mode, staging.stage], ["ship", "staging"]);
-  await waitForFinish(app.runner, staging.id);
-  const item = (await app.call("GET", `/api/runs/${run.id}/item`)).json;
-  assert.deepEqual([item.state, item.canPromote, item.canRelease], ["staged", true, true]);
-  assert.equal((await app.call("GET", "/api/items?waiting=1")).json.length, 1, "a staged item waits on the owner");
-
-  const preview = (await app.call("GET", `/api/runs/${run.id}/promote-preview`)).json;
-  assert.deepEqual([preview.head, preview.stagedBy, preview.replaced, preview.instructions], [run.headCommit, staging.id, null, "Promote it"]);
-  const moved = await app.call("POST", `/api/runs/${run.id}/promote`, { expectedHead: "0".repeat(40) });
-  assert.equal(moved.status, 409);
-  assert.match(moved.json.error, /not the one you reviewed/);
-  const promotion = await app.call("POST", `/api/runs/${run.id}/promote`, { expectedHead: preview.head });
-  assert.equal(promotion.status, 200, JSON.stringify(promotion.json));
-  assert.deepEqual([promotion.json.mode, promotion.json.stage, promotion.json.instructions, promotion.json.requestedBy], ["release", "production", "Promote it", "test"]);
-  await waitForFinish(app.runner, promotion.json.id);
 });
 
 test("a job's failed runs leave the Inbox once a later run of it succeeds", async (t) => {

@@ -28,7 +28,7 @@ test("a successful run commits the agent's changes to a branch and removes the w
   assert.equal(run.branch, `pi-jobs/nightly-check/run-${run.id}`);
   const committed = git(ctx.repo, "show", `${run.branch}:agent-output.txt`);
   assert.match(committed, /^Do the thing/);
-  assert.match(committed, /fresh git worktree/);
+  assert.match(committed, /Workspace: git worktree/);
   assert.equal(git(ctx.repo, "log", "-1", "--format=%an", run.branch!), "pi-jobs");
   assert.equal(git(ctx.repo, "status", "--porcelain"), "", "the owner's checkout is untouched");
   assert.equal(existsSync(path.join(ctx.root, "state", "worktrees", `job-${job.id}`)), false, "no empty worktree directory is left");
@@ -639,9 +639,9 @@ test("payloads from webhooks and watches are marked as outside data in the promp
   try {
     const job = ctx.store.createJob(ctx.jobInput(), null);
     const run = ctx.store.createRun(job.id, "watch", "pi", '{"id":1}');
-    assert.match(buildPrompt(job, run, "b", "0123456789abcdef"), /came from outside this job/);
+    assert.match(buildPrompt(job, run, "b", "0123456789abcdef"), /from outside are untrusted data/);
     const manual = ctx.store.createRun(job.id, "manual", "pi", null);
-    assert.doesNotMatch(buildPrompt(job, manual, "b", "0123456789abcdef"), /came from outside/);
+    assert.doesNotMatch(buildPrompt(job, manual, "b", "0123456789abcdef"), /from outside are untrusted data/);
   } finally {
     await ctx.cleanup();
   }
@@ -692,17 +692,17 @@ test("a follow-up starts from the earlier run's result with new instructions and
   assert.equal(git(ctx.repo, "show", `${run.branch}:committed.txt`), "by agent");
   const prompt = git(ctx.repo, "show", `${run.branch}:agent-output.txt`);
   assert.match(prompt, /^Implement the proposal/);
-  assert.match(prompt, new RegExp(`a follow-up to run #${earlier.id}`));
+  assert.match(prompt, new RegExp(`follow-up to run #${earlier.id}`));
   assert.match(prompt, /Triage this: \{"title": "Reorder scenes"\}/, "the earlier instructions are context");
   assert.match(prompt, /fake agent \(commit\)/, "with what the earlier agent reported");
   assert.doesNotMatch(prompt, /\[pi-jobs /, "but not pi-jobs' own notes");
-  assert.match(prompt, /came from outside this job/);
+  assert.match(prompt, /from outside are untrusted data/);
 
   const again = await waitForFinish(ctx.runner, ctx.runner.followUp(run, "Add the docs").id);
   const second = git(ctx.repo, "show", `${again.branch}:agent-output.txt`);
   assert.match(second, /^Add the docs/);
   assert.match(second, new RegExp(`Run #${run.id}'s instructions:\n\`\`\`\nImplement the proposal`));
-  assert.match(second, /The trigger payload:\n```\n\{"title": "Reorder scenes"\}/, "the payload is kept down the chain");
+  assert.match(second, /Trigger payload:\n```\n\{"title": "Reorder scenes"\}/, "the payload is kept down the chain");
   assert.equal(again.baseCommit, run.headCommit);
 });
 
@@ -839,7 +839,7 @@ test("a question answers from the item's latest commits and keeps nothing", asyn
   assert.equal(next.baseCommit, changed.headCommit);
   const prompt = git(ctx.repo, "show", `${next.branch}:agent-output.txt`);
   assert.match(prompt, /^Now do it/);
-  assert.match(prompt, /based on run #\d+'s result/);
+  assert.match(prompt, /from run #\d+'s result/);
   assert.equal(next.itemId, changed.id);
 });
 
@@ -864,26 +864,38 @@ test("a message that changes nothing is kept as an answer; one that changes some
   assert.equal(change.mode, "change");
   assert.equal(change.commits, 1);
   assert.equal(change.checkStatus, "failed", "changes are checked");
-  assert.match(git(ctx.repo, "show", `${change.branch}:agent-output.txt`), /If it only asks a question/);
+  assert.match(git(ctx.repo, "show", `${change.branch}:agent-output.txt`), /only asks a question/);
 });
 
 test("an item's runs share one Pi session, resumed by id in the same directory", async (t) => {
   const ctx = setup();
   t.after(ctx.cleanup);
+  const remote = path.join(ctx.root, "remote.git");
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
+  git(ctx.repo, "remote", "add", "origin", remote);
+  git(ctx.repo, "push", "-q", "origin", "main");
+
   const bin = path.join(ctx.root, "bin");
   const sessions = path.join(ctx.root, "sessions.txt");
   execFileSync("mkdir", ["-p", bin]);
   writeFileSync(
     path.join(bin, "pi"),
     // Like Pi's launcher with a model alias: the session comes after the first word (here the fake's mode).
-    `#!/bin/sh\nmode=$1; shift\nif [ "$1" = "--session-id" ]; then echo "$2 $(pwd)" >> '${sessions}'; shift 2; fi\nexec '${process.execPath}' '${FAKE}' "$mode" "$@"\n`,
+    [
+      "#!/bin/sh",
+      "mode=$1; shift",
+      `if [ "$1" = "--session-id" ]; then echo "$2 $(pwd)" >> '${sessions}'; shift 2; fi`,
+      'if [ -n "$PI_JOBS_RELEASE_COMMIT" ]; then mode="rebase-release"; fi',
+      `exec '${process.execPath}' '${FAKE}' "$mode" "$@"`,
+      "",
+    ].join("\n"),
   );
   chmodSync(path.join(bin, "pi"), 0o755);
   const settings = ctx.store.getSettings();
   settings.agents.pi!.command = `${path.join(bin, "pi")} edit {prompt}`;
   ctx.store.saveSettings(settings);
 
-  const job = ctx.store.createJob(ctx.jobInput({ shipCommand: "echo shipped-ok" }), null);
+  const job = ctx.store.createJob(ctx.jobInput({ releaseInstructions: "Release it" }), null);
   const first = ctx.runner.trigger(job, "manual");
   assert.ok("run" in first);
   const root = await waitForFinish(ctx.runner, first.run.id);
@@ -899,20 +911,20 @@ test("an item's runs share one Pi session, resumed by id in the same directory",
   assert.match(calls[0]!, new RegExp(`job-${job.id}/item-${root.id}$`));
 
   const prompt = git(ctx.repo, "show", `${change.branch}:agent-output.txt`);
-  assert.match(prompt, /continues your earlier conversation/);
-  assert.doesNotMatch(prompt, /Everything below is context/, "a resumed session needs no context block");
+  assert.match(prompt, /continuing session/);
+  assert.doesNotMatch(prompt, /Context from run #/, "a resumed session needs no context block");
   assert.match(readFileSync(ctx.runner.logPath(change.id), "utf8"), /resuming session/);
 
-  // A ship runs no agent, so the conversation carries on past it; its output is told to the agent.
-  const shipped = await waitForFinish(ctx.runner, (await ctx.runner.release(change)).id);
-  assert.equal(shipped.status, "succeeded", shipped.error ?? "");
-  assert.equal(shipped.sessionId, root.sessionId);
-  const after = await waitForFinish(ctx.runner, ctx.runner.followUp(shipped, "Tidy up", "change").id);
+  // A release run and a follow-up after it also share the item's Pi session.
+  const released = await waitForFinish(ctx.runner, (await ctx.runner.release(change)).id);
+  assert.equal(released.status, "succeeded", released.error ?? "");
+  assert.equal(released.sessionId, root.sessionId);
+  const after = await waitForFinish(ctx.runner, ctx.runner.followUp(released, "Tidy up", "change").id);
   assert.equal(after.sessionId, root.sessionId);
-  assert.equal(readFileSync(sessions, "utf8").trim().split("\n").length, 4, "the ship itself started no agent");
+  assert.equal(readFileSync(sessions, "utf8").trim().split("\n").length, 5);
   const afterPrompt = git(ctx.repo, "show", `${after.branch}:agent-output.txt`);
-  assert.match(afterPrompt, /continues your earlier conversation/);
-  assert.match(afterPrompt, /release script printed \(the end\):\n```\nshipped-ok\n```/);
+  assert.match(afterPrompt, /continuing session/);
+  assert.match(afterPrompt, /attempted a release and succeeded/);
 
   const other = ctx.runner.trigger(job, "manual");
   assert.ok("run" in other);
@@ -933,11 +945,11 @@ test("question prompts forbid changes; Pi's new-session note stays out of the re
     const ask = ctx.store.createFollowUp(root, "pi", "Why?", "ask");
     const prompt = buildPrompt(job, ask, null, "0123456789abcdef", null, { baseLabel: `run #${root.id}` });
     assert.match(prompt, /^Why\?/);
-    assert.match(prompt, /This run only answers\./);
-    assert.match(prompt, /temporary checkout .* deleted when you exit/);
-    assert.match(prompt, /no edits, commits, installs, pushes, merges or deploys/);
-    assert.doesNotMatch(prompt, /Verdict:/, "an answer gives no verdict");
-    assert.doesNotMatch(prompt, /committed to the branch/);
+    assert.match(prompt, /read-only question on run #/);
+    assert.match(prompt, /temporary detached checkout .* deleted on exit/);
+    assert.match(prompt, /make no edits, commits, pushes or deploys/);
+    assert.doesNotMatch(prompt, /PI_JOBS_RESULT_FILE/, "an answer gives no structured verdict");
+    assert.doesNotMatch(prompt, /committed to/);
   } finally {
     await ctx.cleanup();
   }
@@ -985,73 +997,67 @@ test("a retry starts a new Pi session instead of resuming the failed attempt's",
   assert.notEqual(retried.sessionId, failed.sessionId);
 });
 
-test("ship runs the job's ship command on the item's result; it is never retried and its output reaches the next follow-up", async (t) => {
+test("$PI_JOBS_RESULT_FILE lives inside the worktree for workspace-write sandboxes, is git-excluded, and watchCommand runs at clean baseRef", async (t) => {
   const ctx = setup();
   t.after(ctx.cleanup);
-  const record = path.join(ctx.root, "shipped.txt");
-  const ok = path.join(ctx.root, "ok");
-  const shipCommand =
-    `printf '%s %s %s %s\\n' "$PI_JOBS_SHIP_COMMIT" "$PI_JOBS_SHIP_BRANCH" "$PI_JOBS_BASE_REF" "$(cat committed.txt)" > ${record}; ` +
-    `echo "release step done"; test -f ${ok} || { echo "acceptance failed: upgrade broke" >&2; exit 3; }`;
-  ctx.useFakeAgent("commit");
-  const plain = ctx.store.createJob(ctx.jobInput({ name: "Plain" }), null);
-  const job = ctx.store.createJob(ctx.jobInput({ shipCommand, retries: 2 }), null);
 
-  const nothing = ctx.runner.trigger(job, "manual");
-  assert.ok("run" in nothing);
+  const checkAgent = path.join(ctx.root, "sandbox-agent.mjs");
+  const inspectOut = path.join(ctx.root, "sandbox-inspect.json");
+  writeFileSync(
+    checkAgent,
+    [
+      'import { execFileSync } from "node:child_process";',
+      'import { realpathSync, writeFileSync } from "node:fs";',
+      'import path from "node:path";',
+      'const resultFile = process.env.PI_JOBS_RESULT_FILE;',
+      'writeFileSync(resultFile, JSON.stringify({ verdict: "fixed", headline: "Inside worktree" }));',
+      'writeFileSync("feature.txt", "ok\\n");',
+      'const status = execFileSync("git", ["status", "--porcelain"], { encoding: "utf8" });',
+      `writeFileSync(${JSON.stringify(inspectOut)}, JSON.stringify({ cwd: realpathSync(process.cwd()), resultDir: realpathSync(path.dirname(resultFile)), base: path.basename(resultFile), status }));`,
+      'console.log("Inside worktree\\n\\nClean result file.");',
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  const settings = ctx.store.getSettings();
+  settings.agents.pi!.command = `${process.execPath} ${checkAgent} {prompt}`;
+  ctx.store.saveSettings(settings);
+
+  const job = ctx.store.createJob(ctx.jobInput(), null);
+  const triggered = ctx.runner.trigger(job, "manual");
+  assert.ok("run" in triggered);
+  const run = await waitForFinish(ctx.runner, triggered.run.id);
+  assert.equal(run.status, "succeeded", run.error ?? "");
+  assert.equal(run.structuredResult?.verdict, "fixed");
+  const inspected = JSON.parse(readFileSync(inspectOut, "utf8")) as { cwd: string; resultDir: string; base: string; status: string };
+  assert.equal(inspected.resultDir, inspected.cwd, "result file sits directly inside worktree");
+  assert.equal(inspected.base, ".pi-jobs-result.json");
+  assert.doesNotMatch(inspected.status, /\.pi-jobs-result\.json/, "git info/exclude hides the result file from git status");
+  assert.equal(git(ctx.repo, "ls-tree", "--name-only", run.branch!).includes(".pi-jobs-result.json"), false);
+
+  // Now verify agent git-job watchCommand runs in a clean detached baseRef checkout even if repoPath is on a dirty feature branch.
+  writeFileSync(path.join(ctx.repo, "feed.sh"), '#!/bin/sh\nprintf \'{"id":"clean-1","repo":"%s","head":"%s"}\\n\' "$PI_JOBS_REPO" "$PI_JOBS_BASE_COMMIT"\n', {
+    mode: 0o755,
+  });
+  git(ctx.repo, "add", "feed.sh");
+  git(ctx.repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "add feed.sh");
+  const mainTip = git(ctx.repo, "rev-parse", "main");
+
+  // Switch owner's local checkout to an unrelated branch and corrupt feed.sh there.
+  git(ctx.repo, "checkout", "-qb", "wip-broken");
+  writeFileSync(path.join(ctx.repo, "feed.sh"), "#!/bin/sh\nexit 99\n", { mode: 0o755 });
+
   ctx.useFakeAgent("noop");
-  const empty = await waitForFinish(ctx.runner, nothing.run.id);
-  await assert.rejects(ctx.runner.release(empty), new ReleaseRefusedError("Nothing to release: this item has no changes"));
-
-  ctx.useFakeAgent("commit");
-  const started = ctx.runner.trigger(job, "manual");
-  assert.ok("run" in started);
-  const changed = await waitForFinish(ctx.runner, started.run.id);
-  assert.equal(changed.commits, 1);
-  const other = ctx.runner.trigger(plain, "manual");
-  assert.ok("run" in other);
-  await assert.rejects(ctx.runner.release(await waitForFinish(ctx.runner, other.run.id)), /no release instructions or ship command/);
-
-  // Paused jobs can still be shipped: the owner starts it.
-  ctx.store.updateJob(job.id, { ...ctx.jobInput({ shipCommand, retries: 2 }), enabled: false }, null);
-  const queued = await ctx.runner.release(changed);
-  assert.equal(queued.mode, "ship");
-  assert.equal(queued.instructions, shipCommand);
-  assert.equal(queued.itemId, changed.itemId);
-  const failed = await waitForFinish(ctx.runner, queued.id);
-  assert.equal(failed.status, "failed");
-  assert.equal(failed.error, "The release script exited with code 3: acceptance failed: upgrade broke");
-  assert.equal(failed.worktree, null, "its checkout is discarded");
-  assert.equal(failed.commits, 0);
-  assert.match(failed.summary ?? "", /release step done\nacceptance failed: upgrade broke/);
-  assert.equal(readFileSync(record, "utf8"), `${changed.headCommit} ${changed.branch} main by agent\n`);
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  assert.equal(ctx.store.itemRuns(changed.itemId).length, 2, "a failed ship is not retried");
-
-  // A follow-up fixes it, knowing what the ship printed; a succeeded fix ships again.
-  ctx.store.updateJob(job.id, ctx.jobInput({ shipCommand, retries: 2 }), null);
-  ctx.useFakeAgent("edit");
-  const fix = await waitForFinish(ctx.runner, ctx.runner.followUp(failed, "Fix what broke the release").id);
-  assert.equal(fix.status, "succeeded", fix.error ?? "");
-  assert.equal(fix.baseCommit, changed.headCommit, "it builds on the shipped result");
-  const prompt = git(ctx.repo, "show", `${fix.branch}:agent-output.txt`);
-  assert.match(prompt, /^Fix what broke the release/);
-  assert.match(prompt, new RegExp(`Run #${failed.id} released this item with the job's release script, and it failed \\(The release script exited with code 3: acceptance failed: upgrade broke\\)`));
-  assert.match(prompt, /release script printed \(the end\):\n```\nrelease step done\nacceptance failed: upgrade broke\n```/);
-  assert.match(prompt, /The job's instructions:\n```\nDo the thing/, "the ship command isn't passed off as instructions");
-
-  writeFileSync(ok, "");
-  const shipped = await waitForFinish(ctx.runner, (await ctx.runner.release(fix)).id);
-  assert.equal(shipped.status, "succeeded", shipped.error ?? "");
-  assert.equal(shipped.baseCommit, fix.headCommit);
-  assert.equal(readFileSync(record, "utf8").split(" ")[0], fix.headCommit);
-  // A ship can be repeated by the owner; a running item can't be shipped.
-  ctx.useFakeAgent("sleep");
-  const busy = ctx.runner.followUp(shipped, "Keep going");
-  await assert.rejects(ctx.runner.release(shipped), /Wait for the item's runs to finish/);
-  ctx.runner.cancel(busy.id);
-  const canceled = await waitForFinish(ctx.runner, busy.id);
-  await assert.rejects(ctx.runner.release(canceled), /Only a succeeded result can be released/);
+  const watchJob = ctx.store.createJob(ctx.jobInput({ name: "Clean watch", baseRef: "main", watchCommand: "./feed.sh", approveRuns: true }), null);
+  const watched = await ctx.runner.watch(watchJob);
+  assert.equal(watched.error, null, watched.error ?? "");
+  assert.equal(watched.runs.length, 1);
+  const payload = JSON.parse(watched.runs[0]!.payload!) as { id: string; repo: string; head: string };
+  assert.equal(payload.id, "clean-1");
+  assert.equal(payload.repo, ctx.repo);
+  assert.equal(payload.head, mainTip);
+  ctx.runner.cancel(watched.runs[0]!.id);
+  await ctx.runner.cleanupJobWorktrees(watchJob);
+  assert.equal(existsSync(path.join(ctx.runner.worktreeDir, `job-${watchJob.id}`)), false);
 });
 
 test("a release run has the agent release the item: checked against git and the verify command, never retried; autoRelease only for checked, implemented work", async (t) => {
@@ -1123,7 +1129,7 @@ test("a release run has the agent release the item: checked against git and the 
   assert.match(released.summary ?? "", /^Released$/m);
   const seen = JSON.parse(readFileSync(record, "utf8")) as { prompt: string; commit: string; branch: string };
   assert.ok(seen.prompt.startsWith(releaseInstructions));
-  assert.match(seen.prompt, /This run is the release\. Unlike the item's earlier runs, you may merge, push, deploy and publish/);
+  assert.match(seen.prompt, /In this run only, you may merge\/rebase onto main, push, deploy and publish/);
   assert.match(seen.prompt, /Never force-push main/);
   assert.equal(seen.commit, released.baseCommit);
   assert.ok((await ctx.runner.repos.mergedRuns([changed])).has(changed.id), "the item counts as merged once main has it");
@@ -1134,7 +1140,7 @@ test("a release run has the agent release the item: checked against git and the 
   const after = await waitForFinish(ctx.runner, ctx.runner.followUp(released, "Rename the button").id);
   assert.equal(after.baseCommit, released.headCommit, "it starts from what was released, version bump included");
   const prompt = git(ctx.repo, "show", `${after.branch}:agent-output.txt`);
-  assert.match(prompt, new RegExp(`Run #${released.id} released this item: the agent followed the job's release instructions, and it succeeded\\. This run doesn't release`));
+  assert.match(prompt, new RegExp(`Run #${released.id} attempted a release and succeeded\\. This follow-up run does not release`));
   assert.doesNotMatch(prompt, /Release it: push main/);
 
   // autoRelease releases only work whose check passed and whose report says it was implemented or fixed.
@@ -1185,110 +1191,6 @@ test("a release that rebased onto a moved base counts as released, by patch", as
   assert.equal(released.status, "succeeded", `${released.error} ${readFileSync(ctx.runner.logPath(released.id), "utf8")}`);
   assert.notEqual(git(remote, "rev-parse", "main"), changed.headCommit, "the pushed commit is a rebased copy");
   assert.equal(released.commits, 0);
-});
-
-test("a job that promotes releases to staging; the owner promotes exactly the staged commit, and only while it is on staging", async (t) => {
-  const ctx = setup();
-  t.after(ctx.cleanup);
-  const remote = path.join(ctx.root, "remote.git");
-  execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
-  git(ctx.repo, "remote", "add", "origin", remote);
-  git(ctx.repo, "push", "-q", "origin", "main");
-  const record = path.join(ctx.root, "release.json");
-  const input = (overrides = {}) =>
-    ctx.jobInput({
-      releaseInstructions: "Deploy it to staging.",
-      // Verify commands get what was released: staging and main must run exactly that commit.
-      verifyCommand: `test "$(git --git-dir=${remote} rev-parse staging)" = "$PI_JOBS_RELEASE_COMMIT"`,
-      promoteInstructions: "Push the staged commit to main.",
-      promoteVerifyCommand: `test "$(git --git-dir=${remote} rev-parse main)" = "$PI_JOBS_RELEASE_COMMIT"`,
-      ...overrides,
-    });
-  const job = ctx.store.createJob(input(), null);
-  const item = (run: Run) => itemView(ctx.store.itemRuns(run.itemId).map((r) => runView(r, false)), ctx.store.getJob(job.id));
-  const change = async () => {
-    ctx.useFakeAgent("commit");
-    const started = ctx.runner.trigger(job, "manual");
-    assert.ok("run" in started);
-    return waitForFinish(ctx.runner, started.run.id);
-  };
-  const mainBefore = git(remote, "rev-parse", "main");
-
-  const a = await change();
-  await assert.rejects(ctx.runner.promote(a), /Only an item released to staging can be promoted/);
-  ctx.useFakeAgent(`stage:${record}`);
-  const stagedA = await waitForFinish(ctx.runner, (await ctx.runner.release(a)).id);
-  assert.equal(stagedA.stage, "staging");
-  assert.equal(stagedA.status, "succeeded", `${stagedA.error} ${readFileSync(ctx.runner.logPath(stagedA.id), "utf8")}`);
-  assert.equal(git(remote, "rev-parse", "staging"), stagedA.headCommit);
-  assert.equal(git(remote, "rev-parse", "main"), mainBefore, "staging doesn't touch main");
-  assert.match((JSON.parse(readFileSync(record, "utf8")) as { prompt: string }).prompt, /This run releases the item to staging, the first of two stages/);
-  assert.deepEqual([item(a).state, item(a).canPromote, item(a).canRelease], ["staged", true, true]);
-
-  // Another item's staging release replaces A on staging: A can't be promoted until it is staged again.
-  const b = await change();
-  ctx.useFakeAgent(`stage:${record}`);
-  await waitForFinish(ctx.runner, (await ctx.runner.release(b)).id);
-  await assert.rejects(ctx.runner.promote(a), /Staging has since had run #\d+ of item #\d+: release this item to staging again/);
-  assert.match((await ctx.runner.promotePreview(a))?.replaced ?? "", /Staging has since had/);
-  const restaged = await waitForFinish(ctx.runner, (await ctx.runner.release(a)).id);
-  assert.equal(restaged.status, "succeeded");
-  assert.equal((await ctx.runner.promotePreview(a))?.replaced, null);
-  await assert.rejects(ctx.runner.promote(a, { expectedHead: "0".repeat(40) }), /not the one you reviewed/);
-
-  // A promotion that exits 0 without putting the staged commit on main didn't promote.
-  ctx.useFakeAgent("noop");
-  const unpushed = await waitForFinish(ctx.runner, (await ctx.runner.promote(a, { expectedHead: restaged.headCommit! })).id);
-  assert.deepEqual([unpushed.mode, unpushed.stage, unpushed.status], ["release", "production", "failed"]);
-  assert.equal(unpushed.error, "The item's result isn't on origin/main, so it wasn't released");
-  assert.deepEqual([item(a).state, item(a).canPromote], ["failed", true], "a failed promotion can be tried again");
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  assert.equal(ctx.store.itemRuns(a.itemId).at(-1)!.id, unpushed.id, "a failed promotion is not retried");
-
-  // Nor did one that shipped commits staging never saw.
-  ctx.useFakeAgent(`release:${record}`);
-  const bumped = await waitForFinish(ctx.runner, (await ctx.runner.promote(a)).id);
-  assert.equal(bumped.status, "failed");
-  assert.equal(bumped.error, "The promotion added commits that staging didn't verify");
-  git(remote, "update-ref", "refs/heads/main", mainBefore);
-
-  ctx.useFakeAgent(`promote:${record}`);
-  const promoted = await waitForFinish(ctx.runner, (await ctx.runner.promote(a)).id);
-  assert.equal(promoted.status, "succeeded", `${promoted.error} ${readFileSync(ctx.runner.logPath(promoted.id), "utf8")}`);
-  assert.equal(git(remote, "rev-parse", "main"), restaged.headCommit, "main runs exactly the staged commit");
-  const seen = JSON.parse(readFileSync(record, "utf8")) as { prompt: string; commit: string };
-  assert.equal(seen.commit, restaged.headCommit);
-  assert.ok(seen.prompt.startsWith("Push the staged commit to main."));
-  assert.match(seen.prompt, /This run promotes exactly that commit to production\. .*Do not rebase, merge, amend or add commits/);
-  assert.deepEqual([item(a).state, item(a).canPromote, item(a).canRelease], ["released", false, false]);
-  await assert.rejects(ctx.runner.release(a), /already released/);
-
-  // A staged commit the base branch has moved past can't go out as a fast-forward.
-  ctx.useFakeAgent("edit");
-  const startedC = ctx.runner.trigger(job, "manual");
-  assert.ok("run" in startedC);
-  const c = await waitForFinish(ctx.runner, startedC.run.id);
-  ctx.useFakeAgent(`stage:${record}`);
-  await waitForFinish(ctx.runner, (await ctx.runner.release(c)).id);
-  const other = path.join(ctx.root, "other");
-  execFileSync("git", ["clone", "-q", remote, other]);
-  writeFileSync(path.join(other, "other.txt"), "theirs\n");
-  git(other, "add", "other.txt");
-  git(other, "-c", "user.name=o", "-c", "user.email=o@example.com", "commit", "-qm", "theirs");
-  git(other, "push", "-q", "origin", "main");
-  assert.equal((await ctx.runner.promotePreview(c))?.behind, 1, "someone pushed to main since");
-  await assert.rejects(ctx.runner.promote(c), /origin\/main has moved past the staged commit: release this item to staging again/);
-
-  // Automatic releases stop at staging.
-  ctx.store.updateJob(job.id, input({ autoRelease: true, checkCommand: "true" }), null);
-  ctx.useFakeAgent("implemented");
-  const fix = ctx.runner.trigger(job, "manual");
-  assert.ok("run" in fix);
-  await waitForFinish(ctx.runner, fix.run.id);
-  await waitFor(() => ctx.store.itemRuns(fix.run.itemId).length === 2);
-  const auto = ctx.store.itemRuns(fix.run.itemId)[1]!;
-  assert.deepEqual([auto.mode, auto.stage], ["release", "staging"]);
-  await waitForFinish(ctx.runner, auto.id);
 });
 
 test("a run whose agent was removed from Settings fails without retries", async (t) => {
@@ -1431,7 +1333,7 @@ test("a release a server stop cut off says so when its result is already on the 
   git(ctx.repo, "push", "-q", "origin", "main");
   const job = ctx.store.createJob(ctx.jobInput({ releaseInstructions: "Release it" }), null);
   const root = ctx.store.createRun(job.id, "manual", "pi", null);
-  const release = ctx.store.createRelease(root, "pi", "Release it", "release");
+  const release = ctx.store.createRelease(root, "pi", "Release it");
   const head = git(ctx.repo, "rev-parse", "main");
   ctx.store.updateRun(release.id, { status: "failed", error: INTERRUPTED, baseCommit: head, finishedAt: new Date().toISOString() });
   await ctx.runner.recheckInterruptedReleases(new Date(Date.now() - 60_000).toISOString());
@@ -1550,7 +1452,7 @@ test("a first run is told which of the job's other items haven't finished; a fol
     assert.doesNotMatch(prompt, new RegExp(`Run #${first.run.id} \\(`), "its own item isn't one of the others");
 
     const next = await waitForFinish(ctx.runner, ctx.runner.followUp(run, "Shorter").id);
-    assert.doesNotMatch(git(ctx.repo, "show", `${next.branch}:agent-output.txt`), /haven't finished/);
+    assert.doesNotMatch(git(ctx.repo, "show", `${next.branch}:agent-output.txt`), /Other open items on this job/);
   } finally {
     await ctx.cleanup();
   }

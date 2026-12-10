@@ -42,7 +42,7 @@ export function RunList({ runs, jobNames, compact = false }: { runs: Run[]; jobN
                   {!titledByTrigger && `${TRIGGER_LABELS[run.trigger]} · `}
                   {run.mode === "command" ? "Command" : agentLabel(run.agent)} · {relativeTime(run.createdAt, now)}
                   {delay && <span className="text-amber"> · {delay}</span>}
-                  {run.followUpOf !== null && ` · ${run.mode === "ask" ? "question" : run.mode === "propose" ? "proposal" : run.mode === "ship" ? "ship" : run.mode === "release" ? "release" : "follow-up"} after #${run.followUpOf}`}
+                  {run.followUpOf !== null && ` · ${run.mode === "ask" ? "question" : run.mode === "propose" ? "proposal" : run.mode === "release" ? "release" : "follow-up"} after #${run.followUpOf}`}
                   {run.attempt > 1 && ` · attempt ${run.attempt}`}
                   {compact && (run.commits ?? 0) > 0 && <span className="text-bone"> · +{run.commits}</span>}
                 </div>

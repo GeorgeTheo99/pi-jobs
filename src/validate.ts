@@ -64,7 +64,7 @@ export async function validateJob(request: Record<string, unknown>, settings: Se
   else if (command && command.length > 4000) fields.command = "Keep the command under 4,000 characters";
   if (isCommand) {
     // These belong to agent runs: a command job has no checkout to check, branch to push or result to release.
-    const agentOnly = ["setupCommand", "checkCommand", "watchCommand", "shipCommand", "releaseInstructions", "verifyCommand", "promoteInstructions", "promoteVerifyCommand"] as const;
+    const agentOnly = ["setupCommand", "checkCommand", "watchCommand", "releaseInstructions", "verifyCommand"] as const;
     for (const key of agentOnly) if (text(key)) fields[key] = "Command jobs don't use this";
     if (body.checkTimeoutMinutes != null && body.checkTimeoutMinutes !== "") fields.checkTimeoutMinutes = "Command jobs don't use this";
     if (body.pushBranch === true) fields.pushBranch = "Command jobs don't use this";
@@ -93,29 +93,17 @@ export async function validateJob(request: Record<string, unknown>, settings: Se
   const watchCommand = text("watchCommand") || null;
   if (watchCommand && watchCommand.length > 4000) fields.watchCommand = "Keep the watch command under 4,000 characters";
 
-  const shipCommand = text("shipCommand") || null;
-  if (shipCommand && shipCommand.length > 4000) fields.shipCommand = "Keep the release script under 4,000 characters";
+  if (text("shipCommand")) fields.shipCommand = "Use releaseInstructions instead of shipCommand (e.g. 'Run scripts/ship.sh')";
+  if (text("promoteInstructions")) fields.promoteInstructions = "Two-stage promotion was retired; include staging steps in releaseInstructions";
+  if (text("promoteVerifyCommand")) fields.promoteVerifyCommand = "Two-stage promotion was retired; use verifyCommand";
 
   const releaseInstructions = text("releaseInstructions") || null;
   if (releaseInstructions && releaseInstructions.length > MAX_INSTRUCTIONS) {
     fields.releaseInstructions = `Keep the release instructions under ${MAX_INSTRUCTIONS.toLocaleString("en-US")} characters`;
   }
-  if (releaseInstructions && shipCommand) {
-    fields.releaseInstructions = "Use release instructions or a release script, not both (the instructions can say to run the script)";
-  }
   const verifyCommand = text("verifyCommand") || null;
   if (verifyCommand && verifyCommand.length > 4000) fields.verifyCommand = "Keep the verify command under 4,000 characters";
-  if (verifyCommand && !releaseInstructions && !shipCommand) fields.verifyCommand = "Add release instructions or a release script first";
-
-  const promoteInstructions = text("promoteInstructions") || null;
-  if (promoteInstructions && promoteInstructions.length > MAX_INSTRUCTIONS) {
-    fields.promoteInstructions = `Keep the promote instructions under ${MAX_INSTRUCTIONS.toLocaleString("en-US")} characters`;
-  } else if (promoteInstructions && !releaseInstructions && !shipCommand) {
-    fields.promoteInstructions = "Add release instructions or a release script first: they release to staging";
-  }
-  const promoteVerifyCommand = text("promoteVerifyCommand") || null;
-  if (promoteVerifyCommand && promoteVerifyCommand.length > 4000) fields.promoteVerifyCommand = "Keep the verify command under 4,000 characters";
-  if (promoteVerifyCommand && !promoteInstructions) fields.promoteVerifyCommand = "Add promote instructions first";
+  if (verifyCommand && !releaseInstructions) fields.verifyCommand = "Add release instructions first";
 
   const setupCommand = isCommand ? null : (text("setupCommand") || null);
   if (setupCommand && setupCommand.length > 4000) fields.setupCommand = "Keep the setup command under 4,000 characters";
@@ -135,7 +123,7 @@ export async function validateJob(request: Record<string, unknown>, settings: Se
   }
 
   const autoRelease = body.autoRelease === true;
-  if (autoRelease && !releaseInstructions && !shipCommand) fields.autoRelease = "Add release instructions or a release script first";
+  if (autoRelease && !releaseInstructions) fields.autoRelease = "Add release instructions first";
   // Without a check, "succeeded" means only that the agent exited 0: too little to release on. Checked
   // only when the request sets either, so a job saved before this rule can still be paused or renamed.
   else if (autoRelease && !checkCommand && (!existing || "autoRelease" in sent || "checkCommand" in sent)) {
@@ -170,11 +158,8 @@ export async function validateJob(request: Record<string, unknown>, settings: Se
     watchCommand,
     approveRuns: body.approveRuns === true,
     proposeBeforeApproval: !isCommand && body.approveRuns === true && body.proposeBeforeApproval === true,
-    shipCommand,
     releaseInstructions,
     verifyCommand,
-    promoteInstructions,
-    promoteVerifyCommand,
     autoRelease,
     enabled: body.enabled !== false,
   };

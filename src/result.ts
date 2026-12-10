@@ -114,29 +114,17 @@ export function parseStructuredResult(raw: string | null | undefined): Structure
   return Object.keys(result).length > 0 ? result : null;
 }
 
-const KNOWN_TEST_RUNNERS: readonly [label: string, pattern: RegExp][] = [
-  ["pytest", /\bpytest\b/],
-  ["cargo test", /\bcargo\s+test\b/],
-  ["xcodebuild", /\bxcodebuild\b/],
-  ["go test", /\bgo\s+test\b/],
-  ["vitest", /\bvitest\b/],
-  ["playwright", /\bplaywright\s+test\b/],
-  ["npm test", /\bnpm\s+(?:run\s+)?test\b/],
-  ["pnpm test", /\bpnpm\s+(?:run\s+)?test\b/],
-  ["bun test", /\bbun\s+test\b/],
-];
+export const SOFT_MAX_PROMPT_CHARS = 2_500;
+export const SOFT_MAX_INLINE_WATCH_CHARS = 400;
 
 /**
- * Static consistency checks across a job's fields so configuration drift (such as `releaseInstructions`
- * running a test suite that was removed from `checkCommand`, or `{{payload}}` with no trigger feeding it)
- * is surfaced at preflight/doctor time instead of 45 minutes into a run or release.
+ * Lightweight configuration checks across a job's fields: missing payload triggers and oversized inline
+ * prompts or watch scripts that belong in versioned repository files.
  */
 export function jobConsistencyWarnings(job: {
   kind: "agent" | "command";
   prompt: string;
   watchCommand: string | null;
-  checkCommand: string | null;
-  releaseInstructions: string | null;
   webhookEnabled: boolean;
 }): string[] {
   if (job.kind === "command") return [];
@@ -144,20 +132,13 @@ export function jobConsistencyWarnings(job: {
   if (job.prompt.includes("{{payload}}") && !job.watchCommand && !job.webhookEnabled) {
     warnings.push("Prompt uses {{payload}}, but neither a watch command nor a webhook trigger is enabled.");
   }
-  if (job.checkCommand && job.releaseInstructions) {
-    // Split on sentences/clauses so a later "Do NOT push to github" doesn't mask an earlier "run pytest".
-    const positiveClauses = job.releaseInstructions
-      .split(/[.;\n]+/)
-      .filter((clause) => !/\b(?:do\s+not|don't|never|skip|without)\b/i.test(clause))
-      .join("\n");
-    const drifted = KNOWN_TEST_RUNNERS.filter(
-      ([, pattern]) => pattern.test(positiveClauses) && !pattern.test(job.checkCommand!),
-    ).map(([label]) => label);
-    if (drifted.length > 0) {
-      warnings.push(
-        `releaseInstructions runs ${drifted.join(", ")}, which is not in checkCommand. Reference $PI_JOBS_CHECK_COMMAND in releaseInstructions so work and release checks cannot drift.`,
-      );
-    }
+  if (job.prompt.length > SOFT_MAX_PROMPT_CHARS) {
+    warnings.push(
+      `Instructions are ${job.prompt.length.toLocaleString("en-US")} chars; consider moving repo runbooks into git (AGENTS.md or docs/) and keeping the job brief.`,
+    );
+  }
+  if (job.watchCommand && (job.watchCommand.length > SOFT_MAX_INLINE_WATCH_CHARS || job.watchCommand.includes("\n"))) {
+    warnings.push("Watch command is a multi-line or long inline script; consider moving it to a script in the repository.");
   }
   return warnings;
 }

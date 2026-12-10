@@ -20,7 +20,6 @@ const run = (overrides: Partial<Run> & { merged?: boolean }): ReturnType<typeof 
       followUpOf: null,
       instructions: null,
       mode: "change",
-      stage: null,
       itemId: 1,
       sessionId: null,
       requestedBy: null,
@@ -54,8 +53,7 @@ const run = (overrides: Partial<Run> & { merged?: boolean }): ReturnType<typeof 
   );
 };
 
-const releasing = { releaseInstructions: "Release it", shipCommand: null } as Job;
-const script = { releaseInstructions: null, shipCommand: "scripts/release.sh" } as Job;
+const releasing = { releaseInstructions: "Release it" } as Job;
 const state = (runs: ReturnType<typeof run>[]) => itemView(runs, null).state;
 
 test("an item's state follows its newest work", () => {
@@ -108,11 +106,10 @@ test("questions don't change an item's verdict or state", () => {
   assert.deepEqual([closed.state, closed.latestWorkId], ["closed", 1]);
 });
 
-test("releases: released once one succeeds; releasable with instructions or a script, changes and succeeded work", () => {
+test("releases: released once one succeeds; releasable with release instructions, changes and succeeded work", () => {
   const work = run({ id: 1, commits: 1, headCommit: "abc" });
   assert.equal(itemView([work], releasing).canRelease, true);
-  assert.equal(itemView([work], script).canRelease, true);
-  assert.equal(itemView([work], { releaseInstructions: null, shipCommand: null } as Job).canRelease, false);
+  assert.equal(itemView([work], { releaseInstructions: null } as Job).canRelease, false);
   assert.equal(itemView([run({ commits: 0 })], releasing).canRelease, false);
   assert.equal(itemView([run({ commits: 1, status: "failed" })], releasing).canRelease, false);
 
@@ -123,34 +120,17 @@ test("releases: released once one succeeds; releasable with instructions or a sc
   assert.deepEqual([released.state, released.withChangesId, released.canRelease], ["released", 1, false], "done until new work");
   const partly = itemView([work, run({ id: 2, followUpOf: 1, mode: "release", stillToShip: "Mac package: 0.5.1 lacks it" })], releasing);
   assert.deepEqual([partly.state, partly.canRelease], ["partial", false], "out, with something still to ship");
-  assert.equal(itemView([work, run({ id: 2, followUpOf: 1, mode: "ship", status: "running" })], script).canRelease, false);
+  assert.equal(itemView([work, run({ id: 2, followUpOf: 1, mode: "release", status: "running" })], releasing).canRelease, false);
   // A release that pushed, then failed its verify command: on main, but still the owner's to check.
   const pushedThenFailed = itemView([run({ id: 1, commits: 1, merged: true }), run({ id: 2, followUpOf: 1, mode: "release", status: "failed" })], releasing);
   assert.equal(pushedThenFailed.state, "failed");
 });
 
-test("promotions: a staging release waits as staged; it can be promoted, or staged again, until a promotion goes out", () => {
-  const promoting = { releaseInstructions: "Stage it", shipCommand: null, promoteInstructions: "Promote it" } as Job;
-  const work = run({ id: 1, commits: 1, headCommit: "abc" });
-  const staged = run({ id: 2, followUpOf: 1, trigger: "manual", mode: "release", stage: "staging", headCommit: "abc" });
-  const waiting = itemView([work, staged], promoting);
-  assert.deepEqual([waiting.state, waiting.canPromote, waiting.canRelease], ["staged", true, true]);
-  assert.equal(itemView([work, staged], releasing).canPromote, false, "a job without promote instructions doesn't promote");
-  const failed = itemView([work, staged, run({ id: 3, followUpOf: 2, mode: "release", stage: "production", status: "failed" })], promoting);
-  assert.deepEqual([failed.state, failed.canPromote, failed.canRelease], ["failed", true, true]);
-  const promoted = itemView([work, staged, run({ id: 3, followUpOf: 2, mode: "release", stage: "production" })], promoting);
-  assert.deepEqual([promoted.state, promoted.canPromote, promoted.canRelease], ["released", false, false]);
-  const changedSince = itemView([work, staged, run({ id: 3, followUpOf: 2, commits: 1, headCommit: "def" })], promoting);
-  assert.deepEqual([changedSince.state, changedSince.canPromote, changedSince.canRelease], ["review", false, true], "new work is staged before it is promoted");
-  const canceled = itemView([work, staged, run({ id: 3, followUpOf: 2, mode: "release", stage: "production", status: "canceled" })], promoting);
-  assert.deepEqual([canceled.state, canceled.canPromote], ["staged", true], "a canceled promotion leaves the item staged");
-  const restaging = itemView([work, staged, run({ id: 3, followUpOf: 2, mode: "release", stage: "staging", status: "failed" })], promoting);
-  assert.deepEqual([restaging.state, restaging.canPromote], ["failed", false], "a failed staging release may have replaced what was staged");
-});
-
-test("a command run's output is never read as an agent's verdict", () => {
+test("a command run's output is never read as an agent's verdict, and silent succeeded commands show a clear headline", () => {
   const item = itemView([run({ id: 9, mode: "command", agent: "command", summary: "Needs your decision: disk almost full" })], null);
   assert.deepEqual([item.verdict, item.state], ["unknown", "closed"]);
+  const silent = run({ id: 10, mode: "command", agent: "command", status: "succeeded", summary: null });
+  assert.equal(silent.summaryHeadline, "Command succeeded");
 });
 
 test("verdicts read negations as not done, and real report headlines", () => {

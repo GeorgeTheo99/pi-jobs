@@ -125,6 +125,7 @@ export function jobRoutes(ctx: AppContext): Route[] {
         }
         const runIds = store.runIdsForJob(job.id);
         scheduler.remove(job.id);
+        await runner.cleanupJobWorktrees(job);
         store.deleteJob(job.id);
         await Promise.all([
           rm(runner.watchLogPath(job.id), { force: true }),

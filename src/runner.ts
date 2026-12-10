@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { readFile, rm, rmdir, stat } from "node:fs/promises";
+import { readFile, readdir, rm, rmdir, stat } from "node:fs/promises";
 import { agentCommand, buildArgv, commandProgram, piModelOf, resolveExecutable, supportsSessions, withLiveStream, withSession, type StreamProtocol } from "./agents.ts";
 import { RepoState } from "./changes.ts";
 import { PiModels } from "./models.ts";
@@ -11,7 +11,7 @@ import { NETWORK_TIMEOUT_MS, REMOTE, baseBranch, git, isFetchableBranch, isGitRe
 import { Wakefulness, awakeTimeout } from "./awake.ts";
 import { headlessEnv, runInGroup, terminate, type ProcessHandle } from "./process.ts";
 import { PI_NEW_SESSION, agentOutput, buildPrompt, mergeStillToShip, releaseOutcome, stillToShip, type PreviousRun } from "./prompt.ts";
-import { WAITING_STATES, autoReleaseBlocker, listItems, promotableStage } from "./items.ts";
+import { WAITING_STATES, autoReleaseBlocker, listItems } from "./items.ts";
 import { explicitVerdict, extractFailureReason, summarizePayload } from "./report.ts";
 import {
   NON_RETRYABLE_FAILURES,
@@ -217,10 +217,6 @@ export class Runner extends EventEmitter<RunnerEvents> {
     return path.join(this.watchLogDir, `job-${jobId}.log`);
   }
 
-  private resultPath(runId: number): string {
-    return path.join(this.logDir, `${runId}.result.json`);
-  }
-
   /** Queues a run. `pump: false` leaves starting it to the caller, e.g. after its transaction commits. */
   trigger(
     job: Job,
@@ -333,23 +329,19 @@ export class Runner extends EventEmitter<RunnerEvents> {
   }
 
   /**
-   * Queues a release of the item's newest result: the job's release instructions for its agent, or
-   * its ship command. The owner starts it (or the job's autoRelease), so it needs no approval and runs
-   * while the job is paused, but only once the item's work has succeeded (or an earlier release of it
-   * finished) and nothing in the item is still running.
+   * Queues a release of the item's newest result using the job's release instructions.
    */
   async release(of: Run, { auto = false, expectedHead, requestedBy }: { auto?: boolean; expectedHead?: string; requestedBy?: string } = {}): Promise<Run> {
     const job = this.store.getJob(of.jobId);
     if (job?.kind === "command") throw new ReleaseRefusedError("A command job's runs have nothing to release");
-    if (!job?.releaseInstructions && !job?.shipCommand) throw new ReleaseRefusedError("This job has no release instructions or ship command");
+    if (!job?.releaseInstructions) throw new ReleaseRefusedError("This job has no release instructions");
     const runs = this.store.itemRuns(of.itemId);
     if (runs.some((run) => ACTIVE_STATUSES.includes(run.status))) throw new ReleaseRefusedError("Wait for the item's runs to finish");
     const work = runs.filter((run) => !NON_WORK_MODES.includes(run.mode)).at(-1);
     if (!work || (work.status !== "succeeded" && !RELEASE_MODES.includes(work.mode))) {
       throw new ReleaseRefusedError("Only a succeeded result can be released: follow up until a run succeeds");
     }
-    // A staged item may go to staging again (another item may have replaced it there).
-    if (RELEASE_MODES.includes(work.mode) && work.status === "succeeded" && work.stage !== "staging") {
+    if (RELEASE_MODES.includes(work.mode) && work.status === "succeeded") {
       throw new ReleaseRefusedError("This item is already released: make changes first to release something new");
     }
     const latest = runs.at(-1)!;
@@ -367,97 +359,13 @@ export class Runner extends EventEmitter<RunnerEvents> {
       throw new QueueFullError(`Job already has ${MAX_QUEUED_PER_JOB} runs waiting to start`);
     }
     const how = auto ? "automatically, as the job releases checked, implemented work" : `by ${requestedBy ?? "the owner"}`;
-    // A job that promotes releases to staging; the owner promotes to production afterwards.
-    const stage = job.promoteInstructions ? "staging" : null;
-    const where = stage ? " to staging" : "";
-    let run: Run;
-    if (job.releaseInstructions) {
-      const agentOverride = Boolean(latest.agentOverride);
-      const agent = agentOverride ? latest.agent : (job.agent ?? this.store.getSettings().defaultAgent);
-      run = this.store.createRelease(latest, agent, job.releaseInstructions, "release", stage, agentOverride);
-      this.note(run.id, `Queued (release of run #${latest.id}'s item${where} ${how}, agent: ${agent})`);
-    } else {
-      run = this.store.createRelease(latest, latest.agent, job.shipCommand!, "ship", stage, Boolean(latest.agentOverride));
-      this.note(run.id, `Queued (ship of run #${latest.id}'s item${where} ${how}: ${job.shipCommand})`);
-    }
+    const agentOverride = Boolean(latest.agentOverride);
+    const agent = agentOverride ? latest.agent : (job.agent ?? this.store.getSettings().defaultAgent);
+    const run = this.store.createRelease(latest, agent, job.releaseInstructions, agentOverride);
+    this.note(run.id, `Queued (release of run #${latest.id}'s item ${how}, agent: ${agent})`);
     this.store.updateRun(run.id, { requestedBy: auto ? "autoRelease" : (requestedBy ?? null) });
     this.pump();
     return this.store.getRun(run.id)!;
-  }
-
-  /**
-   * Queues the promotion of an item's staged commit to production: the job's agent follows its promote
-   * instructions with exactly the commit its staging release left. Only the owner starts it (never
-   * autoRelease); it is refused once another item's staging release has replaced this one on staging,
-   * or the base branch has moved past it (it couldn't go out as a fast-forward).
-   */
-  async promote(of: Run, { expectedHead, requestedBy }: { expectedHead?: string; requestedBy?: string } = {}): Promise<Run> {
-    const job = this.store.getJob(of.jobId);
-    if (!job?.promoteInstructions) throw new ReleaseRefusedError("This job has no promote instructions");
-    const runs = this.store.itemRuns(of.itemId);
-    if (runs.some((run) => ACTIVE_STATUSES.includes(run.status))) throw new ReleaseRefusedError("Wait for the item's runs to finish");
-    const staged = promotableStage(runs);
-    if (!staged?.headCommit) throw new ReleaseRefusedError("Only an item released to staging can be promoted: release it first");
-    if (expectedHead && staged.headCommit !== expectedHead) {
-      throw new ReleaseRefusedError(`The item's staged commit is now ${staged.headCommit.slice(0, 12)}, not the one you reviewed; review it again`);
-    }
-    const replaced = this.stagingReplaced(job, staged);
-    if (replaced) throw new ReleaseRefusedError(replaced);
-    const target = await this.fetchedBase(job);
-    if ((await this.commitsMissing(job, staged.headCommit, target)) > 0) {
-      throw new ReleaseRefusedError(`${target.replace("refs/remotes/", "")} has moved past the staged commit: release this item to staging again`);
-    }
-    // Checked again after the awaits above: another run of the item may have been queued meanwhile.
-    if (promotableStage(this.store.itemRuns(of.itemId))?.id !== staged.id || this.store.itemRuns(of.itemId).some((run) => ACTIVE_STATUSES.includes(run.status))) {
-      throw new ReleaseRefusedError("Wait for the item's runs to finish");
-    }
-    if (this.store.countRuns(job.id, WAITING_STATUSES) >= MAX_QUEUED_PER_JOB) {
-      throw new QueueFullError(`Job already has ${MAX_QUEUED_PER_JOB} runs waiting to start`);
-    }
-    const latest = runs.at(-1)!;
-    const agentOverride = Boolean(latest.agentOverride);
-    const agent = agentOverride ? latest.agent : (job.agent ?? this.store.getSettings().defaultAgent);
-    const run = this.store.createRelease(latest, agent, job.promoteInstructions, "release", "production", agentOverride);
-    this.note(run.id, `Queued (promotion of ${staged.headCommit.slice(0, 12)}, staged by run #${staged.id}, by ${requestedBy ?? "the owner"}, agent: ${agent})`);
-    this.store.updateRun(run.id, { requestedBy: requestedBy ?? null });
-    this.pump();
-    return this.store.getRun(run.id)!;
-  }
-
-  /**
-   * What promoting an item would ship, for the owner's confirmation: its staged commit, whether the base
-   * branch on origin (after a quick fetch) has moved past it, so it is no longer a fast-forward, and
-   * whether another item has replaced it on staging since. Null when the item has nothing staged.
-   */
-  async promotePreview(of: Run) {
-    const job = this.store.getJob(of.jobId);
-    const runs = this.store.itemRuns(of.itemId);
-    const staged = promotableStage(runs);
-    if (!job?.promoteInstructions || !staged?.headCommit) return null;
-    const latest = runs.at(-1)!;
-    const target = await this.fetchedBase(job);
-    const behind = await this.commitsMissing(job, staged.headCommit, target);
-    return {
-      head: staged.headCommit,
-      stagedBy: staged.id,
-      base: target.replace("refs/remotes/", ""),
-      behind,
-      replaced: this.stagingReplaced(job, staged),
-      agent: latest.agentOverride ? latest.agent : (job.agent ?? this.store.getSettings().defaultAgent),
-      instructions: job.promoteInstructions,
-      verifyCommand: job.promoteVerifyCommand,
-    };
-  }
-
-  /** Why a staged item can't be promoted because another item's staging release came after it, or null. */
-  private stagingReplaced(job: Job, staged: Run): string | null {
-    const later = this.store.laterStagings(job.id, staged.itemId, staged.id).at(-1);
-    return later ? `Staging has since had run #${later.id} of item #${later.itemId}: release this item to staging again before promoting it` : null;
-  }
-
-  /** How many commits `target` has that `commit` lacks: when any, `commit` isn't a fast-forward of it. */
-  private async commitsMissing(job: Job, commit: string, target: string): Promise<number> {
-    return Number(await git(job.repoPath, ["rev-list", "--count", `${commit}..${target}`]).catch(() => "0"));
   }
 
   /** The base branch on origin after a quick fetch, or the job's base ref when it isn't a branch on origin. */
@@ -472,11 +380,11 @@ export class Runner extends EventEmitter<RunnerEvents> {
   /**
    * What releasing an item would release, for the owner's confirmation: its newest commit, how far
    * the base branch on origin has moved since (after a quick fetch) and whether it merges cleanly,
-   * the size of its changes, its check, and how the job releases. Null when it has no changes.
+   * the size of its changes, its check, and any touched hook/check files. Null when it has no changes.
    */
   async releasePreview(of: Run) {
     const job = this.store.getJob(of.jobId);
-    if (!job) return null;
+    if (!job?.releaseInstructions) return null;
     const runs = this.store.itemRuns(of.itemId);
     const head = await this.itemHead(job, runs.at(-1)!);
     if (!head) return null;
@@ -489,6 +397,11 @@ export class Runner extends EventEmitter<RunnerEvents> {
       .split("\n")
       .filter(Boolean)
       .map((line) => line.split("\t"));
+    const changedFiles = stats.map(([, , file]) => file).filter((f): f is string => Boolean(f));
+    const hookText = [job.setupCommand, job.checkCommand, job.verifyCommand, job.watchCommand].filter(Boolean).join("\n");
+    const touchedHooks = changedFiles.filter(
+      (file) => file.startsWith(".githooks/") || (hookText.length > 0 && hookText.includes(file)),
+    );
     const work = runs.filter((run) => !NON_WORK_MODES.includes(run.mode) && !RELEASE_MODES.includes(run.mode)).at(-1);
     return {
       head: head.commit,
@@ -502,11 +415,10 @@ export class Runner extends EventEmitter<RunnerEvents> {
       deletions: stats.reduce((sum, [, deleted]) => sum + (Number(deleted) || 0), 0),
       checkCommand: job.checkCommand,
       checkStatus: work?.checkStatus ?? null,
-      kind: job.releaseInstructions ? ("agent" as const) : ("script" as const),
-      agent: job.releaseInstructions ? (runs.at(-1)!.agentOverride ? runs.at(-1)!.agent : (job.agent ?? this.store.getSettings().defaultAgent)) : null,
-      instructions: job.releaseInstructions ?? job.shipCommand ?? "",
+      agent: runs.at(-1)!.agentOverride ? runs.at(-1)!.agent : (job.agent ?? this.store.getSettings().defaultAgent),
+      instructions: job.releaseInstructions,
       verifyCommand: job.verifyCommand,
-      staging: job.promoteInstructions !== null,
+      ...(touchedHooks.length > 0 ? { touchedHooks } : {}),
     };
   }
 
@@ -596,6 +508,83 @@ export class Runner extends EventEmitter<RunnerEvents> {
     return check;
   }
 
+  /**
+   * Resolves a clean detached checkout at `job.baseRef` (`origin/<branch>` when fetchable) for running
+   * an agent job's `watchCommand`, so switching branches or dirty WIP edits in `job.repoPath` never
+   * mutate or break repo-tracked watch scripts. Non-git command jobs run in `job.repoPath`.
+   */
+  private async withWatchCwd<T>(
+    job: Pick<JobInput, "kind" | "repoPath" | "baseRef"> & { id?: number },
+    fn: (cwd: string, env: NodeJS.ProcessEnv) => Promise<T>,
+  ): Promise<T> {
+    if (job.kind !== "agent" || !(await isGitRepo(job.repoPath))) {
+      return fn(job.repoPath, this.env);
+    }
+    const ref = job.baseRef || "HEAD";
+    const branch = baseBranch(ref);
+    let baseCommit: string | null = null;
+    if (await isFetchableBranch(job.repoPath, ref)) {
+      const tracking = `refs/remotes/${REMOTE}/${branch}`;
+      await git(job.repoPath, ["fetch", "--quiet", "--no-tags", REMOTE, `+refs/heads/${branch}:${tracking}`], 15_000).catch(() => undefined);
+      if (await resolvesToCommit(job.repoPath, tracking)) {
+        baseCommit = await git(job.repoPath, ["rev-parse", `${tracking}^{commit}`]);
+      }
+    }
+    if (!baseCommit) {
+      baseCommit = await git(job.repoPath, ["rev-parse", "--verify", `${ref}^{commit}`]);
+    }
+    const temporary = job.id === undefined;
+    const watchDir = temporary
+      ? path.join(this.worktreeDir, `preflight-watch-${randomUUID().slice(0, 8)}`)
+      : path.join(this.worktreeDir, `job-${job.id}`, "watch");
+    mkdirSync(path.dirname(watchDir), { recursive: true });
+    try {
+      if (existsSync(path.join(watchDir, ".git"))) {
+        const synced = await git(watchDir, ["checkout", "--detach", "--force", baseCommit])
+          .then(() => git(watchDir, ["clean", "-fd"]))
+          .then(() => true, () => false);
+        if (!synced) {
+          await git(job.repoPath, ["worktree", "remove", "--force", watchDir]).catch(() => undefined);
+          await rm(watchDir, { recursive: true, force: true }).catch(() => undefined);
+        }
+      }
+      if (!existsSync(path.join(watchDir, ".git"))) {
+        if (existsSync(watchDir)) await rm(watchDir, { recursive: true, force: true }).catch(() => undefined);
+        await git(job.repoPath, ["worktree", "add", "--detach", watchDir, baseCommit]);
+      }
+      const watchEnv: NodeJS.ProcessEnv = {
+        ...this.env,
+        PI_JOBS_REPO: job.repoPath,
+        PI_JOBS_BASE_COMMIT: baseCommit,
+      };
+      return await fn(watchDir, watchEnv);
+    } finally {
+      if (temporary) {
+        await git(job.repoPath, ["worktree", "remove", "--force", watchDir]).catch(() => undefined);
+        if (existsSync(watchDir)) await rm(watchDir, { recursive: true, force: true }).catch(() => undefined);
+      }
+    }
+  }
+
+  /** Removes all runner-managed worktrees (kept `item-*` checkouts and reusable `watch` checkout) for a job being deleted. */
+  async cleanupJobWorktrees(job: Job): Promise<void> {
+    const jobDir = path.join(this.worktreeDir, `job-${job.id}`);
+    if (!existsSync(jobDir)) return;
+    const isRepo = job.kind === "agent" && (await isGitRepo(job.repoPath));
+    const entries = await readdir(jobDir).catch(() => [] as string[]);
+    for (const entry of entries) {
+      const subDir = path.join(jobDir, entry);
+      if (isRepo) {
+        await git(job.repoPath, ["worktree", "remove", "--force", subDir]).catch(() => undefined);
+      }
+      await rm(subDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+    if (isRepo) {
+      await git(job.repoPath, ["worktree", "prune"]).catch(() => undefined);
+    }
+    await rm(jobDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+
   private async checkWatch(job: Job): Promise<WatchResult> {
     const result: WatchResult = { runs: [], seen: 0, error: null };
     if (!job.watchCommand) return { ...result, error: "This job has no watch command" };
@@ -603,10 +592,12 @@ export class Runner extends EventEmitter<RunnerEvents> {
     let attempts = 1;
     let durationMs = 0;
     try {
-      const exec = await executeWatchCommand(job.watchCommand, job.repoPath, this.env, {
-        retries: this.watchRetries,
-        retryDelayMs: this.watchRetryDelayMs,
-      });
+      const exec = await this.withWatchCwd(job, (cwd, watchEnv) =>
+        executeWatchCommand(job.watchCommand!, cwd, watchEnv, {
+          retries: this.watchRetries,
+          retryDelayMs: this.watchRetryDelayMs,
+        }),
+      );
       stderr = exec.stderr;
       attempts = exec.attempts;
       durationMs = exec.durationMs;
@@ -796,7 +787,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     let run = queued;
     const job = this.store.getJob(run.jobId);
     const agent = job?.agent ?? this.store.getSettings().defaultAgent;
-    if (job && !run.agentOverride && run.mode !== "ship" && run.mode !== "command" && agent !== run.agent) {
+    if (job && !run.agentOverride && run.mode !== "command" && agent !== run.agent) {
       this.note(run.id, `Agent: ${agent} (the job's agent now; it was ${run.agent} when queued)`);
       run = this.store.updateRun(run.id, { agent });
     }
@@ -882,7 +873,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     let worktree: string | null = null;
     let branch: string | null = null;
     let baseCommit: string | null = null;
-    const resultFile = this.resultPath(run.id);
+    let resultFile: string | null = null;
     const tracker = new LiveTracker("prepare", run.mode === "command" ? "Starting command…" : "Preparing workspace…");
     this.live.set(run.id, tracker);
     try {
@@ -890,16 +881,10 @@ export class Runner extends EventEmitter<RunnerEvents> {
         await this.executeCommand(job, run, active, tracker, () => timeoutError, () => Math.round(timer.elapsedAwakeMs()));
         return;
       }
-      if (run.mode === "ship") {
-        await this.executeReleaseScript(job, run, active, tracker, () => timeoutError, () => Math.round(timer.elapsedAwakeMs()));
-        return;
-      }
       const ask = run.mode === "ask";
       const propose = run.mode === "propose";
       const readOnly = ask || propose;
       const release = run.mode === "release";
-      const staging = run.stage === "staging";
-      const production = run.stage === "production";
       // Every run of an item works in the same place, so the agent's session (kept per directory) carries over.
       // Freeing it first may commit a kept worktree's leftovers, which the base below then includes.
       const dir = path.join(this.worktreeDir, `job-${job.id}`, `item-${run.itemId}`);
@@ -908,7 +893,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       const command = await this.agentCommand(run.agent);
       worktree = dir;
       const previous = run.followUpOf === null || propose ? null : await this.previousRun(run.followUpOf);
-      const head = production ? await this.stagedHead(job, run) : previous ? await this.itemHead(job, previous.run) : null;
+      const head = previous ? await this.itemHead(job, previous.run) : null;
       const base = head ?? (await this.resolveBase(job, run.id));
       baseCommit = base.commit;
       mkdirSync(path.dirname(worktree), { recursive: true });
@@ -922,6 +907,8 @@ export class Runner extends EventEmitter<RunnerEvents> {
         this.store.updateRun(run.id, { branch, worktree, baseCommit });
         this.note(run.id, `Worktree ${worktree} on ${branch} from ${base.label} (${baseCommit.slice(0, 12)})`);
       }
+      await this.ensureGitExclude(job.repoPath, ".pi-jobs-result.json");
+      resultFile = path.join(worktree, ".pi-jobs-result.json");
 
       // Optional worktree bootstrap (`setupCommand`) runs before the agent so dependencies are ready cleanly.
       if (job.setupCommand && !readOnly && !active.stopReason) {
@@ -967,7 +954,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       let exitCode: number | null = null;
       let structuredResult: StructuredRunResult | null = null;
       let agentPhase: RunPhase | null = null;
-      if (!active.stopReason) {
+      if (!active.stopReason && resultFile) {
         rmSync(resultFile, { force: true });
         const session = this.sessionFor(run, command);
         if (session.id) this.store.updateRun(run.id, { sessionId: session.id });
@@ -995,7 +982,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
         this.note(run.id, `Starting ${run.agent}: ${command}${session.id ? ` (${session.resumed ? "resuming" : "new"} session ${session.id})` : ""}`);
         tracker.setPhase(
           "agent",
-          release ? (production ? "Promoting…" : "Releasing…") : propose ? "Reviewing item…" : "Starting agent…",
+          release ? "Releasing…" : propose ? "Reviewing item…" : "Starting agent…",
           protocol === "text" ? "terminal" : "markdown",
         );
         agentPhase = beginPhase("agent");
@@ -1130,22 +1117,17 @@ export class Runner extends EventEmitter<RunnerEvents> {
       // origin, and the job's verify command must pass.
       let releaseError: string | null = null;
       let leftToShip: string[] = [];
-      // A staging release can't be checked against the base branch (it doesn't go there): its report and
-      // verify command decide. A promotion must have put exactly the staged commit on the base branch.
       if (release && exitCode === 0 && !active.stopReason) {
-        releaseError =
-          releaseOutcome(summaryText, structuredResult) ??
-          (production && headCommit !== baseCommit ? "The promotion added commits that staging didn't verify" : null) ??
-          (staging ? null : await this.releasedCheck(job, run.id, baseCommit, production));
+        releaseError = releaseOutcome(summaryText, structuredResult) ?? (await this.releasedCheck(job, run.id, baseCommit));
         if (!releaseError) {
           tracker.setPhase("verify", "Running verify command…", "terminal");
           const verifyPhase = beginPhase("verify");
-          const verified = await this.verify(job, run, active, trusted!, releaseEnv(job, run, production ? baseCommit : headCommit, branch), tracker);
+          const verified = await this.verify(job, run, active, trusted!, releaseEnv(job, run, headCommit, branch), tracker);
           releaseError = verified.error;
           endPhase(verifyPhase, releaseError ? "failed" : "succeeded", releaseError ? 1 : 0, releaseError);
           leftToShip = mergeStillToShip(structuredResult?.stillToShip ?? stillToShip(summaryText), verified.stillToShip);
         }
-      } else if (release && !staging && active.stopReason === "timed_out" && (await this.releasedCheck(job, run.id, baseCommit, production)) === null) {
+      } else if (release && active.stopReason === "timed_out" && (await this.releasedCheck(job, run.id, baseCommit)) === null) {
         // Cut off by its timeout after its result went out: the owner must check before releasing again.
         releaseError = `It timed out, but the item's result is on ${baseBranch(job.baseRef)}: it may have gone out. Check it before releasing again`;
       }
@@ -1179,7 +1161,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
           branch = null;
           this.note(
             run.id,
-            staging ? "It committed nothing new; removed the worktree and branch" : release ? `Everything it committed is on ${job.baseRef}; removed the worktree and branch` : "No changes; removed the worktree and branch",
+            release ? `Everything it committed is on ${job.baseRef}; removed the worktree and branch` : "No changes; removed the worktree and branch",
           );
         } else {
           this.note(run.id, `${commits} commit(s) on ${branch}; removed the worktree`);
@@ -1252,7 +1234,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
         retryable,
       );
       if (finished.status === "succeeded" && finished.mode === "change" && (finished.commits ?? 0) > 0) await this.autoRelease(job, finished);
-      if (finished.status === "succeeded" && release && !staging) {
+      if (finished.status === "succeeded" && release) {
         await this.pruneItemBranches(job, finished);
         this.reverifyPartialForRepo(job.repoPath, finished.id);
       }
@@ -1276,76 +1258,8 @@ export class Runner extends EventEmitter<RunnerEvents> {
       }
     } finally {
       this.live.delete(run.id);
-      rmSync(resultFile, { force: true });
+      if (resultFile) rmSync(resultFile, { force: true });
       timer.clear();
-    }
-  }
-
-  /**
-   * A release by script: the job's ship command in a temporary checkout of the item's newest result, with
-   * what it releases in PI_JOBS_RELEASE_* (and the older PI_JOBS_SHIP_*) variables. It keeps nothing and is never retried by itself.
-   */
-  private async executeReleaseScript(
-    job: Job,
-    run: Run,
-    active: ActiveRun,
-    tracker: LiveTracker,
-    getTimeoutError: () => string | null,
-    getAwakeMs: () => number,
-  ): Promise<void> {
-    let worktree: string | null = null;
-    try {
-      const previous = run.followUpOf === null ? null : this.store.getRun(run.followUpOf);
-      const head = previous ? await this.itemHead(job, previous) : null;
-      if (!head) throw new Error("Nothing to release: this item has no changes");
-      const command = run.instructions ?? "";
-      const dir = path.join(this.worktreeDir, `job-${job.id}`, `item-${run.itemId}`);
-      await this.freeWorktree(job, run.id, dir);
-      const trusted = (await this.resolveBase(job, run.id)).commit;
-      mkdirSync(path.dirname(dir), { recursive: true });
-      await git(job.repoPath, ["worktree", "add", "--detach", dir, head.commit]);
-      worktree = dir;
-      this.store.updateRun(run.id, { worktree, baseCommit: head.commit, headCommit: head.commit, commits: 0 });
-      this.note(run.id, `Checkout ${dir} (discarded after) at ${head.label} (${head.commit.slice(0, 12)})`);
-      let exitCode: number | null = null;
-      if (!active.stopReason) {
-        this.note(run.id, `Starting release script: ${command}`);
-        tracker.setPhase("ship", "Running release script…", "terminal");
-        exitCode = await this.runProcess(run.id, active, ["/bin/sh", "-c", command], dir, releaseEnv(job, run, head.commit, head.branch), { tracker });
-        this.store.updateRun(run.id, { exitCode });
-        this.note(run.id, `Release script exited with ${exitCode === null ? "a signal" : `code ${exitCode}`}`);
-      }
-      // What the script released: the commit it left checked out, which a rebase or version bump moves.
-      const released = exitCode === 0 ? await git(dir, ["rev-parse", "HEAD"]) : head.commit;
-      if (exitCode === 0 && (run.stage === "production" ? job.promoteVerifyCommand : job.verifyCommand)) {
-        tracker.setPhase("verify", "Running verify command…", "terminal");
-      }
-      const verified = exitCode === 0 ? await this.verify(job, run, active, trusted, releaseEnv(job, run, released, head.branch), tracker) : null;
-      const verifyError = verified?.error ?? null;
-      const summaryText = this.readSummary(run.id);
-      const leftToShip = verified ? mergeStillToShip(stillToShip(summaryText), verified.stillToShip) : [];
-      await this.removeWorktree(job, dir);
-      worktree = null;
-      const status: RunStatus = runStatus(active.stopReason, exitCode === 0 && !verifyError);
-      const scriptReason = extractFailureReason(summaryText);
-      const error =
-        active.stopReason === "interrupted"
-          ? INTERRUPTED
-          : status === "timed_out"
-            ? getTimeoutError()
-            : status !== "failed"
-              ? null
-              : (verifyError ??
-                (scriptReason
-                  ? `The release script exited with ${exitCode === null ? "a signal" : `code ${exitCode}`}: ${scriptReason}`
-                  : `The release script exited with ${exitCode === null ? "a signal" : `code ${exitCode}`}`));
-      const finished = this.finish(run.id, { status, worktree: null, error, awakeMs: getAwakeMs(), stillToShip: status === "succeeded" && leftToShip.length > 0 ? leftToShip.join("\n") : null });
-      if (finished.status === "succeeded" && run.stage !== "staging") this.reverifyPartialForRepo(job.repoPath, finished.id);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.note(run.id, `Error: ${message}`);
-      if (worktree) await this.removeWorktree(job, worktree).catch(() => undefined);
-      this.finish(run.id, { status: "failed", worktree: null, awakeMs: getAwakeMs(), error: message.split("\n")[0] ?? message });
     }
   }
 
@@ -1419,12 +1333,27 @@ export class Runner extends EventEmitter<RunnerEvents> {
     return command;
   }
 
+  /** Ensures `pattern` is listed in the repository's untracked `.git/info/exclude` so worktree scratch files stay invisible to git. */
+  private async ensureGitExclude(repoPath: string, pattern: string): Promise<void> {
+    try {
+      const rel = await git(repoPath, ["rev-parse", "--git-path", "info/exclude"]);
+      const excludeFile = path.resolve(repoPath, rel);
+      mkdirSync(path.dirname(excludeFile), { recursive: true });
+      const existing = existsSync(excludeFile) ? readFileSync(excludeFile, "utf8") : "";
+      if (!existing.split("\n").some((line) => line.trim() === pattern)) {
+        const prefix = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
+        appendFileSync(excludeFile, `${prefix}${pattern}\n`);
+      }
+    } catch {
+      // Non-fatal: `rmSync(resultFile)` before checkpoint commit still prevents committing the scratch file.
+    }
+  }
+
   /**
    * Why a release that exited 0 isn't out: the item's result (`commit`) isn't on the job's base branch
    * on origin after a fetch (or locally, for a base that isn't a branch on origin). Null when it is.
-   * `exact` (a promotion) needs that very commit there, not a rebased copy of its changes.
    */
-  private async releasedCheck(job: Job, runId: number, commit: string, exact = false): Promise<string | null> {
+  private async releasedCheck(job: Job, runId: number, commit: string): Promise<string | null> {
     const branch = baseBranch(job.baseRef);
     let target = job.baseRef;
     if (await isFetchableBranch(job.repoPath, job.baseRef)) {
@@ -1435,7 +1364,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
         this.note(runId, `Could not fetch ${branch} to check the release (${(error as Error).message}); using the last fetched tip`);
       }
     }
-    const released = exact ? await isAncestor(job.repoPath, commit, target) : await isReleased(job.repoPath, commit, target);
+    const released = await isReleased(job.repoPath, commit, target);
     this.note(runId, released ? `The item's result is on ${target.replace("refs/remotes/", "")}` : `The item's result (${commit.slice(0, 12)}) is not on ${target.replace("refs/remotes/", "")}`);
     return released ? null : `The item's result isn't on ${target.replace("refs/remotes/", "")}, so it wasn't released`;
   }
@@ -1447,9 +1376,8 @@ export class Runner extends EventEmitter<RunnerEvents> {
   async recheckInterruptedReleases(since: string): Promise<void> {
     for (const run of this.store.interruptedReleases(since)) {
       const job = this.store.getJob(run.jobId);
-      // A staging release doesn't go to the base branch, so git can't tell whether it went out.
-      if (!job || !run.baseCommit || run.stage === "staging") continue;
-      if ((await this.releasedCheck(job, run.id, run.baseCommit, run.stage === "production")) !== null) continue;
+      if (!job || !run.baseCommit) continue;
+      if ((await this.releasedCheck(job, run.id, run.baseCommit)) !== null) continue;
       this.store.updateRun(run.id, {
         error: `${INTERRUPTED}, but the item's result is on ${baseBranch(job.baseRef)}: it may have gone out. Check it before releasing again`,
       });
@@ -1487,7 +1415,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     env: Record<string, string>,
     tracker?: LiveTracker,
   ): Promise<{ error: string | null; stillToShip: string[] }> {
-    const command = run.stage === "production" ? job.promoteVerifyCommand : job.verifyCommand;
+    const command = job.verifyCommand;
     if (!command || active.stopReason) return { error: null, stillToShip: [] };
     const dir = path.join(this.worktreeDir, `job-${job.id}`, `verify-${run.id}`);
     await git(job.repoPath, ["worktree", "remove", "--force", dir]).catch(() => undefined);
@@ -1516,7 +1444,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
    * fully released directly without running a command.
    */
   async reverify(run: Run, options: { triggerRunId?: number; manual?: boolean } = {}): Promise<ReverifyResult> {
-    if (!RELEASE_MODES.includes(run.mode) || run.status !== "succeeded" || run.stage === "staging") {
+    if (!RELEASE_MODES.includes(run.mode) || run.status !== "succeeded") {
       throw new ReleaseRefusedError("Only a succeeded release can be re-verified");
     }
     if (options.manual) {
@@ -1531,7 +1459,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       return result;
     }
     const job = this.store.getJob(run.jobId);
-    const command = run.stage === "production" ? job?.promoteVerifyCommand : job?.verifyCommand;
+    const command = job?.verifyCommand;
     if (!job || !command) throw new ReleaseRefusedError("This job has no verify command; mark it released directly instead");
     const running = this.reverifying.get(run.id);
     if (running) return running;
@@ -1609,7 +1537,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       if (partial.id === triggerRunId) return false;
       const job = this.store.getJob(partial.jobId);
       if (!job || path.resolve(job.repoPath) !== targetRepo) return false;
-      return Boolean(partial.stage === "production" ? job.promoteVerifyCommand : job.verifyCommand);
+      return Boolean(job.verifyCommand);
     });
     if (matches.length === 0) return;
     const task = (async () => {
@@ -1634,7 +1562,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
    * proposal or a triage note waiting for the owner).
    */
   private async autoRelease(job: Job, run: Run): Promise<void> {
-    if (!job.autoRelease || !job.enabled || (!job.releaseInstructions && !job.shipCommand)) return;
+    if (!job.autoRelease || !job.enabled || !job.releaseInstructions) return;
     const blocker = autoReleaseBlocker(job, run);
     if (blocker) {
       const note = `Not released automatically: ${blocker}`;
@@ -1659,22 +1587,6 @@ export class Runner extends EventEmitter<RunnerEvents> {
     if (!run) return null;
     const output = agentOutput(await readFile(this.logPath(id), "utf8").catch(() => ""));
     return { run, output: output.length > MAX_PREVIOUS_OUTPUT ? `[earlier output omitted]\n${output.slice(-MAX_PREVIOUS_OUTPUT)}` : output };
-  }
-
-  /**
-   * Where a promotion starts: exactly the commit the item's staging release left. Refused when another
-   * item's staging release ran since (it was queued first, say), as that replaced this one on staging.
-   */
-  private async stagedHead(job: Job, run: Run): Promise<{ commit: string; label: string; branch: string | null }> {
-    if (!job.promoteInstructions) throw new Error("The job no longer promotes: release the item again");
-    const staged = promotableStage(this.store.itemRuns(run.itemId));
-    if (!staged?.headCommit) throw new Error("The item has no staging release to promote");
-    const replaced = this.stagingReplaced(job, staged);
-    if (replaced) throw new Error(replaced);
-    if (!(await resolvesToCommit(job.repoPath, staged.headCommit))) {
-      throw new Error(`Run #${staged.id}'s staged commit (${staged.headCommit.slice(0, 12)}) is no longer in the repository`);
-    }
-    return { commit: staged.headCommit, label: `run #${staged.id}`, branch: null };
   }
 
   /**
@@ -1993,23 +1905,19 @@ export class Runner extends EventEmitter<RunnerEvents> {
       ["setupCommand", job.setupCommand],
       ["checkCommand", job.checkCommand],
       ["watchCommand", job.watchCommand],
-      ["shipCommand", job.shipCommand],
       ["verifyCommand", job.verifyCommand],
-      ["promoteVerifyCommand", job.promoteVerifyCommand],
     ];
     const syntaxFailures: string[] = [];
     for (const [field, cmd] of shellFields) {
       const err = shellSyntaxError(cmd);
       if (err) syntaxFailures.push(`${field}: ${err}`);
     }
-      const driftWarnings = jobConsistencyWarnings({
-        kind: job.kind,
-        prompt: job.prompt,
-        watchCommand: job.watchCommand,
-        checkCommand: job.checkCommand,
-        releaseInstructions: job.releaseInstructions,
-        webhookEnabled: job.webhookEnabled ?? Boolean(job.webhookToken),
-      });
+    const driftWarnings = jobConsistencyWarnings({
+      kind: job.kind,
+      prompt: job.prompt,
+      watchCommand: job.watchCommand,
+      webhookEnabled: job.webhookEnabled ?? Boolean(job.webhookToken),
+    });
     warnings.push(...driftWarnings);
     steps.push({
       name: "consistency",
@@ -2024,10 +1932,12 @@ export class Runner extends EventEmitter<RunnerEvents> {
     });
 
     if (job.watchCommand && options.checkWatch !== false && repoOk) {
-      const exec = await executeWatchCommand(job.watchCommand, job.repoPath, this.env, {
-        retries: 0,
-        timeoutMs: Math.min(WATCH_TIMEOUT_MS, 30_000),
-      });
+      const exec = await this.withWatchCwd(job, (cwd, watchEnv) =>
+        executeWatchCommand(job.watchCommand!, cwd, watchEnv, {
+          retries: 0,
+          timeoutMs: Math.min(WATCH_TIMEOUT_MS, 30_000),
+        }),
+      );
       if (!exec.ok) {
         steps.push({
           name: "watch",
@@ -2160,9 +2070,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
           ["setupCommand", job.setupCommand],
           ["checkCommand", job.checkCommand],
           ["watchCommand", job.watchCommand],
-          ["shipCommand", job.shipCommand],
           ["verifyCommand", job.verifyCommand],
-          ["promoteVerifyCommand", job.promoteVerifyCommand],
         ] as const) {
           const syn = shellSyntaxError(cmd);
           if (syn) errors.push(`${field} syntax error: ${syn}`);
@@ -2172,8 +2080,6 @@ export class Runner extends EventEmitter<RunnerEvents> {
             kind: job.kind,
             prompt: job.prompt,
             watchCommand: job.watchCommand,
-            checkCommand: job.checkCommand,
-            releaseInstructions: job.releaseInstructions,
             webhookEnabled: job.webhookToken !== null,
           }),
         );

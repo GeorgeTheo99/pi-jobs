@@ -7,6 +7,7 @@ const execFileP = promisify(execFile);
 
 /** Session-scoped variables that leak in when the server is started from inside an agent session. */
 export const SESSION_ENV = [
+  "PI_JOBS_TOKEN",
   "PI_SESSION_FILE",
   "PI_SESSION_ID",
   "PI_CODING_AGENT",

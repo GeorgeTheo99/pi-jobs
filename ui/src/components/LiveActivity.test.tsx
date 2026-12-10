@@ -18,7 +18,6 @@ const baseRun: Run = {
   followUpOf: null,
   instructions: null,
   mode: "change",
-  stage: null,
   itemId: 83,
   sessionId: "s1",
   summary: null,

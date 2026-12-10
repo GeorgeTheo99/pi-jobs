@@ -257,7 +257,7 @@ test("a close_items card says what each item is, and refuses items still going o
   const proposal = finish({ status: "succeeded", summary: "Verdict: needs the owner's decision" });
   const timedOut = finish({ status: "timed_out" });
   const released = finish({ status: "succeeded", commits: 1, headCommit: "b".repeat(40) });
-  app.store.updateRun(app.store.createRelease(released, "pi", "Release it", "release").id, { status: "failed" });
+  app.store.updateRun(app.store.createRelease(released, "pi", "Release it").id, { status: "failed" });
   const going = app.store.createRun(job.id, "watch", "pi", null, "awaiting_approval");
 
   const chat = await app.call("POST", "/api/chats", {
@@ -418,6 +418,8 @@ test("with Pi, a chat's turns continue one session and are told what became of t
   const second = readFileSync(path.join(app.chats.chatDir(chat.id), "prompt-2.txt"), "utf8");
   assert.match(second, /Continuing pi-jobs chat #\d+/);
   assert.doesNotMatch(second, /The conversation so far/);
+  assert.match(second, /pi-jobs delta since last turn/);
+  assert.doesNotMatch(second, /"agents":/, "resumed Pi turns send compact state delta instead of re-dumping full settings and jobs");
   assert.match(second, /What happened to the actions you proposed in your last reply:\n- Pause job #\d+ "Paused soon": dismissed by the owner/);
 });
 
@@ -544,6 +546,9 @@ test("chat action pre-validation catches field limits early and applied actions 
   const triageState = state.jobs.find((j: { id: number }) => j.id === agentJob.id);
   assert.equal(triageState.proposeBeforeApproval, true);
   assert.equal("verifyCommand" in triageState, true);
+  assert.equal("prompt" in triageState, false, "non-focused jobs omit full prompt text in turn-1 index");
+  const focusedState = state.jobs.find((j: { id: number }) => j.id === job.id);
+  assert.equal("command" in focusedState, true, "focused job retains full command/prompt details");
 
   // Applying update_job + run_job records structured IDs and links the job and run back to the chat.
   const url = (index: number) => `/api/chats/${created.json.id}/turns/${turn.id}/actions/${index}`;

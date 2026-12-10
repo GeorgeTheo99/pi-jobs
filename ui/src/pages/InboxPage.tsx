@@ -151,14 +151,11 @@ export function InboxPage() {
         title="Inbox"
         meta={
           watchJobs.length > 0
-            ? `Reports from ${watchJobs.length} watch${watchJobs.length === 1 ? "" : "es"}${lastCheck ? ` · checked ${relativeTime(lastCheck, now)}` : ""}`
-            : "Work from your jobs, grouped by what each run was for."
+            ? `${watchJobs.length} active watch${watchJobs.length === 1 ? "" : "es"}${lastCheck ? ` · checked ${relativeTime(lastCheck, now)}` : ""}`
+            : undefined
         }
         actions={
           <>
-            <Link to="/runs" className="btn btn-ghost">
-              All runs
-            </Link>
             <button type="button" className="btn btn-ghost" aria-pressed={chat.open} onClick={() => chat.setOpen(!chat.open)}>
               <MessagesSquare aria-hidden className="size-3.5" />
               Ask about it
@@ -292,7 +289,14 @@ export function InboxPage() {
             )}
             {running.length > 0 && <ItemSection title="In progress" items={running} jobs={jobs} />}
             {recent.length > 0 && (
-              <Section title="Recent">
+              <Section
+                title="Recent"
+                aside={
+                  <Link to="/runs" className="text-[12px] font-semibold text-fog hover:text-bone">
+                    All runs →
+                  </Link>
+                }
+              >
                 <ItemList items={showAll ? recent : recent.slice(0, RECENT_LIMIT)} jobs={jobs} />
                 {recent.length > RECENT_LIMIT && !showAll && (
                   <button type="button" className="btn btn-ghost justify-self-start" onClick={() => setShowAll(true)}>
