@@ -17,7 +17,7 @@ import { MAX_INSTRUCTIONS } from "./validate.ts";
 
 /** An API request, made in-process through the app's routes. */
 export interface ApiCall {
-  method: "POST" | "PUT" | "DELETE";
+  method: "POST" | "PUT" | "PATCH" | "DELETE";
   path: string;
   body?: Record<string, unknown>;
 }
@@ -416,6 +416,17 @@ function sessionDirs(args: Record<string, unknown>): string[] {
   return dirs;
 }
 
+function optionalRunAgent(args: Record<string, unknown>, job: Job | null, store: Store): string | undefined {
+  if (args.agent === undefined || args.agent === null) return undefined;
+  if (job?.kind === "command") throw new ActionError("Command jobs don't use an agent");
+  const settings = store.getSettings();
+  const value = typeof args.agent === "string" ? args.agent.trim() : "";
+  if (!value || agentCommand(settings.agents, value) === null) {
+    throw new ActionError(`Choose one of ${Object.keys(settings.agents).join(", ")}, "pi:<model alias>", or omit agent for the default`);
+  }
+  return value;
+}
+
 const DEFINITIONS: Record<string, Definition> = {
   create_job: {
     help: `create_job {"job": {name, repoPath, prompt, ...optional job fields}, "checkWatchAfter"?: true, "runAfter"?: true}: a new agent job; or {"job": {name, "kind": "command", repoPath (any directory), command (a shell command), ...}} for a job that runs the command on its triggers without an agent (no baseRef, prompt, agent, setupCommand, checkCommand, checkTimeoutMinutes, watchCommand, pushBranch or release fields; it has no follow-ups). Pass "checkWatchAfter": true (for a watch job) or "runAfter": true (for a non-payload job) when the owner asks to create and run it immediately. Job fields: ${JOB_FIELDS.join(", ")}.`,
@@ -507,9 +518,10 @@ const DEFINITIONS: Record<string, Definition> = {
     outcome: (_response, args) => ({ text: `Deleted job #${String(args.jobId)}` }),
   },
   run_job: {
-    help: `run_job {"jobId", "payload"?, "allowEmptyPayload"?: true}: Run now (for watch jobs, prefer check_watch; if the job uses {{payload}}, pass payload or allowEmptyPayload: true).`,
+    help: `run_job {"jobId", "payload"?, "allowEmptyPayload"?: true, "agent"?}: Run now (optionally overriding "agent" for this run; for watch jobs, prefer check_watch; if the job uses {{payload}}, pass payload or allowEmptyPayload: true).`,
     plan(args, store) {
       const job = findJob(args, store);
+      const agent = optionalRunAgent(args, job, store);
       const hasPayload = args.payload !== undefined && args.payload !== null && String(args.payload).trim() !== "";
       const allowEmpty = boolArg(args, "allowEmptyPayload", false);
       if (!hasPayload && !allowEmpty && job.kind === "agent" && (job.watchCommand || job.prompt.includes("{{payload}}"))) {
@@ -520,17 +532,23 @@ const DEFINITIONS: Record<string, Definition> = {
         );
       }
       const changes: ChatAction["changes"] = [];
+      if (agent) changes.push({ field: "agent", before: job.agent ?? store.getSettings().defaultAgent, after: agent });
       if (hasPayload) changes.push({ field: "payload", before: null, after: typeof args.payload === "string" ? args.payload : JSON.stringify(args.payload) });
-      return { title: `Run ${label(job)} now`, changes, risky: false, basis: null };
+      return { title: `Run ${label(job)} now${agent ? ` with ${agent}` : ""}`, changes, risky: false, basis: null };
     },
-    request: (args, store) => ({
-      method: "POST",
-      path: `/api/jobs/${findJob(args, store).id}/run`,
-      body: {
-        ...(args.payload !== undefined ? { payload: args.payload } : {}),
-        ...(args.allowEmptyPayload === true ? { allowEmptyPayload: true } : {}),
-      },
-    }),
+    request: (args, store) => {
+      const job = findJob(args, store);
+      const agent = optionalRunAgent(args, job, store);
+      return {
+        method: "POST",
+        path: `/api/jobs/${job.id}/run`,
+        body: {
+          ...(args.payload !== undefined ? { payload: args.payload } : {}),
+          ...(args.allowEmptyPayload === true ? { allowEmptyPayload: true } : {}),
+          ...(agent ? { agent } : {}),
+        },
+      };
+    },
     outcome: (response) => {
       const run = response as Run;
       return { text: `Started run #${run.id}`, runId: run.id, jobId: run.jobId };
@@ -557,28 +575,41 @@ const DEFINITIONS: Record<string, Definition> = {
     outcome: (response) => ({ text: "Replaced the webhook token (shown once on this card)", secret: (response as Job).webhookToken ?? undefined }),
   },
   follow_up: {
-    help: `follow_up {"runId", "instructions", "mode"?: "ask"}: continue an item (any of its runs) with a message, as the owner would: its agent answers a question or makes the changes asked for. "mode": "ask" keeps it to an answer, with no changes.`,
+    help: `follow_up {"runId", "instructions", "mode"?: "ask", "agent"?}: continue an item (any of its runs) with a message, as the owner would: its agent answers a question or makes the changes asked for (optionally overriding "agent" for this run). "mode": "ask" keeps it to an answer, with no changes.`,
     plan(args, store) {
       const run = findRun(args, store);
       const job = store.getJob(run.jobId);
       if (job?.kind === "command" || run.mode === "command") throw new ActionError("A command job's runs have no agent to follow up with");
+      const agent = optionalRunAgent(args, job, store);
       if (typeof args.instructions !== "string" || !args.instructions.trim()) throw new ActionError("instructions must say what the agent should do");
       if (args.instructions.trim().length > MAX_INSTRUCTIONS) {
         throw new ActionError(`instructions: Keep it under ${MAX_INSTRUCTIONS.toLocaleString("en-US")} characters`);
       }
       const mode = args.mode ?? "change";
       if (mode !== "change" && mode !== "ask") throw new ActionError('mode must be "change" or "ask"');
+      const latest = store.itemRuns(run.itemId).at(-1)!;
+      const beforeAgent = latest.agentOverride ? latest.agent : (job?.agent ?? store.getSettings().defaultAgent);
       return {
-        title: `${mode === "ask" ? "Ask about" : "Message"} ${runLabel(run, store)}'s item`,
-        changes: [{ field: "instructions", before: null, after: args.instructions.trim() }],
+        title: `${mode === "ask" ? "Ask about" : "Message"} ${runLabel(run, store)}'s item${agent ? ` with ${agent}` : ""}`,
+        changes: [
+          ...(agent ? [{ field: "agent", before: beforeAgent, after: agent }] : []),
+          { field: "instructions", before: null, after: args.instructions.trim() },
+        ],
         risky: false,
         basis: null,
       };
     },
     request(args, store) {
       // The item's newest run, which the UI's composer follows up on too.
-      const latest = store.itemRuns(findRun(args, store).itemId).at(-1)!;
-      return { method: "POST", path: `/api/runs/${latest.id}/follow-up`, body: { instructions: args.instructions, mode: args.mode ?? "change" } };
+      const run = findRun(args, store);
+      const job = store.getJob(run.jobId);
+      const agent = optionalRunAgent(args, job, store);
+      const latest = store.itemRuns(run.itemId).at(-1)!;
+      return {
+        method: "POST",
+        path: `/api/runs/${latest.id}/follow-up`,
+        body: { instructions: args.instructions, mode: args.mode ?? "change", ...(agent ? { agent } : {}) },
+      };
     },
     outcome: (response) => {
       const run = response as Run;
@@ -586,13 +617,38 @@ const DEFINITIONS: Record<string, Definition> = {
     },
   },
   approve_run: {
-    help: `approve_run {"runId"}: approve a run waiting for approval.`,
+    help: `approve_run {"runId", "instructions"?, "agent"?}: approve a run waiting for approval (optionally passing "instructions" as a start note or overriding "agent" for this run, e.g. "pi:agy neon").`,
     plan(args, store) {
       const run = findRun(args, store);
       if (run.status !== "awaiting_approval") throw new ActionError(`Run #${run.id} isn't waiting for approval (it is ${run.status})`);
-      return { title: `Approve ${runLabel(run, store)}`, changes: [], risky: false, basis: null };
+      const job = store.getJob(run.jobId);
+      const agent = optionalRunAgent(args, job, store);
+      let note: string | undefined;
+      if (args.instructions !== undefined && args.instructions !== null) {
+        if (typeof args.instructions !== "string") throw new ActionError("instructions must be a string");
+        if (args.instructions.trim().length > MAX_INSTRUCTIONS) {
+          throw new ActionError(`instructions: Keep it under ${MAX_INSTRUCTIONS.toLocaleString("en-US")} characters`);
+        }
+        note = args.instructions.trim() || undefined;
+      }
+      const beforeAgent = run.agentOverride ? run.agent : (job?.agent ?? store.getSettings().defaultAgent);
+      const changes: ChatAction["changes"] = [
+        ...(agent ? [{ field: "agent", before: beforeAgent, after: agent }] : []),
+        ...(note ? [{ field: "instructions", before: null, after: note }] : []),
+      ];
+      return { title: `Approve ${runLabel(run, store)}${agent ? ` with ${agent}` : ""}`, changes, risky: false, basis: null };
     },
-    request: (args, store) => ({ method: "POST", path: `/api/runs/${findRun(args, store).id}/approve` }),
+    request: (args, store) => {
+      const run = findRun(args, store);
+      const job = store.getJob(run.jobId);
+      const agent = optionalRunAgent(args, job, store);
+      const note = typeof args.instructions === "string" && args.instructions.trim() ? args.instructions.trim() : undefined;
+      return {
+        method: "POST",
+        path: `/api/runs/${run.id}/approve`,
+        ...(agent || note ? { body: { ...(note ? { instructions: note } : {}), ...(agent ? { agent } : {}) } } : {}),
+      };
+    },
     outcome: (response) => {
       const run = response as Run;
       return { text: `Approved run #${run.id}`, runId: run.id, jobId: run.jobId };

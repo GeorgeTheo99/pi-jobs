@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { Layout } from "@/components/Layout";
-import { api, type ChatWithTurns } from "@/lib/api";
+import { ApiError, api, type ChatWithTurns } from "@/lib/api";
 import { resetChatStateForTests, setChatScroll } from "@/lib/chatState";
 import { ChatPage, ChatsPage } from "./ChatPage";
 
@@ -312,4 +312,123 @@ test("directory chats show their folder in Recent chats and confirm that files s
   await screen.findByText("/Users/me/local_code/demo");
   fireEvent.click(screen.getByRole("button", { name: /Delete/ }));
   expect(confirm).toHaveBeenCalledWith("Delete this chat? Files in the granted folders stay untouched.");
+});
+
+test("starts a run-scoped chat with folder access and two-word Pi Antigravity alias pi:agy neon, and surfaces specific agent errors", async () => {
+  vi.spyOn(api, "piModels").mockResolvedValue({
+    models: [
+      { alias: "agy neon", aliases: [], name: "Gemini 4 Neon · Google Antigravity (agy)", group: "direct", default: false },
+    ],
+    error: null,
+  });
+  vi.spyOn(api, "run").mockResolvedValue({
+    id: 82,
+    jobId: 7,
+    trigger: "watch",
+    status: "succeeded",
+    agent: "pi:claude",
+    payload: null,
+    attempt: 1,
+    retryOf: null,
+    notBefore: null,
+    followUpOf: 81,
+    instructions: null,
+    mode: "propose",
+    stage: null,
+    itemId: 81,
+    sessionId: null,
+    repliedAt: null,
+    closedAt: null,
+    branch: null,
+    worktree: null,
+    baseCommit: null,
+    headCommit: null,
+    commits: 0,
+    exitCode: 0,
+    checkStatus: null,
+    pushedTo: null,
+    stillToShip: null,
+    error: null,
+    createdAt: "2026-12-10T06:11:43.952Z",
+    startedAt: "2026-12-10T06:11:44.000Z",
+    finishedAt: "2026-12-10T06:12:00.000Z",
+  });
+  vi.spyOn(api, "job").mockResolvedValue({
+    id: 7,
+    name: "Support triage (Home Server)",
+    kind: "agent",
+    repoPath: "/Users/me/local_code/home-server",
+    baseRef: "main",
+    prompt: "Triage",
+    command: null,
+    agent: "pi:claude",
+    schedule: null,
+    webhookToken: null,
+    timeoutMinutes: 60,
+    checkCommand: null,
+    pushBranch: false,
+    catchUp: true,
+    retries: 2,
+    watchCommand: null,
+    watchCheckedAt: null,
+    watchError: null,
+    approveRuns: true,
+    proposeBeforeApproval: true,
+    shipCommand: null,
+    releaseInstructions: null,
+    verifyCommand: null,
+    promoteInstructions: null,
+    promoteVerifyCommand: null,
+    autoRelease: false,
+    enabled: true,
+    lastFiredAt: null,
+    effectiveAgent: "pi:claude",
+    nextRunAt: null,
+    lastRun: null,
+    webhookPath: "/api/hooks/7",
+    createdAt: "2026-12-01T00:00:00.000Z",
+    updatedAt: "2026-12-01T00:00:00.000Z",
+  });
+
+  const agyChat = sampleChat({
+    id: 88,
+    title: "lets resolve it",
+    runId: 82,
+    mode: "manage",
+    cwd: "/Users/me/local_code/home-server",
+    allowedDirs: ["/Users/me/local_code/home-server"],
+    agent: "pi:agy neon",
+  });
+  const createChat = vi
+    .spyOn(api, "createChat")
+    .mockRejectedValueOnce(new ApiError(400, "Fix the highlighted fields", { agent: 'Pi has no model alias "agy gone"' }))
+    .mockResolvedValueOnce(agyChat);
+  vi.spyOn(api, "chat").mockResolvedValue(agyChat);
+
+  const { router } = renderApp(["/chats?runId=82"]);
+  const allowBtn = await screen.findByRole("button", { name: /Allow home-server/ });
+  fireEvent.click(allowBtn);
+
+  const agentSelect = await screen.findByRole("combobox", { name: "Agent" });
+  expect(await screen.findByRole("option", { name: /Pi · agy neon/ })).toBeTruthy();
+  fireEvent.change(agentSelect, { target: { value: "pi:agy neon" } });
+
+  const box = screen.getByRole("textbox", { name: "Message" });
+  fireEvent.change(box, { target: { value: "lets resolve it" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+  // First attempt tests field-level error highlighting instead of an opaque message.
+  expect((await screen.findAllByText(/Pi has no model alias "agy gone"/)).length).toBeGreaterThan(0);
+  expect(agentSelect.getAttribute("aria-invalid")).toBe("true");
+
+  // Second attempt succeeds with runId + mounted folder + pi:agy neon.
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  await waitFor(() =>
+    expect(createChat).toHaveBeenLastCalledWith("lets resolve it", {
+      runId: 82,
+      allowedDirs: ["/Users/me/local_code/home-server"],
+      agent: "pi:agy neon",
+    }),
+  );
+  await waitFor(() => expect(router.state.location.pathname).toBe("/chats/88"));
 });

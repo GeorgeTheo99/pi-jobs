@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { ActionCard } from "@/components/ActionCard";
 import { Markdown } from "@/components/Markdown";
 import { ErrorNote } from "@/components/ui";
-import { agentLabel, api, type ChatAction, type ChatTurn, type ChatWithTurns } from "@/lib/api";
+import { ApiError, agentLabel, api, type ChatAction, type ChatTurn, type ChatWithTurns } from "@/lib/api";
 import { getChatDraft, setChatDraft } from "@/lib/chatState";
 import { duration, relativeTime } from "@/lib/format";
 import { actionRunIds } from "@/lib/inbox";
@@ -53,7 +53,12 @@ export function ChatComposer({
       await onSend(message);
       updateText("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (err instanceof ApiError) {
+        const details = Object.values(err.fields).filter(Boolean);
+        setError(err.fields.message ?? (details.length > 0 && err.message === "Fix the highlighted fields" ? details.join("; ") : err.message));
+      } else {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
       setSending(false);
     }

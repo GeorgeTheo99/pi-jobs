@@ -9,8 +9,8 @@ export type BuiltinAgentId = (typeof BUILTIN_AGENT_IDS)[number];
 export type AgentId = string;
 /** Names for agents added in Settings: lowercase letters, digits and dashes, like a command name. */
 export const AGENT_ID_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
-/** Pi on one of its launcher's model aliases (`pi models`): "pi:<alias>" runs the pi agent as `pi <alias> …`. */
-export const PI_MODEL_AGENT_PATTERN = /^pi:([a-z0-9][a-z0-9._-]{0,63})$/;
+/** Pi on one of its launcher's model aliases (`pi models`): "pi:<alias>" runs the pi agent as `pi <alias> …` (including two-word aliases such as `pi:agy neon`). */
+export const PI_MODEL_AGENT_PATTERN = /^pi:([a-z0-9][a-z0-9._-]{0,63}(?: [a-z0-9][a-z0-9._-]{0,63})?)$/;
 
 /** The model alias of a "pi:<alias>" agent, or null for any other agent. */
 export function piModelOf(agent: AgentId): string | null {
@@ -55,7 +55,7 @@ export function agentCommand(agents: Record<AgentId, { command: string }>, id: A
   if (!model || !pi) return null;
   const args = splitCommand(pi);
   const index = args.indexOf(commandProgram(args));
-  return [...args.slice(0, index + 1), model, ...args.slice(index + 1)].map(quoteArg).join(" ");
+  return [...args.slice(0, index + 1), ...model.split(" "), ...args.slice(index + 1)].map(quoteArg).join(" ");
 }
 
 /** Quotes an argument for splitCommand, leaving plain words and the prompt token as they are. */
@@ -140,16 +140,24 @@ export function supportsSessions(command: string): boolean {
 
 /**
  * Adds the session to an agent's argv when the agent supports sessions: right after the program, or
- * after `pi`'s first argument when that is a word rather than an option, since Pi's launcher reads a
- * model alias (`pi claude -p …`) only as the first argument.
+ * after `pi`'s model alias words when present (`pi claude -p …`, `pi agy neon -p …`), since Pi's
+ * launcher reads the alias and its selector before Pi options.
  */
 export function withSession(argv: string[], sessionId: string | null): string[] {
   if (!sessionId) return argv;
   const program = commandProgram(argv);
   if (!isPiProgram(program)) return argv;
   let index = argv.indexOf(program);
-  const next = argv[index + 1];
-  if (path.basename(program) === "pi" && next !== undefined && !next.startsWith("-")) index++;
+  if (path.basename(program) === "pi") {
+    const first = argv[index + 1];
+    if (first !== undefined && !first.startsWith("-")) {
+      index++;
+      const second = argv[index + 1];
+      if (first === "agy" && second !== undefined && !second.startsWith("-") && index + 1 < argv.length - 1) {
+        index++;
+      }
+    }
+  }
   return [...argv.slice(0, index + 1), "--session-id", sessionId, ...argv.slice(index + 1)];
 }
 

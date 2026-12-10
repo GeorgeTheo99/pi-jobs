@@ -18,7 +18,14 @@ export function RunDetails({ run, job }: { run: Run; job: Job | null }) {
         ? `${run.mode === "ask" ? "Question" : run.mode === "propose" ? "Proposal" : run.stage === "production" ? "Promotion" : run.mode === "ship" || run.mode === "release" ? "Release" : "Message"} after #${run.followUpOf}`
         : `${TRIGGER_LABELS[run.trigger]}${run.caughtUp ? " (caught up)" : ""}`,
     ],
-    ["Agent", run.mode === "ship" ? "None (release script)" : run.mode === "command" ? "None (command job)" : agentLabel(run.agent)],
+    [
+      "Agent",
+      run.mode === "ship"
+        ? "None (release script)"
+        : run.mode === "command"
+          ? "None (command job)"
+          : agentLabel(run.status === "awaiting_approval" && !run.agentOverride ? (job?.effectiveAgent ?? run.agent) : run.agent),
+    ],
     ["Started by", run.requestedBy === "autoRelease" ? "Release automatically" : (run.requestedBy ?? (run.followUpOf === null && run.trigger !== "manual" ? `Its ${TRIGGER_LABELS[run.trigger].toLowerCase()}` : "—"))],
     ...(run.scheduledFor ? [["Scheduled for", dateTime(run.scheduledFor)] as [string, ReactNode]] : []),
     ["Created", dateTime(run.createdAt)],

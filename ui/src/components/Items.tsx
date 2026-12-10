@@ -227,7 +227,7 @@ export function WaitingCard({ item, job, onChanged, selection }: { item: Item; j
               ? "The job is paused. Resume it to start."
               : run.mode === "command"
                 ? `Command in ${job ? repoName(job.repoPath) : "its directory"}`
-                : `${agentLabel(job?.effectiveAgent ?? run.agent)} on ${job ? repoName(job.repoPath) : "the repository"}`
+                : `${agentLabel(run.agentOverride ? run.agent : (job?.effectiveAgent ?? run.agent))} on ${job ? repoName(job.repoPath) : "the repository"}`
             : failedRelease
               ? "The release didn't finish: check what it did before releasing again"
               : WAITING_NOTES[item.state]}

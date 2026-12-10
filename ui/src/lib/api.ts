@@ -85,8 +85,8 @@ export const isReleaseMode = (mode: RunMode) => mode === "ship" || mode === "rel
 export type RunStatus = "awaiting_approval" | "queued" | "running" | "succeeded" | "failed" | "canceled" | "timed_out";
 
 const BUILTIN_LABELS: Record<string, string> = { pi: "Pi", claude: "Claude Code", codex: "Codex" };
-/** The model alias of a "pi:<alias>" agent (Pi on one of its launcher's models), or null. */
-export const piModelOf = (id: AgentId): string | null => /^pi:([a-z0-9][a-z0-9._-]{0,63})$/.exec(id)?.[1] ?? null;
+/** The model alias of a "pi:<alias>" agent (Pi on one of its launcher's models, including two-word aliases like "pi:agy neon"), or null. */
+export const piModelOf = (id: AgentId): string | null => /^pi:([a-z0-9][a-z0-9._-]{0,63}(?: [a-z0-9][a-z0-9._-]{0,63})?)$/.exec(id)?.[1] ?? null;
 /** The agent in Settings an agent runs as: "pi" for "pi:<alias>", otherwise itself. */
 export const settingsAgentOf = (id: AgentId): AgentId => (piModelOf(id) ? "pi" : id);
 /** A built-in agent's label, Pi with its model, or an added agent's name. */
@@ -154,6 +154,8 @@ export interface Run {
   trigger: Trigger;
   status: RunStatus;
   agent: AgentId;
+  /** True when the owner explicitly chose an agent/model for this run, overriding the job's agent. */
+  agentOverride?: boolean;
   payload: string | null;
   /** 1 for the first try; retries count up from there. */
   attempt: number;
@@ -506,7 +508,7 @@ export const AUTH_REQUIRED_EVENT = "pi-jobs:auth-required";
 export const CHANGED_EVENT = "pi-jobs:changed";
 
 export const tokenStore = {
-  get: () => localStorage.getItem(TOKEN_KEY),
+  get: () => (typeof localStorage?.getItem === "function" ? localStorage.getItem(TOKEN_KEY) : null),
   set: (token: string) => localStorage.setItem(TOKEN_KEY, token),
   clear: () => localStorage.removeItem(TOKEN_KEY),
 };
@@ -557,7 +559,7 @@ export const api = {
   /** Changes only the given fields. */
   patchJob: (id: number, changes: Partial<JobDraft>) => request<Job>("PATCH", `/api/jobs/${id}`, changes),
   deleteJob: (id: number) => request<{ ok: true }>("DELETE", `/api/jobs/${id}`),
-  runJob: (id: number, options?: { payload?: string; allowEmptyPayload?: boolean }) =>
+  runJob: (id: number, options?: { payload?: string; allowEmptyPayload?: boolean; agent?: AgentId }) =>
     request<Run>("POST", `/api/jobs/${id}/run`, options ?? {}),
   checkWatch: (id: number) => request<WatchResult>("POST", `/api/jobs/${id}/watch`),
   jobWatches: (id: number, includeLog = false) =>
@@ -572,11 +574,16 @@ export const api = {
   run: (id: number) => request<Run>("GET", `/api/runs/${id}`),
   log: (id: number, offset: number) => request<LogChunk>("GET", `/api/runs/${id}/log?offset=${offset}`),
   cancelRun: (id: number) => request<Run>("POST", `/api/runs/${id}/cancel`),
-  approveRun: (id: number, instructions?: string) =>
-    request<Run>("POST", `/api/runs/${id}/approve`, instructions?.trim() ? { instructions: instructions.trim() } : {}),
-  proposeRun: (id: number) => request<Run>("POST", `/api/runs/${id}/propose`),
-  followUp: (id: number, instructions: string, mode: RunMode = "change") =>
-    request<Run>("POST", `/api/runs/${id}/follow-up`, { instructions, mode }),
+  setRunAgent: (id: number, agent: AgentId | null) => request<Run>("PATCH", `/api/runs/${id}`, { agent }),
+  approveRun: (id: number, instructions?: string, agent?: AgentId | null) =>
+    request<Run>("POST", `/api/runs/${id}/approve`, {
+      ...(instructions?.trim() ? { instructions: instructions.trim() } : {}),
+      ...(agent !== undefined ? { agent } : {}),
+    }),
+  proposeRun: (id: number, agent?: AgentId | null) =>
+    request<Run>("POST", `/api/runs/${id}/propose`, agent !== undefined ? { agent } : {}),
+  followUp: (id: number, instructions: string, mode: RunMode = "change", agent?: AgentId | null) =>
+    request<Run>("POST", `/api/runs/${id}/follow-up`, { instructions, mode, ...(agent !== undefined ? { agent } : {}) }),
   /** Releases the run's item: the job's agent by its release instructions, or its release script. */
   release: (id: number, expectedHead?: string) => request<Run>("POST", `/api/runs/${id}/release`, expectedHead ? { expectedHead } : {}),
   /** What releasing the run's item would release, for the confirmation. */

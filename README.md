@@ -148,16 +148,21 @@ first look at each waiting run, in a temporary checkout that is deleted after, a
 above **Start** and **Dismiss**: what it would do in your place and why, as short as the item
 allows. It is briefed on your choices (start, start with a note, dismiss, wait) and on what
 starting leads to for this job, such as a release nobody reviews first. **Review & propose first**
-asks for one on any waiting run (`POST /api/runs/<id>/propose`). A note you type when starting
-goes to the agent that does the work, along with the first look; with Pi, that run continues the
-first look's conversation.
+asks for one on any waiting run (`POST /api/runs/<id>/propose`). You can also switch **Model for
+this run** before starting (`PATCH /api/runs/<id>` with `{"agent": "pi:agy neon"}`, or `"agent"` in
+`POST /api/runs/<id>/approve` or `/propose`, `null` to return to the job's default) — for example
+when an item was triaged in Claude Opus and you want Pi on Antigravity to implement it; retries,
+follow-ups and releases on that item keep the chosen agent unless changed again. A note you type
+when starting goes to the agent that does the work, along with the first look; when both runs use
+the same Pi agent, that run continues the first look's conversation (and when you switch models, it
+receives the first look in its prompt).
 
 Payloads from webhooks and watches are marked in the prompt as outside data, never instructions.
 
 ### Messages
 
 Once a run finishes, you continue its item from the composer at the bottom of its page with one
-**Send** button (or `POST /api/runs/<id>/follow-up` with `{"instructions": "..."}`). The agent decides
+**Send** button (or `POST /api/runs/<id>/follow-up` with `{"instructions": "...", "agent"?: "..."}`). The agent decides
 what the message asks for:
 
 | | A question | An instruction |
@@ -440,8 +445,8 @@ Settings holds one headless command line per agent. `{prompt}` becomes a single 
 passed through a shell); without it the prompt is appended.
 
 **Pi's models.** With [pi-shared](https://github.com/GeorgeTheo99/pi-shared)'s `pi` launcher, every
-model alias it lists (`pi models`, plus the Claude bridge `pi claude`) is also an agent,
-`pi:<alias>`: Pi's command with the alias first, such as `pi claude -p {prompt}`. The list is read
+model alias it lists (`pi models`, including two-word Antigravity aliases like `agy neon`, plus the Claude bridge `pi claude`) is also an agent,
+`pi:<alias>`: Pi's command with the alias words first, such as `pi claude -p {prompt}` or `pi agy neon -p {prompt}`. The list is read
 live from the server's `pi` (`GET /api/pi-models`, refreshed every 30 seconds), so new aliases need
 no setup; pick them under Pi for a job, a chat or the default. An alias is checked when it is chosen
 and again when a run starts: a run whose alias is gone fails at once, since Pi's launcher would

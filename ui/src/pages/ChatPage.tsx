@@ -1,6 +1,7 @@
 import { ArrowLeft, Folder, FolderOpen, Lock, MessagesSquare, Plus, Square, Trash2 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { AgentSelect } from "@/components/AgentSelect";
 import { ChatComposer, ChatTurnView } from "@/components/Chat";
 import { FolderAccessPicker } from "@/components/FolderAccessPicker";
 import { ErrorNote, PageHeader, Skeleton } from "@/components/ui";
@@ -105,6 +106,7 @@ export function ChatsPage() {
   const [prevUrlCwd, setPrevUrlCwd] = useState(urlCwd);
   const [dirsError, setDirsError] = useState<string | null>(null);
   const [agent, setAgent] = useState<string>("");
+  const [agentError, setAgentError] = useState<string | null>(null);
   const suggestedDir = useSuggestedRepo(jobId, runId);
   useRefreshOnChange(refresh);
   const navigate = useNavigate();
@@ -168,26 +170,24 @@ export function ChatsPage() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>{scopedToItem && <About jobId={jobId ?? null} runId={runId ?? null} />}</div>
               {settings && (Object.keys(settings.agents).length > 1 || (piModels?.models.length ?? 0) > 0) && (
-                <label className="flex items-center gap-2 text-[12px] text-fog">
-                  Agent
-                  <select className="field w-auto py-1 text-[13px]" value={agent} onChange={(e) => setAgent(e.target.value)}>
-                    <option value="">Default ({agentLabel(settings.defaultAgent)})</option>
-                    {Object.keys(settings.agents).map((id) => (
-                      <option key={id} value={id}>
-                        {agentLabel(id)}
-                      </option>
-                    ))}
-                    {(piModels?.models.length ?? 0) > 0 && (
-                      <optgroup label="Pi on a model">
-                        {piModels!.models.map((m) => (
-                          <option key={m.alias} value={`pi:${m.alias}`}>
-                            {agentLabel(`pi:${m.alias}`)}
-                          </option>
-                        ))}
-                      </optgroup>
-                    )}
-                  </select>
-                </label>
+                <div className="flex items-start gap-2 text-[12px] text-fog">
+                  <label htmlFor="new-chat-agent" className="pt-1.5">
+                    Agent
+                  </label>
+                  <AgentSelect
+                    id="new-chat-agent"
+                    ariaLabel="Agent"
+                    value={agent || null}
+                    defaultLabel={`Default (${agentLabel(settings.defaultAgent)})`}
+                    settings={settings}
+                    piModels={piModels}
+                    error={agentError}
+                    onChange={(next) => {
+                      setAgent(next ?? "");
+                      setAgentError(null);
+                    }}
+                  />
+                </div>
               )}
             </div>
           )}
@@ -209,6 +209,7 @@ export function ChatsPage() {
             hint={composerHint}
             onSend={async (message) => {
               setDirsError(null);
+              setAgentError(null);
               try {
                 const chat = await api.createChat(message, {
                   ...(scopedToItem ? { jobId, runId } : {}),
@@ -222,6 +223,7 @@ export function ChatsPage() {
                 if (err instanceof ApiError) {
                   const fieldErr = err.fields.allowedDirs ?? err.fields.cwd;
                   if (fieldErr) setDirsError(fieldErr);
+                  if (err.fields.agent) setAgentError(err.fields.agent);
                 }
                 throw err;
               }

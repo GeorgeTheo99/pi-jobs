@@ -160,6 +160,8 @@ function runState(run: Run) {
     itemId: run.itemId,
     trigger: run.trigger,
     mode: run.mode,
+    agent: run.agent,
+    ...(run.agentOverride ? { agentOverride: true } : {}),
     ...(run.stage ? { stage: run.stage } : {}),
     status: run.status,
     followUpOf: run.followUpOf,

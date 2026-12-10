@@ -2,7 +2,7 @@ import { stat } from "node:fs/promises";
 import { HttpError, intParam, readChunk, readJson } from "../http.ts";
 import { MAX_BULK_ITEMS, WAITING_STATES, closableWork, itemView, listItems, listRunView, runView } from "../items.ts";
 import { ACTIVE_STATUSES, RELEASE_MODES, type Run } from "../store.ts";
-import { MAX_INSTRUCTIONS } from "../validate.ts";
+import { MAX_INSTRUCTIONS, agentError } from "../validate.ts";
 import type { AppContext, Route } from "./context.ts";
 
 const MAX_LOG_TAIL = 64 * 1024;
@@ -42,6 +42,22 @@ export function runRoutes(ctx: AppContext): Route[] {
         if (!run) throw new HttpError(404, "Run not found");
         const merged = await runner.repos.mergedRuns([run]);
         return runView(run, merged.has(run.id), runner.waitReason(run));
+      },
+    ],
+    [
+      "PATCH",
+      /^\/api\/runs\/(\d+)$/,
+      async (req, [id]) => {
+        const run = store.getRun(Number(id));
+        if (!run) throw new HttpError(404, "Run not found");
+        const body = await readJson(req);
+        if (!Object.hasOwn(body, "agent")) throw new HttpError(400, "Send {\"agent\": \"...\"} or {\"agent\": null}");
+        if (run.status !== "awaiting_approval") throw new HttpError(409, "This run isn't waiting for approval");
+        const job = store.getJob(run.jobId);
+        const parsedAgent = await parseRunAgent(body, run.mode === "command" || job?.kind === "command");
+        const updated = runner.setWaitingAgent(run.id, parsedAgent ?? null);
+        if (!updated) throw new HttpError(409, "This run isn't waiting for approval");
+        return runView(updated, false, runner.waitReason(updated));
       },
     ],
     [
@@ -111,13 +127,16 @@ export function runRoutes(ctx: AppContext): Route[] {
       "POST",
       /^\/api\/runs\/(\d+)\/approve$/,
       async (req, [id]) => {
-        if (!store.getRun(Number(id))) throw new HttpError(404, "Run not found");
+        const existing = store.getRun(Number(id));
+        if (!existing) throw new HttpError(404, "Run not found");
         const body = await readJson(req);
         const instructions = typeof body.instructions === "string" ? body.instructions.trim() : "";
         if (instructions.length > MAX_INSTRUCTIONS) {
           throw new HttpError(400, "Fix the highlighted fields", { instructions: `Keep it under ${MAX_INSTRUCTIONS} characters` });
         }
-        const run = runner.approve(Number(id), ctx.sessions.get(req)?.name, instructions || null);
+        const job = store.getJob(existing.jobId);
+        const parsedAgent = await parseRunAgent(body, existing.mode === "command" || job?.kind === "command");
+        const run = runner.approve(Number(id), ctx.sessions.get(req)?.name, instructions || null, parsedAgent);
         if (!run) throw new HttpError(409, "This run isn't waiting for approval");
         return run;
       },
@@ -125,9 +144,13 @@ export function runRoutes(ctx: AppContext): Route[] {
     [
       "POST",
       /^\/api\/runs\/(\d+)\/propose$/,
-      async (_req, [id]) => {
-        if (!store.getRun(Number(id))) throw new HttpError(404, "Run not found");
-        const proposal = runner.propose(Number(id));
+      async (req, [id]) => {
+        const existing = store.getRun(Number(id));
+        if (!existing) throw new HttpError(404, "Run not found");
+        const body = await readJson(req);
+        const job = store.getJob(existing.jobId);
+        const parsedAgent = await parseRunAgent(body, existing.mode === "command" || job?.kind === "command");
+        const proposal = runner.propose(Number(id), parsedAgent);
         if (!proposal) throw new HttpError(409, "This run isn't waiting for approval");
         return proposal;
       },
@@ -210,7 +233,9 @@ export function runRoutes(ctx: AppContext): Route[] {
         if (body.mode !== undefined && body.mode !== "ask" && body.mode !== "change") {
           throw new HttpError(400, "Fix the highlighted fields", { mode: 'Use "ask" or "change"' });
         }
-        const run = runner.followUp(previous, instructions, body.mode === "ask" ? "ask" : "change");
+        const job = store.getJob(previous.jobId);
+        const parsedAgent = await parseRunAgent(body, previous.mode === "command" || job?.kind === "command");
+        const run = runner.followUp(previous, instructions, body.mode === "ask" ? "ask" : "change", parsedAgent);
         return store.updateRun(run.id, { requestedBy: ctx.sessions.get(req)?.name ?? null });
       },
     ],
@@ -269,6 +294,16 @@ export function runRoutes(ctx: AppContext): Route[] {
       },
     ],
   ];
+
+  async function parseRunAgent(body: Record<string, unknown>, isCommand: boolean): Promise<string | null | undefined> {
+    if (body.agent === undefined) return undefined;
+    if (body.agent === null || (typeof body.agent === "string" && body.agent.trim() === "")) return null;
+    if (isCommand) throw new HttpError(400, "Fix the highlighted fields", { agent: "Command jobs don't use an agent" });
+    const candidate = typeof body.agent === "string" ? body.agent.trim() : body.agent;
+    const problem = await agentError(candidate, store.getSettings(), runner.piModels);
+    if (problem) throw new HttpError(400, "Fix the highlighted fields", { agent: problem });
+    return candidate as string;
+  }
 
   /** A run's item, with every run's full report, related chats, and any partial releases this item's runs verified. */
   async function itemOf(run: Run) {

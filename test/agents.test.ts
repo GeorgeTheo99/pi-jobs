@@ -54,26 +54,54 @@ test("sessions apply to Pi only, right after the program or its model alias", as
   assert.deepEqual(withSession(["env", "A=1", "pi", "-p", "x"], "s1"), ["env", "A=1", "pi", "--session-id", "s1", "-p", "x"]);
   assert.deepEqual(withSession(["claude", "-p", "x"], "s1"), ["claude", "-p", "x"]);
   assert.deepEqual(withSession(["pi", "-p", "x"], null), ["pi", "-p", "x"]);
-  // Pi's launcher reads a model alias only as the first argument, so the session goes after it.
+  // Pi's launcher reads a model alias (including two-word `agy <model>`) before Pi options, so the session goes after it.
   assert.deepEqual(withSession(["pi", "claude", "-p", "x"], "s1"), ["pi", "claude", "--session-id", "s1", "-p", "x"]);
+  assert.deepEqual(withSession(["pi", "agy", "-p", "x"], "s1"), ["pi", "agy", "--session-id", "s1", "-p", "x"]);
+  assert.deepEqual(withSession(["pi", "agy", "neon", "-p", "x"], "s1"), ["pi", "agy", "neon", "--session-id", "s1", "-p", "x"]);
+  assert.deepEqual(withSession(["pi", "agy", "neon", "x"], "s1"), ["pi", "agy", "neon", "--session-id", "s1", "x"]);
+  assert.deepEqual(withSession(["pi", "agy", "x"], "s1"), ["pi", "agy", "--session-id", "s1", "x"]);
+  assert.deepEqual(
+    withSession(["env", "A=1", "/opt/bin/pi", "agy", "orchestrator-neon", "-p", "x"], "s1"),
+    ["env", "A=1", "/opt/bin/pi", "agy", "orchestrator-neon", "--session-id", "s1", "-p", "x"],
+  );
   assert.deepEqual(withSession(["env", "A=1", "/opt/bin/pi", "gpt", "-p", "x"], "s1"), ["env", "A=1", "/opt/bin/pi", "gpt", "--session-id", "s1", "-p", "x"]);
   assert.deepEqual(withSession(["pi", "-p", "x"], "s1"), ["pi", "--session-id", "s1", "-p", "x"]);
 });
 
-test("pi:<alias> agents run the pi agent's command with the alias first", async () => {
+test("pi:<alias> agents run the pi agent's command with single- or two-word aliases first", async () => {
   const { agentCommand, agentLabel, piModelOf } = await import("../src/agents.ts");
+  const { withoutSessionEnv } = await import("../src/process.ts");
   const agents = { pi: { command: "pi -p {prompt}" }, claude: { command: "claude -p {prompt}" }, "pi-claude": { command: "pi-claude -p {prompt}" } };
   assert.equal(piModelOf("pi:glm53flash"), "glm53flash");
+  assert.equal(piModelOf("pi:agy"), "agy");
+  assert.equal(piModelOf("pi:agy neon"), "agy neon");
+  assert.equal(piModelOf("pi:agy orchestrator-neon"), "agy orchestrator-neon");
   assert.equal(piModelOf("pi"), null);
   assert.equal(piModelOf("pi:"), null);
   assert.equal(piModelOf("pi:Bad Alias"), null);
+  assert.equal(piModelOf("pi:agy  neon"), null);
+  assert.equal(piModelOf("pi:agy -p"), null);
   assert.equal(agentCommand(agents, "pi:claude"), "pi claude -p {prompt}");
+  assert.equal(agentCommand(agents, "pi:agy neon"), "pi agy neon -p {prompt}");
   assert.equal(agentCommand(agents, "pi-claude"), "pi-claude -p {prompt}");
   assert.equal(agentCommand(agents, "codex"), null);
   assert.equal(agentCommand(agents, "pi:"), null);
-  const wrapped = agentCommand({ pi: { command: `env A='x y' /opt/pi -p {prompt}` } }, "pi:gpt")!;
-  assert.deepEqual(splitCommand(wrapped), ["env", "A=x y", "/opt/pi", "gpt", "-p", "{prompt}"], "env assignments and quoting survive");
+  const wrapped = agentCommand({ pi: { command: `env A='x y' /opt/pi -p {prompt}` } }, "pi:agy neon")!;
+  assert.deepEqual(splitCommand(wrapped), ["env", "A=x y", "/opt/pi", "agy", "neon", "-p", "{prompt}"], "env assignments, quoting and two-word aliases survive");
   assert.equal(agentLabel("pi:gpt"), "Pi · gpt");
+  assert.equal(agentLabel("pi:agy neon"), "Pi · agy neon");
   assert.equal(agentLabel("pi"), "Pi");
   assert.equal(agentLabel("pi-claude"), "pi-claude");
+
+  const scrubbed = withoutSessionEnv({
+    PATH: "/usr/bin",
+    PI_ANTIGRAVITY_BIN: "/usr/local/bin/agy",
+    PI_ANTIGRAVITY_NO_NEST: "1",
+    ANTIGRAVITY_AGENT: "1",
+    ANTIGRAVITY_CONVERSATION_ID: "abc",
+  });
+  assert.equal(scrubbed.PI_ANTIGRAVITY_BIN, "/usr/local/bin/agy");
+  assert.equal(scrubbed.PI_ANTIGRAVITY_NO_NEST, undefined);
+  assert.equal(scrubbed.ANTIGRAVITY_AGENT, undefined);
+  assert.equal(scrubbed.ANTIGRAVITY_CONVERSATION_ID, undefined);
 });

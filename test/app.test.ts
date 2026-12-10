@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
@@ -9,7 +9,7 @@ import { ChatRunner } from "../src/chat.ts";
 import { loadConfig } from "../src/config.ts";
 import { Scheduler } from "../src/scheduler.ts";
 import type { Run } from "../src/store.ts";
-import { fakePiLauncher, git, setup, waitForFinish } from "./helpers.ts";
+import { FAKE_AGENT, fakePiLauncher, git, setup, waitForFinish } from "./helpers.ts";
 
 async function startApp(t: TestContext) {
   const ctx = setup();
@@ -815,4 +815,124 @@ test("proposeBeforeApproval runs a read-only proposal before approval and approv
   assert.equal(onDemand.json.mode, "propose");
   const finished2 = await waitForFinish(app.runner, onDemand.json.id);
   assert.equal(finished2.status, "succeeded", finished2.error ?? "");
+});
+
+test("a triaged waiting run can switch from pi:claude to pi:agy neon before starting, and chat accepts pi:agy neon with runId and folder access", async (t) => {
+  const app = await startApp(t);
+  const bin = path.join(app.root, "bin-agy");
+  const callsFile = path.join(app.root, "agy-calls.log");
+  mkdirSync(bin, { recursive: true });
+  const listed = JSON.stringify({
+    version: 1,
+    models: [
+      { alias: "claude", aliases: [], name: "Claude Opus · Claude Code bridge", group: "direct", provider: "claude-bridge", model: "claude-opus-5-5", gateway: false, default: false },
+      { alias: "agy", aliases: [], name: "gemini-4-neon · Google Antigravity (agy)", group: "direct", provider: "antigravity", model: "gemini-4-neon", gateway: false, default: false },
+      { alias: "agy neon", aliases: [], name: "Gemini 4 Neon · Google Antigravity (agy)", group: "direct", provider: "antigravity", model: "gemini-4-neon", gateway: false, default: false },
+    ],
+  });
+  const piBin = path.join(bin, "pi");
+  writeFileSync(
+    piBin,
+    [
+      "#!/bin/sh",
+      'case "$1 $2" in',
+      '  "models --help") echo "Usage: pi models [--json]"; exit 0;;',
+      `  "models --json") echo '${listed}'; exit 0;;`,
+      '  "claude --version") exit 0;;',
+      "esac",
+      'if [ "$1" = "agy" ] && [ "$2" != "--session-id" ] && [ "$2" != "-p" ]; then',
+      `  echo "$1|$2|$3|$5" >> '${callsFile}'`,
+      "  shift 2",
+      "else",
+      `  echo "$1|$2|$4" >> '${callsFile}'`,
+      "  shift 1",
+      "fi",
+      '[ "$1" = "--session-id" ] && shift 2',
+      '[ "$1" = "-p" ] && shift 1',
+      `exec '${process.execPath}' '${FAKE_AGENT}' noop "$1"`,
+      "",
+    ].join("\n"),
+  );
+  chmodSync(piBin, 0o755);
+
+  const settings = app.store.getSettings();
+  settings.agents.pi!.command = `${piBin} -p {prompt}`;
+  settings.defaultAgent = "pi:claude";
+  app.store.saveSettings(settings);
+
+  const created = await app.call("POST", "/api/jobs", {
+    name: "Support triage (Home Server)",
+    repoPath: app.repo,
+    baseRef: "main",
+    prompt: "Triage and fix: {{payload}}",
+    agent: "pi:claude",
+    webhookEnabled: true,
+    approveRuns: true,
+    proposeBeforeApproval: true,
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.json));
+
+  const hooked = await app.call("POST", created.json.webhookPath, { description: "Fix assistant tab click" }, {
+    authorization: `Bearer ${created.json.webhookToken}`,
+  });
+  assert.equal(hooked.status, 202);
+  const waitingId = hooked.json.id as number;
+  const itemBefore = (await app.call("GET", `/api/runs/${waitingId}/item`)).json;
+  const proposal = itemBefore.runs.find((r: { mode: string }) => r.mode === "propose");
+  const finishedProposal = await waitForFinish(app.runner, proposal.id);
+  assert.equal(finishedProposal.status, "succeeded", finishedProposal.error ?? "");
+  assert.equal(finishedProposal.agent, "pi:claude");
+
+  // Switch the waiting run's model via PATCH before starting, verify reset to null, then set to pi:agy neon.
+  const patched = await app.call("PATCH", `/api/runs/${waitingId}`, { agent: "pi:agy neon" });
+  assert.equal(patched.status, 200, JSON.stringify(patched.json));
+  assert.equal(patched.json.agent, "pi:agy neon");
+  assert.equal(patched.json.agentOverride, true);
+
+  const reset = await app.call("PATCH", `/api/runs/${waitingId}`, { agent: null });
+  assert.equal(reset.status, 200);
+  assert.equal(reset.json.agent, "pi:claude");
+  assert.equal(reset.json.agentOverride, false);
+
+  // Approve and start with pi:agy neon: Runner.start must keep pi:agy neon rather than reverting to job.agent (pi:claude).
+  const approved = await app.call("POST", `/api/runs/${waitingId}/approve`, {
+    agent: "pi:agy neon",
+    instructions: "Use the minimal fix from the proposal",
+  });
+  assert.equal(approved.status, 200, JSON.stringify(approved.json));
+  assert.equal(approved.json.agent, "pi:agy neon");
+  assert.equal(approved.json.agentOverride, true);
+  const finishedWork = await waitForFinish(app.runner, waitingId);
+  assert.equal(finishedWork.status, "succeeded", finishedWork.error ?? "");
+  assert.equal(finishedWork.agent, "pi:agy neon");
+
+  // Follow-ups on this item inherit the pi:agy neon override unless changed again.
+  const followUp = await app.call("POST", `/api/runs/${waitingId}/follow-up`, {
+    instructions: "Double-check edge cases",
+  });
+  assert.equal(followUp.status, 200, JSON.stringify(followUp.json));
+  assert.equal(followUp.json.agent, "pi:agy neon");
+  assert.equal(followUp.json.agentOverride, true);
+  const finishedFollowUp = await waitForFinish(app.runner, followUp.json.id);
+  assert.equal(finishedFollowUp.status, "succeeded", finishedFollowUp.error ?? "");
+  assert.equal(finishedFollowUp.agent, "pi:agy neon");
+
+  // Chat tab with runId and mounted folder using pi:agy neon starts cleanly and passes `agy` `neon` `--session-id` to pi.
+  const chatRes = await app.call("POST", "/api/chats", {
+    message: "lets resolve it",
+    runId: proposal.id,
+    allowedDirs: [app.repo],
+    agent: "pi:agy neon",
+  });
+  assert.equal(chatRes.status, 200, JSON.stringify(chatRes.json));
+  assert.equal(chatRes.json.agent, "pi:agy neon");
+  await new Promise<void>((resolve) => app.chats.once("finished", () => resolve()));
+
+  const calls = readFileSync(callsFile, "utf8").trim().split("\n");
+  assert.deepEqual(calls, [
+    "claude|--session-id|-p",
+    "agy|neon|--session-id|-p",
+    "agy|neon|--session-id|-p",
+    "agy|neon|--session-id|-p",
+  ]);
 });

@@ -31,7 +31,7 @@ const USAGE = `Usage:
                                                   Dry-run repo, baseRef, agent, shell syntax, watch & optional check
   pi-jobs job watch [<id> | --all] [--logs] [--json]
                                                   Check one job's watch (or --all), or view watch history (--logs)
-  pi-jobs job run <id> [--payload '<str>'] [--allow-empty-payload] [--wait] [--json]
+  pi-jobs job run <id> [--payload '<str>'] [--allow-empty-payload] [--agent '<agent>'] [--wait] [--json]
 
   pi-jobs items [--waiting] [--job <id>] [--limit <n>] [--json]
   pi-jobs item get <runId> [--json]
@@ -41,9 +41,9 @@ const USAGE = `Usage:
   pi-jobs runs [--job <id>] [--limit <n>] [--json]
   pi-jobs run get <id> [--log] [--json]
   pi-jobs run wait <id> [--timeout <sec>] [--json]
-  pi-jobs run approve <id> [--note '<text>'] [--wait] [--json]
+  pi-jobs run approve <id> [--note '<text>'] [--agent '<agent>'] [--wait] [--json]
   pi-jobs run cancel <id> [--json]
-  pi-jobs run follow-up <id> '<instructions>' [--ask] [--wait] [--json]
+  pi-jobs run follow-up <id> '<instructions>' [--agent '<agent>'] [--ask] [--wait] [--json]
   pi-jobs run release <id> [--expected-head <sha>] [--wait] [--json]
   pi-jobs run promote <id> [--expected-head <sha>] [--wait] [--json]
   pi-jobs run reverify <id> [--manual] [--json]
@@ -537,6 +537,7 @@ async function runApiCommand(argv: string[]): Promise<number> {
       const allowEmptyPayload = takeFlag(rest, "--allow-empty-payload");
       const payloadStr = takeOption(rest, "--payload");
       const payloadFile = takeOption(rest, "--payload-file");
+      const agent = takeOption(rest, "--agent");
       const waitTimeout = takeOption(rest, "--timeout");
       const id = parseId(rest.shift(), "jobId");
       if (rest.length > 0) throw new Error(`Unknown option(s): ${rest.join(" ")}`);
@@ -544,6 +545,7 @@ async function runApiCommand(argv: string[]): Promise<number> {
       const run = await client.request<ApiRun>("POST", `/api/jobs/${id}/run`, {
         ...(payload !== undefined ? { payload } : {}),
         ...(allowEmptyPayload ? { allowEmptyPayload: true } : {}),
+        ...(agent !== undefined ? { agent } : {}),
       });
       if (wait) return waitForRun(client, run.id, waitTimeout ? Number(waitTimeout) : 7200, asJson);
       if (asJson) console.log(JSON.stringify(run, null, 2));
@@ -646,9 +648,13 @@ async function runApiCommand(argv: string[]): Promise<number> {
     if (sub === "approve") {
       const wait = takeFlag(rest, "--wait");
       const note = takeOption(rest, "--note");
+      const agent = takeOption(rest, "--agent");
       const timeoutOpt = takeOption(rest, "--timeout");
       const id = parseId(rest.shift(), "runId");
-      const run = await client.request<ApiRun>("POST", `/api/runs/${id}/approve`, note ? { instructions: note } : {});
+      const run = await client.request<ApiRun>("POST", `/api/runs/${id}/approve`, {
+        ...(note ? { instructions: note } : {}),
+        ...(agent !== undefined ? { agent } : {}),
+      });
       if (wait) return waitForRun(client, run.id, timeoutOpt ? Number(timeoutOpt) : 7200, asJson);
       if (asJson) console.log(JSON.stringify(run, null, 2));
       else printRunSummary(run);
@@ -664,13 +670,15 @@ async function runApiCommand(argv: string[]): Promise<number> {
     if (sub === "follow-up") {
       const wait = takeFlag(rest, "--wait");
       const ask = takeFlag(rest, "--ask");
+      const agent = takeOption(rest, "--agent");
       const timeoutOpt = takeOption(rest, "--timeout");
       const id = parseId(rest.shift(), "runId");
       const instructions = rest.join(" ").trim();
-      if (!instructions) throw new Error("Usage: pi-jobs run follow-up <runId> '<instructions>' [--ask] [--wait]");
+      if (!instructions) throw new Error("Usage: pi-jobs run follow-up <runId> '<instructions>' [--agent '<agent>'] [--ask] [--wait]");
       const run = await client.request<ApiRun>("POST", `/api/runs/${id}/follow-up`, {
         instructions,
         mode: ask ? "ask" : "change",
+        ...(agent !== undefined ? { agent } : {}),
       });
       if (wait) return waitForRun(client, run.id, timeoutOpt ? Number(timeoutOpt) : 7200, asJson);
       if (asJson) console.log(JSON.stringify(run, null, 2));

@@ -130,6 +130,8 @@ export interface Run {
   trigger: Trigger;
   status: RunStatus;
   agent: AgentId;
+  /** True when the owner explicitly chose an agent/model for this run, overriding the job's agent. */
+  agentOverride?: boolean;
   payload: string | null;
   /** 1 for the first try; retries count up from there. */
   attempt: number;
@@ -475,6 +477,7 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ["runs", "phases", "TEXT NOT NULL DEFAULT '[]'"],
   ["runs", "failure_kind", "TEXT"],
   ["runs", "result_json", "TEXT"],
+  ["runs", "agent_override", "INTEGER NOT NULL DEFAULT 0"],
 ];
 
 type Row = Record<string, SQLInputValue>;
@@ -483,6 +486,7 @@ const RUN_COLUMNS: Record<keyof RunPatch, string> = {
   status: "status",
   mode: "mode",
   agent: "agent",
+  agentOverride: "agent_override",
   instructions: "instructions",
   requestedBy: "requested_by",
   summary: "summary",
@@ -627,6 +631,7 @@ function toRun(row: Row): Run {
     trigger: row.trigger as Trigger,
     status: row.status as RunStatus,
     agent: row.agent as AgentId,
+    agentOverride: row.agent_override === 1,
     payload: row.payload as string | null,
     attempt: Number(row.attempt),
     retryOf: num(row.retry_of),
@@ -1054,37 +1059,48 @@ export class Store {
     payload: string | null,
     status: "queued" | "awaiting_approval" = "queued",
     mode: "change" | "command" = "change",
-    schedule?: { scheduledFor?: string | null; caughtUp?: boolean },
+    schedule?: { scheduledFor?: string | null; caughtUp?: boolean; agentOverride?: boolean },
   ): Run {
     const result = this.db
       .prepare(
-        "INSERT INTO runs (job_id, trigger, status, agent, payload, mode, scheduled_for, caught_up, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO runs (job_id, trigger, status, agent, agent_override, payload, mode, scheduled_for, caught_up, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
-      .run(jobId, trigger, status, agent, payload, mode, schedule?.scheduledFor ?? null, schedule?.caughtUp ? 1 : 0, now());
+      .run(
+        jobId,
+        trigger,
+        status,
+        agent,
+        schedule?.agentOverride ? 1 : 0,
+        payload,
+        mode,
+        schedule?.scheduledFor ?? null,
+        schedule?.caughtUp ? 1 : 0,
+        now(),
+      );
     const id = Number(result.lastInsertRowid);
     this.db.prepare("UPDATE runs SET item_id = id WHERE id = ?").run(id);
     return this.getRun(id)!;
   }
 
   /** Queues a read-only triage/proposal run for a run waiting on approval, in the same item. */
-  createProposal(target: Run, agent: AgentId, trigger: Trigger = target.trigger): Run {
+  createProposal(target: Run, agent: AgentId, trigger: Trigger = target.trigger, agentOverride = false): Run {
     const result = this.db
       .prepare(
-        `INSERT INTO runs (job_id, trigger, status, agent, payload, follow_up_of, mode, item_id, created_at)
-         VALUES (?, ?, 'queued', ?, ?, ?, 'propose', ?, ?)`,
+        `INSERT INTO runs (job_id, trigger, status, agent, agent_override, payload, follow_up_of, mode, item_id, created_at)
+         VALUES (?, ?, 'queued', ?, ?, ?, ?, 'propose', ?, ?)`,
       )
-      .run(target.jobId, trigger, agent, target.payload, target.id, target.itemId, now());
+      .run(target.jobId, trigger, agent, agentOverride ? 1 : 0, target.payload, target.id, target.itemId, now());
     return this.getRun(Number(result.lastInsertRowid))!;
   }
 
   /** Queues a run that continues `of` (a finished run) with new instructions, keeping its payload and item. */
-  createFollowUp(of: Run, agent: AgentId, instructions: string, mode: RunMode = "change"): Run {
+  createFollowUp(of: Run, agent: AgentId, instructions: string, mode: RunMode = "change", agentOverride = false): Run {
     const result = this.db
       .prepare(
-        `INSERT INTO runs (job_id, trigger, status, agent, payload, follow_up_of, instructions, mode, item_id, created_at)
-         VALUES (?, 'manual', 'queued', ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO runs (job_id, trigger, status, agent, agent_override, payload, follow_up_of, instructions, mode, item_id, created_at)
+         VALUES (?, 'manual', 'queued', ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(of.jobId, agent, of.payload, of.id, instructions, mode, of.itemId, now());
+      .run(of.jobId, agent, agentOverride ? 1 : 0, of.payload, of.id, instructions, mode, of.itemId, now());
     return this.getRun(Number(result.lastInsertRowid))!;
   }
 
@@ -1094,13 +1110,20 @@ export class Store {
    * item's agent session on, so the agent's next follow-up continues that conversation; a release run
    * picks its session when it starts, like a follow-up.
    */
-  createRelease(of: Run, agent: AgentId, instructions: string, mode: "ship" | "release" = "ship", stage: ReleaseStage | null = null): Run {
+  createRelease(
+    of: Run,
+    agent: AgentId,
+    instructions: string,
+    mode: "ship" | "release" = "ship",
+    stage: ReleaseStage | null = null,
+    agentOverride = false,
+  ): Run {
     const result = this.db
       .prepare(
-        `INSERT INTO runs (job_id, trigger, status, agent, payload, follow_up_of, instructions, mode, stage, item_id, session_id, created_at)
-         VALUES (?, 'manual', 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO runs (job_id, trigger, status, agent, agent_override, payload, follow_up_of, instructions, mode, stage, item_id, session_id, created_at)
+         VALUES (?, 'manual', 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(of.jobId, agent, of.payload, of.id, instructions, mode, stage, of.itemId, mode === "ship" ? of.sessionId : null, now());
+      .run(of.jobId, agent, agentOverride ? 1 : 0, of.payload, of.id, instructions, mode, stage, of.itemId, mode === "ship" ? of.sessionId : null, now());
     return this.getRun(Number(result.lastInsertRowid))!;
   }
 
@@ -1108,14 +1131,15 @@ export class Store {
   createRetry(of: Run, notBefore: Date): Run {
     const result = this.db
       .prepare(
-        `INSERT INTO runs (job_id, trigger, status, agent, payload, attempt, retry_of, not_before, follow_up_of, instructions,
+        `INSERT INTO runs (job_id, trigger, status, agent, agent_override, payload, attempt, retry_of, not_before, follow_up_of, instructions,
            mode, item_id, created_at)
-         VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         of.jobId,
         of.trigger,
         of.agent,
+        of.agentOverride ? 1 : 0,
         of.payload,
         of.attempt + 1,
         of.id,

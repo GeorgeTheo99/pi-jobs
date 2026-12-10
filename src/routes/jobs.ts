@@ -1,7 +1,7 @@
 import { readFile, rm } from "node:fs/promises";
 import { HttpError, bearerToken, newToken, prettyPayload, readBody, readJson, safeEqual } from "../http.ts";
 import { ACTIVE_STATUSES, type Job, type Run } from "../store.ts";
-import { validateJob } from "../validate.ts";
+import { agentError, validateJob } from "../validate.ts";
 import type { AppContext, Route } from "./context.ts";
 
 export function jobRoutes(ctx: AppContext): Route[] {
@@ -153,7 +153,15 @@ export function jobRoutes(ctx: AppContext): Route[] {
               : 'This job expects {{payload}} in its instructions. Pass {"payload": ...}, or pass {"allowEmptyPayload": true} to run without one',
           );
         }
-        const run = startRun(job, "manual", payload);
+        let explicitAgent: string | undefined;
+        if (body.agent !== undefined && body.agent !== null && body.agent !== "") {
+          if (job.kind === "command") throw new HttpError(400, "Fix the highlighted fields", { agent: "Command jobs don't use an agent" });
+          const candidate = typeof body.agent === "string" ? body.agent.trim() : body.agent;
+          const problem = await agentError(candidate, store.getSettings(), runner.piModels);
+          if (problem) throw new HttpError(400, "Fix the highlighted fields", { agent: problem });
+          explicitAgent = candidate as string;
+        }
+        const run = startRun(job, "manual", payload, explicitAgent);
         return store.updateRun(run.id, { requestedBy: ctx.sessions.get(req)?.name ?? null });
       },
     ],
@@ -192,8 +200,8 @@ export function jobRoutes(ctx: AppContext): Route[] {
     ],
   ];
 
-  function startRun(job: Job, trigger: "manual" | "webhook", payload: string | null) {
-    const result = runner.trigger(job, trigger, payload);
+  function startRun(job: Job, trigger: "manual" | "webhook", payload: string | null, agent?: string) {
+    const result = runner.trigger(job, trigger, payload, agent ? { agent } : {});
     if ("skipped" in result) throw new HttpError(409, result.skipped);
     return result.run;
   }

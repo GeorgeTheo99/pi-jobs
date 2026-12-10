@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import type { Job, Run } from "@/lib/api";
+import { api, type Job, type Run } from "@/lib/api";
 import { Approval } from "./Approval";
 
 const baseRun = (overrides: Partial<Run> = {}): Run => ({
@@ -116,4 +116,58 @@ test("offers Review & propose first when no proposal exists yet", () => {
 
   fireEvent.click(screen.getByRole("button", { name: /Review & propose first/ }));
   expect(onPropose).toHaveBeenCalledTimes(1);
+});
+
+test("lets the owner switch a triaged waiting run from Claude Opus to Pi Antigravity before clicking Start", async () => {
+  vi.spyOn(api, "settings").mockResolvedValue({
+    defaultAgent: "pi:claude",
+    agents: { pi: { command: "pi -p {prompt}" }, claude: { command: "claude -p {prompt}" } },
+    maxConcurrent: 2,
+    notifyCommand: null,
+    desktopNotifyCommand: null,
+    chatScratchDir: "~/.local/state/pi-jobs/chats",
+    publicUrl: null,
+    agentInfo: [],
+  });
+  vi.spyOn(api, "piModels").mockResolvedValue({
+    models: [
+      { alias: "claude", aliases: [], name: "Claude Code bridge", group: "direct", default: false },
+      { alias: "agy", aliases: [], name: "gemini-4-neon · Google Antigravity (agy)", group: "direct", default: false },
+      { alias: "agy neon", aliases: [], name: "Gemini 4 Neon · Google Antigravity (agy)", group: "direct", default: false },
+    ],
+    error: null,
+  });
+
+  const onApprove = vi.fn();
+  const onChangeAgent = vi.fn();
+  const proposal = baseRun({
+    id: 82,
+    mode: "propose",
+    status: "succeeded",
+    followUpOf: 81,
+    summary: "Start it. The bug is real and small.",
+  });
+  render(
+    <MemoryRouter>
+      <Approval
+        run={baseRun({ id: 81, itemId: 81 })}
+        job={baseJob}
+        proposal={proposal}
+        onApprove={onApprove}
+        onDismiss={() => {}}
+        onChangeAgent={onChangeAgent}
+      />
+    </MemoryRouter>,
+  );
+
+  const select = await screen.findByRole("combobox", { name: "Model for this run" });
+  expect( await screen.findByRole("option", { name: /Pi · agy neon/ }) ).toBeTruthy();
+
+  fireEvent.change(select, { target: { value: "pi:agy neon" } });
+  expect(onChangeAgent).toHaveBeenCalledWith("pi:agy neon");
+  expect(screen.getByText(/Approving starts Pi · agy neon/)).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "Start" }));
+  expect(onApprove).toHaveBeenCalledWith(undefined, "pi:agy neon");
+  vi.restoreAllMocks();
 });

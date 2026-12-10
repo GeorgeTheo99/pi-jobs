@@ -1,9 +1,10 @@
 import { Check, LoaderCircle, RefreshCw, Sparkles } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
+import { AgentSelect } from "@/components/AgentSelect";
 import { Markdown } from "@/components/Markdown";
 import { Disclosure } from "@/components/ui";
-import { agentLabel, isActive, type Job, type Run } from "@/lib/api";
+import { agentLabel, isActive, type AgentId, type Job, type Run } from "@/lib/api";
 import { duration, repoName, summarizePayload } from "@/lib/format";
 
 const APPROVAL_REASONS: Partial<Record<Run["trigger"], string>> = {
@@ -20,13 +21,15 @@ export function Approval({
   onApprove,
   onDismiss,
   onPropose,
+  onChangeAgent,
 }: {
   run: Run;
   job: Job | null;
   proposal?: Run | null;
-  onApprove: (instructions?: string) => void;
+  onApprove: (instructions?: string, agent?: AgentId | null) => void;
   onDismiss: () => void;
-  onPropose?: () => void;
+  onPropose?: (agent?: AgentId | null) => void;
+  onChangeAgent?: (agent: AgentId | null) => void;
 }) {
   const { fields } = summarizePayload(run.payload);
   const paused = job?.enabled === false;
@@ -35,6 +38,29 @@ export function Approval({
   const proposalReady = proposal !== null && proposal.status === "succeeded" && Boolean(proposal.summary?.trim());
   const proposalFailed = proposal !== null && (proposal.status === "failed" || proposal.status === "timed_out");
   const [note, setNote] = useState("");
+  const serverOverride = run.agentOverride ? run.agent : null;
+  const [prevServerAgent, setPrevServerAgent] = useState(`${run.id}:${serverOverride ?? ""}`);
+  const [selectedOverride, setSelectedOverride] = useState<AgentId | null>(serverOverride);
+  const serverKey = `${run.id}:${serverOverride ?? ""}`;
+  if (serverKey !== prevServerAgent) {
+    setPrevServerAgent(serverKey);
+    setSelectedOverride(serverOverride);
+  }
+  const jobDefaultAgent = job?.effectiveAgent ?? run.agent;
+  const effectiveAgent = selectedOverride ?? jobDefaultAgent;
+  const agentChanged = selectedOverride !== null || Boolean(run.agentOverride);
+
+  const handlePropose = () => {
+    if (!onPropose) return;
+    if (agentChanged) onPropose(selectedOverride);
+    else onPropose();
+  };
+
+  const handleApprove = () => {
+    const trimmed = note.trim() || undefined;
+    if (agentChanged) onApprove(trimmed, selectedOverride);
+    else onApprove(trimmed);
+  };
 
   return (
     <section aria-labelledby="approval-title" className="grid gap-4 border-t-2 border-amber/70 pt-5">
@@ -57,8 +83,8 @@ export function Approval({
             </>
           ) : (
             <>
-              {/* Runs take the job's agent when they start. */}
-              Approving starts {agentLabel(job?.effectiveAgent ?? run.agent)}
+              {/* Runs take the chosen override (or the job's agent) when they start. */}
+              Approving starts {agentLabel(effectiveAgent)}
               {job ? (
                 <>
                   {" "}
@@ -105,7 +131,7 @@ export function Approval({
               </Link>
             </div>
             {onPropose && (
-              <button type="button" className="inline-flex items-center gap-1 font-semibold text-fog hover:text-bone" onClick={onPropose}>
+              <button type="button" className="inline-flex items-center gap-1 font-semibold text-fog hover:text-bone" onClick={handlePropose}>
                 <RefreshCw aria-hidden className="size-3" />
                 Re-run proposal
               </button>
@@ -124,7 +150,7 @@ export function Approval({
             </Link>
           </span>
           {onPropose && (
-            <button type="button" className="btn btn-ghost btn-sm" onClick={onPropose}>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={handlePropose}>
               <RefreshCw aria-hidden className="size-3" />
               Retry proposal
             </button>
@@ -156,16 +182,34 @@ export function Approval({
       )}
 
       {!isCommand && (
-        <label className="grid gap-1.5">
-          <span className="text-[12px] font-semibold text-fog">Optional note when starting</span>
-          <input
-            type="text"
-            className="field text-[13px]"
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            placeholder="e.g. Go ahead, or tweak one detail before the agent starts…"
-          />
-        </label>
+        <div className="grid gap-3 sm:grid-cols-[minmax(220px,320px)_minmax(0,1fr)]">
+          <div className="grid content-start gap-1.5">
+            <label htmlFor="approval-agent" className="text-[12px] font-semibold text-fog">
+              Model for this run
+            </label>
+            <AgentSelect
+              id="approval-agent"
+              ariaLabel="Model for this run"
+              className="field text-[13px]"
+              value={selectedOverride}
+              defaultLabel={`Job default (${agentLabel(jobDefaultAgent)})`}
+              onChange={(next) => {
+                setSelectedOverride(next);
+                onChangeAgent?.(next);
+              }}
+            />
+          </div>
+          <label className="grid content-start gap-1.5">
+            <span className="text-[12px] font-semibold text-fog">Optional note when starting</span>
+            <input
+              type="text"
+              className="field text-[13px]"
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="e.g. Go ahead, or tweak one detail before the agent starts…"
+            />
+          </label>
+        </div>
       )}
 
       <div className="sticky-actions flex flex-wrap items-center justify-end gap-2">
@@ -175,12 +219,12 @@ export function Approval({
             Dismiss
           </button>
           {!isCommand && onPropose && !proposalRunning && !proposalReady && (
-            <button type="button" className="btn btn-ghost" onClick={onPropose}>
+            <button type="button" className="btn btn-ghost" onClick={handlePropose}>
               <Sparkles aria-hidden className="size-3.5" />
               Review &amp; propose first
             </button>
           )}
-          <button type="button" className="btn btn-primary" disabled={paused} onClick={() => onApprove(note.trim() || undefined)}>
+          <button type="button" className="btn btn-primary" disabled={paused} onClick={handleApprove}>
             <Check aria-hidden className="size-3.5" />
             Start
           </button>

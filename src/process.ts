@@ -13,6 +13,9 @@ export const SESSION_ENV = [
   "PI_MODEL",
   "PI_PROVIDER",
   "PI_REASONING_LEVEL",
+  "PI_ANTIGRAVITY_NO_NEST",
+  "PI_ANTIGRAVITY_CWD",
+  "PI_ANTIGRAVITY_MODELS",
   "CLAUDECODE",
   "CLAUDE_CODE_ENTRYPOINT",
   "CLAUDE_AGENT_SDK_VERSION",
@@ -20,7 +23,7 @@ export const SESSION_ENV = [
 
 /** The environment without variables from an enclosing agent session. */
 export function withoutSessionEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.entries(env).filter(([key]) => !SESSION_ENV.includes(key)));
+  return Object.fromEntries(Object.entries(env).filter(([key]) => !SESSION_ENV.includes(key) && !key.startsWith("ANTIGRAVITY_")));
 }
 
 /**

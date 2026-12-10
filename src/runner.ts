@@ -224,7 +224,13 @@ export class Runner extends EventEmitter<RunnerEvents> {
     job: Job,
     trigger: Trigger,
     payload: string | null = null,
-    { pump = true, announce = true, scheduledFor = null, caughtUp = false }: { pump?: boolean; announce?: boolean; scheduledFor?: string | null; caughtUp?: boolean } = {},
+    {
+      pump = true,
+      announce = true,
+      scheduledFor = null,
+      caughtUp = false,
+      agent: explicitAgent,
+    }: { pump?: boolean; announce?: boolean; scheduledFor?: string | null; caughtUp?: boolean; agent?: string | null } = {},
   ): TriggerResult {
     if (trigger === "schedule" && this.store.countRuns(job.id, ACTIVE_STATUSES) > 0) {
       return { skipped: "a run of this job is already queued or running" };
@@ -233,8 +239,9 @@ export class Runner extends EventEmitter<RunnerEvents> {
       throw new QueueFullError(`Job already has ${MAX_QUEUED_PER_JOB} runs waiting to start`);
     }
     const command = job.kind === "command";
+    const agentOverride = !command && typeof explicitAgent === "string" && explicitAgent.length > 0;
     // A command run has no agent; "command" stands in, so the run's record says what ran it.
-    const agent = command ? "command" : (job.agent ?? this.store.getSettings().defaultAgent);
+    const agent = command ? "command" : agentOverride ? explicitAgent : (job.agent ?? this.store.getSettings().defaultAgent);
     const approval = job.approveRuns && trigger !== "manual";
     const autoPropose = approval && !command && job.proposeBeforeApproval;
     const run = this.store.createRun(
@@ -244,7 +251,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       payload,
       approval ? "awaiting_approval" : "queued",
       command ? "command" : "change",
-      { scheduledFor, caughtUp },
+      { scheduledFor, caughtUp, agentOverride },
     );
     const delayTag = caughtUp
       ? scheduledFor
@@ -252,7 +259,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
         : ", caught up after sleep or downtime"
       : "";
     if (autoPropose) {
-      const proposal = this.store.createProposal(run, agent, trigger);
+      const proposal = this.store.createProposal(run, agent, trigger, agentOverride);
       this.note(run.id, `Waiting for approval; preparing read-only proposal as run #${proposal.id} (trigger: ${trigger}, agent: ${agent}${delayTag})`);
       this.note(proposal.id, `Queued (read-only proposal before approval of run #${run.id}, agent: ${agent}${delayTag})`);
     } else {
@@ -303,14 +310,16 @@ export class Runner extends EventEmitter<RunnerEvents> {
    * Queues a run that continues a finished run with new instructions, from that run's result. It is
    * started by a person, like Run now, so it needs no approval and runs while the job is paused.
    */
-  followUp(previous: Run, instructions: string, mode: RunMode = "change"): Run {
+  followUp(previous: Run, instructions: string, mode: RunMode = "change", explicitAgent?: string | null): Run {
     if (this.store.countRuns(previous.jobId, WAITING_STATUSES) >= MAX_QUEUED_PER_JOB) {
       throw new QueueFullError(`Job already has ${MAX_QUEUED_PER_JOB} runs waiting to start`);
     }
     const job = this.store.getJob(previous.jobId);
     if (job?.kind === "command" || previous.mode === "command") throw new FollowUpRefusedError("A command job's runs have no agent to follow up with");
-    const agent = job?.agent ?? this.store.getSettings().defaultAgent;
-    const run = this.store.createFollowUp(previous, agent, instructions, mode);
+    const defaultAgent = job?.agent ?? this.store.getSettings().defaultAgent;
+    const agentOverride = explicitAgent === undefined ? Boolean(previous.agentOverride) : explicitAgent !== null;
+    const agent = explicitAgent === undefined ? (previous.agentOverride ? previous.agent : defaultAgent) : (explicitAgent ?? defaultAgent);
+    const run = this.store.createFollowUp(previous, agent, instructions, mode, agentOverride);
     this.note(run.id, `Queued (${mode === "ask" ? "question" : "follow-up"} on run #${previous.id}, agent: ${agent})`);
     this.pump();
     return this.store.getRun(run.id)!;
@@ -356,11 +365,12 @@ export class Runner extends EventEmitter<RunnerEvents> {
     const where = stage ? " to staging" : "";
     let run: Run;
     if (job.releaseInstructions) {
-      const agent = job.agent ?? this.store.getSettings().defaultAgent;
-      run = this.store.createRelease(latest, agent, job.releaseInstructions, "release", stage);
+      const agentOverride = Boolean(latest.agentOverride);
+      const agent = agentOverride ? latest.agent : (job.agent ?? this.store.getSettings().defaultAgent);
+      run = this.store.createRelease(latest, agent, job.releaseInstructions, "release", stage, agentOverride);
       this.note(run.id, `Queued (release of run #${latest.id}'s item${where} ${how}, agent: ${agent})`);
     } else {
-      run = this.store.createRelease(latest, latest.agent, job.shipCommand!, "ship", stage);
+      run = this.store.createRelease(latest, latest.agent, job.shipCommand!, "ship", stage, Boolean(latest.agentOverride));
       this.note(run.id, `Queued (ship of run #${latest.id}'s item${where} ${how}: ${job.shipCommand})`);
     }
     this.store.updateRun(run.id, { requestedBy: auto ? "autoRelease" : (requestedBy ?? null) });
@@ -398,8 +408,9 @@ export class Runner extends EventEmitter<RunnerEvents> {
       throw new QueueFullError(`Job already has ${MAX_QUEUED_PER_JOB} runs waiting to start`);
     }
     const latest = runs.at(-1)!;
-    const agent = job.agent ?? this.store.getSettings().defaultAgent;
-    const run = this.store.createRelease(latest, agent, job.promoteInstructions, "release", "production");
+    const agentOverride = Boolean(latest.agentOverride);
+    const agent = agentOverride ? latest.agent : (job.agent ?? this.store.getSettings().defaultAgent);
+    const run = this.store.createRelease(latest, agent, job.promoteInstructions, "release", "production", agentOverride);
     this.note(run.id, `Queued (promotion of ${staged.headCommit.slice(0, 12)}, staged by run #${staged.id}, by ${requestedBy ?? "the owner"}, agent: ${agent})`);
     this.store.updateRun(run.id, { requestedBy: requestedBy ?? null });
     this.pump();
@@ -413,8 +424,10 @@ export class Runner extends EventEmitter<RunnerEvents> {
    */
   async promotePreview(of: Run) {
     const job = this.store.getJob(of.jobId);
-    const staged = promotableStage(this.store.itemRuns(of.itemId));
+    const runs = this.store.itemRuns(of.itemId);
+    const staged = promotableStage(runs);
     if (!job?.promoteInstructions || !staged?.headCommit) return null;
+    const latest = runs.at(-1)!;
     const target = await this.fetchedBase(job);
     const behind = await this.commitsMissing(job, staged.headCommit, target);
     return {
@@ -423,7 +436,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       base: target.replace("refs/remotes/", ""),
       behind,
       replaced: this.stagingReplaced(job, staged),
-      agent: job.agent ?? this.store.getSettings().defaultAgent,
+      agent: latest.agentOverride ? latest.agent : (job.agent ?? this.store.getSettings().defaultAgent),
       instructions: job.promoteInstructions,
       verifyCommand: job.promoteVerifyCommand,
     };
@@ -483,18 +496,36 @@ export class Runner extends EventEmitter<RunnerEvents> {
       checkCommand: job.checkCommand,
       checkStatus: work?.checkStatus ?? null,
       kind: job.releaseInstructions ? ("agent" as const) : ("script" as const),
-      agent: job.releaseInstructions ? (job.agent ?? this.store.getSettings().defaultAgent) : null,
+      agent: job.releaseInstructions ? (runs.at(-1)!.agentOverride ? runs.at(-1)!.agent : (job.agent ?? this.store.getSettings().defaultAgent)) : null,
       instructions: job.releaseInstructions ?? job.shipCommand ?? "",
       verifyCommand: job.verifyCommand,
       staging: job.promoteInstructions !== null,
     };
   }
 
-  /** Queues a run that was waiting for approval; null when the run isn't waiting. */
-  approve(runId: number, requestedBy?: string, instructions?: string | null): Run | null {
+  /** Changes (or resets to `null`, the job's default) the agent/model of a run waiting for approval. */
+  setWaitingAgent(runId: number, explicitAgent: string | null): Run | null {
     const run = this.store.getRun(runId);
     if (run?.status !== "awaiting_approval") return null;
-    if (!this.store.getJob(run.jobId)?.enabled) throw new JobPausedError("Job is paused; resume it to approve its runs");
+    const job = this.store.getJob(run.jobId);
+    if (!job || job.kind === "command" || run.mode === "command") {
+      throw new FollowUpRefusedError("Command jobs don't use an agent");
+    }
+    const defaultAgent = job.agent ?? this.store.getSettings().defaultAgent;
+    const agentOverride = explicitAgent !== null;
+    const agent = explicitAgent ?? defaultAgent;
+    if (run.agent === agent && Boolean(run.agentOverride) === agentOverride) return run;
+    const updated = this.store.updateRun(runId, { agent, agentOverride });
+    this.note(runId, agentOverride ? `Agent set to ${agent} for this run` : `Agent reset to job default (${agent})`);
+    return updated;
+  }
+
+  /** Queues a run that was waiting for approval; null when the run isn't waiting. */
+  approve(runId: number, requestedBy?: string, instructions?: string | null, explicitAgent?: string | null): Run | null {
+    const run = this.store.getRun(runId);
+    if (run?.status !== "awaiting_approval") return null;
+    const job = this.store.getJob(run.jobId);
+    if (!job?.enabled) throw new JobPausedError("Job is paused; resume it to approve its runs");
     // Cancel any read-only proposal pass still running for this item so the approved run starts cleanly.
     for (const sibling of this.store.itemRuns(run.itemId)) {
       if (sibling.mode === "propose" && (sibling.status === "queued" || sibling.status === "running")) {
@@ -502,8 +533,21 @@ export class Runner extends EventEmitter<RunnerEvents> {
       }
     }
     const note = instructions?.trim() || null;
-    this.store.updateRun(runId, { status: "queued", requestedBy: requestedBy ?? null, ...(note ? { instructions: note } : {}) });
-    this.note(runId, requestedBy ? `Approved by ${requestedBy}; queued` : "Approved; queued");
+    const agentPatch =
+      explicitAgent !== undefined && job.kind !== "command" && run.mode !== "command"
+        ? {
+            agent: explicitAgent ?? (job.agent ?? this.store.getSettings().defaultAgent),
+            agentOverride: explicitAgent !== null,
+          }
+        : {};
+    const updated = this.store.updateRun(runId, {
+      status: "queued",
+      requestedBy: requestedBy ?? null,
+      ...(note ? { instructions: note } : {}),
+      ...agentPatch,
+    });
+    const agentTag = updated.agentOverride ? ` (agent: ${updated.agent})` : "";
+    this.note(runId, `${requestedBy ? `Approved by ${requestedBy}` : "Approved"}${agentTag}; queued`);
     this.pump();
     return this.store.getRun(runId);
   }
@@ -512,8 +556,8 @@ export class Runner extends EventEmitter<RunnerEvents> {
    * Queues a read-only triage/proposal run for a waiting agent run, so the owner sees what clicking
    * Start will do before approving. Returns null if the run isn't waiting for approval.
    */
-  propose(runId: number): Run | null {
-    const run = this.store.getRun(runId);
+  propose(runId: number, explicitAgent?: string | null): Run | null {
+    let run = this.store.getRun(runId);
     if (run?.status !== "awaiting_approval") return null;
     const job = this.store.getJob(run.jobId);
     if (!job || job.kind === "command" || run.mode === "command") {
@@ -521,9 +565,13 @@ export class Runner extends EventEmitter<RunnerEvents> {
     }
     const existing = this.store.itemRuns(run.itemId).find((r) => r.mode === "propose" && (r.status === "queued" || r.status === "running"));
     if (existing) return existing;
-    const agent = job.agent ?? this.store.getSettings().defaultAgent;
-    const proposal = this.store.createProposal(run, agent, "manual");
-    this.note(run.id, `Preparing read-only proposal as run #${proposal.id}`);
+    if (explicitAgent !== undefined) {
+      run = this.setWaitingAgent(runId, explicitAgent) ?? run;
+    }
+    const agentOverride = Boolean(run.agentOverride);
+    const agent = agentOverride ? run.agent : (job.agent ?? this.store.getSettings().defaultAgent);
+    const proposal = this.store.createProposal(run, agent, "manual", agentOverride);
+    this.note(run.id, `Preparing read-only proposal as run #${proposal.id} (agent: ${agent})`);
     this.note(proposal.id, `Queued (read-only proposal before approval of run #${run.id}, agent: ${agent})`);
     this.pump();
     return this.store.getRun(proposal.id)!;
@@ -735,12 +783,13 @@ export class Runner extends EventEmitter<RunnerEvents> {
   }
 
   private start(queued: Run): void {
-    // The job's agent when the run starts, not when it was queued or waited for approval: changing the
-    // job's agent or the default applies to runs that haven't started. A release script runs no agent.
+    // The job's agent when the run starts, not when it was queued or waited for approval (unless an
+    // explicit per-run agent override was chosen): changing the job's agent or the default applies to
+    // runs that haven't started. A release script runs no agent.
     let run = queued;
     const job = this.store.getJob(run.jobId);
     const agent = job?.agent ?? this.store.getSettings().defaultAgent;
-    if (job && run.mode !== "ship" && run.mode !== "command" && agent !== run.agent) {
+    if (job && !run.agentOverride && run.mode !== "ship" && run.mode !== "command" && agent !== run.agent) {
       this.note(run.id, `Agent: ${agent} (the job's agent now; it was ${run.agent} when queued)`);
       run = this.store.updateRun(run.id, { agent });
     }

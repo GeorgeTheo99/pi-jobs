@@ -1,8 +1,9 @@
 import { SendHorizontal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
+import { AgentSelect } from "@/components/AgentSelect";
 import { ErrorNote } from "@/components/ui";
-import { ApiError, api, settingsAgentOf, type Job, type Run } from "@/lib/api";
+import { ApiError, agentLabel, api, settingsAgentOf, type AgentId, type Job, type Run } from "@/lib/api";
 import type { Item } from "@/lib/items";
 import { splitReply } from "@/lib/report";
 import { usePoll } from "@/lib/usePoll";
@@ -80,6 +81,14 @@ export function Composer({ item, job, busy, onStarted }: { item: Item; job: Job 
   // "Implement it" in the Inbox links here with ?followUp=implement: start with that preset, never submit.
   const requested = PRESETS.find((p) => p.id === params.get("followUp"));
   const [text, setText] = useState(() => requested?.text(item) ?? "");
+  const serverOverride = item.latest.agentOverride ? item.latest.agent : null;
+  const [prevLatestKey, setPrevLatestKey] = useState(`${item.latest.id}:${serverOverride ?? ""}`);
+  const [agentOverride, setAgentOverride] = useState<AgentId | null>(serverOverride);
+  const latestKey = `${item.latest.id}:${serverOverride ?? ""}`;
+  if (latestKey !== prevLatestKey) {
+    setPrevLatestKey(latestKey);
+    setAgentOverride(serverOverride);
+  }
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<Error | null>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
@@ -114,7 +123,8 @@ export function Composer({ item, job, busy, onStarted }: { item: Item; job: Job 
     setStarting(true);
     setError(null);
     try {
-      const next = await api.followUp(item.latest.id, text);
+      const sendAgent = agentOverride !== null || Boolean(item.latest.agentOverride);
+      const next = sendAgent ? await api.followUp(item.latest.id, text, "change", agentOverride) : await api.followUp(item.latest.id, text);
       setText("");
       setStarting(false);
       onStarted();
@@ -126,16 +136,22 @@ export function Composer({ item, job, busy, onStarted }: { item: Item; job: Job 
   };
 
   const fieldError = error instanceof ApiError ? error.fields.instructions : undefined;
+  const agentFieldError = error instanceof ApiError ? error.fields.agent : undefined;
   // Whether the agent continues one conversation per item (Pi and pi-… launchers), per Settings.
   const { data: settings } = usePoll(api.settings, null);
-  const remembers = Boolean(job && settings?.agentInfo.find((agent) => agent.id === settingsAgentOf(job.effectiveAgent))?.sessions);
+  const defaultFollowUpAgent = job?.effectiveAgent ?? item.latest.agent;
+  const effectiveAgent = agentOverride ?? defaultFollowUpAgent;
+  const remembers = Boolean(
+    effectiveAgent === item.latest.agent &&
+      settings?.agentInfo.find((agent) => agent.id === settingsAgentOf(effectiveAgent))?.sessions,
+  );
 
   return (
     <section aria-label="Next message" className="grid gap-3 rounded-[12px] border border-steel/30 bg-inkwell/40 p-4">
       <label htmlFor="composer" className="sr-only">
         Message to the agent
       </label>
-      {presets.length > 0 && (
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap gap-1.5">
           {presets.map((preset) => (
             <button key={preset.id} type="button" className="btn btn-ghost btn-sm" onClick={() => applyPreset(preset)}>
@@ -143,7 +159,20 @@ export function Composer({ item, job, busy, onStarted }: { item: Item; job: Job 
             </button>
           ))}
         </div>
-      )}
+        <label className="ml-auto flex items-center gap-2 text-[12px] text-fog">
+          <span>Model</span>
+          <AgentSelect
+            ariaLabel="Model for next message"
+            className="field w-auto max-w-[260px] py-1 text-[12.5px]"
+            value={agentOverride}
+            defaultLabel={`Job default (${agentLabel(defaultFollowUpAgent)})`}
+            settings={settings}
+            disabled={starting || busy !== null}
+            error={agentFieldError}
+            onChange={setAgentOverride}
+          />
+        </label>
+      </div>
       <textarea
         id="composer"
         ref={boxRef}
@@ -161,7 +190,7 @@ export function Composer({ item, job, busy, onStarted }: { item: Item; job: Job 
         placeholder="Ask the agent something, or tell it what to change…"
       />
       {fieldError && <p className="text-[12px] text-red">{fieldError}</p>}
-      {error && !fieldError && <ErrorNote error={error} />}
+      {error && !fieldError && !agentFieldError && <ErrorNote error={error} />}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p id="composer-hint" className="max-w-[52ch] text-[12px] leading-snug text-fog">
           {busy

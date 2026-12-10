@@ -324,9 +324,10 @@ export function ItemPage() {
           run={waiting}
           job={job}
           proposal={proposal}
-          onApprove={(instructions) => void act(() => api.approveRun(waiting.id, instructions))}
+          onApprove={(instructions, agent) => void act(() => api.approveRun(waiting.id, instructions, agent))}
           onDismiss={() => void act(() => api.cancelRun(waiting.id))}
-          onPropose={() => void act(() => api.proposeRun(waiting.id))}
+          onPropose={(agent) => void act(() => api.proposeRun(waiting.id, agent))}
+          onChangeAgent={(agent) => void act(() => api.setRunAgent(waiting.id, agent))}
         />
       )}
 
