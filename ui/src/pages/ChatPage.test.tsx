@@ -249,6 +249,7 @@ test("an active job chat offers one-click access to the job's repo and updates f
   vi.spyOn(api, "job").mockResolvedValue({
     id: 11,
     name: "Publish my-ai",
+    folder: null,
     kind: "command",
     repoPath: "/Users/me/local_code/my-ai",
     baseRef: "",
@@ -352,6 +353,7 @@ test("starts a run-scoped chat with folder access and two-word Pi Antigravity al
   vi.spyOn(api, "job").mockResolvedValue({
     id: 7,
     name: "Support triage (Home Server)",
+    folder: null,
     kind: "agent",
     repoPath: "/Users/me/local_code/home-server",
     baseRef: "main",

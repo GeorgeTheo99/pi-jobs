@@ -227,6 +227,8 @@ export interface Run {
 export interface Job {
   id: number;
   name: string;
+  /** Optional folder name for organizing jobs; null means unfiled. */
+  folder: string | null;
   kind: JobKind;
   /** The agent job's repository, or the command job's directory. */
   repoPath: string;
@@ -273,6 +275,7 @@ export interface Job {
 
 export interface JobDraft {
   name: string;
+  folder: string;
   kind: JobKind;
   repoPath: string;
   baseRef: string;
@@ -545,7 +548,13 @@ export const api = {
   createJob: (draft: JobDraft) => request<Job>("POST", "/api/jobs", draft),
   updateJob: (id: number, draft: JobDraft) => request<Job>("PUT", `/api/jobs/${id}`, draft),
   /** Changes only the given fields. */
-  patchJob: (id: number, changes: Partial<JobDraft>) => request<Job>("PATCH", `/api/jobs/${id}`, changes),
+  patchJob: (id: number, changes: Partial<Omit<JobDraft, "folder">> & { folder?: string | null }) => request<Job>("PATCH", `/api/jobs/${id}`, changes),
+  /** Moves one or more jobs to folders (or null to unfile) in one atomic update. */
+  organizeJobs: (moves: { jobId: number; folder: string | null }[]) =>
+    request<{ changed: number; jobs: Job[] }>("POST", "/api/jobs/organize", { moves }),
+  /** Renames, merges, or removes (`to: null`) a job folder across all jobs in it. */
+  renameFolder: (from: string, to: string | null) =>
+    request<{ changed: number; jobs: Job[] }>("POST", "/api/jobs/folders/rename", { from, to }),
   deleteJob: (id: number) => request<{ ok: true }>("DELETE", `/api/jobs/${id}`),
   runJob: (id: number, options?: { payload?: string; allowEmptyPayload?: boolean; agent?: AgentId }) =>
     request<Run>("POST", `/api/jobs/${id}/run`, options ?? {}),
@@ -634,6 +643,7 @@ export const isActive = (status: RunStatus) =>
 export function jobToDraft(job: Job): JobDraft {
   return {
     name: job.name,
+    folder: job.folder ?? "",
     kind: job.kind,
     repoPath: job.repoPath,
     baseRef: job.baseRef,

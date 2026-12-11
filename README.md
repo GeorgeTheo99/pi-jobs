@@ -240,7 +240,7 @@ item starts one with that context, and **Ask about it** on the Inbox opens one
 
 - **The agent reads, you change.** Turn 1 sends a compact index of pi-jobs (settings, non-focused jobs without their full prompt text, recent runs, the focused job or item in full, and for an Inbox chat up to 100 waiting items), and resumed Pi turns send only the delta of changes since the previous turn. The chat agent can inspect any job, run, item or log on demand with read-only `$PI_JOBS_CLI` commands (`$PI_JOBS_CLI job get <id> --json`, `$PI_JOBS_CLI run get <id> --log`, `$PI_JOBS_CLI items --waiting --json`) without exposing API tokens, and ends its reply with the changes it proposes. Each change is a card; nothing happens until you **Apply** it.
 - **Cards are API calls.** Applying a card makes the same request as the matching button, with the
-  same validation (field limits and rules are checked when the card is planned too): create, change, pause or delete a job, Run now, check a watch, send a
+  same validation (field limits and rules are checked when the card is planned too): create, change, organize into folders (`organize_jobs`, `rename_folder`), pause or delete a job, Run now, check a watch, send a
   message on an item, approve, dismiss, cancel, release, re-verify a partial release, close (one item, or many with one card that lists them) or mark replied, change Settings
   (agent commands and added agents too), create or revoke an API token, replace a webhook token. A card says what
   it does and shows the exact old and new value of every field it changes, and links to any run or
@@ -325,7 +325,7 @@ never sends replies, and merges or pushes only in a release you start (or a job'
 automatically).
 
 Jobs are created with `POST /api/jobs` and changed with `PUT` or `PATCH /api/jobs/<id>`: either way
-only the fields sent change. Paused jobs ignore their schedule, webhook and watch. A job's items run side by side, one run per item at a time
+only the fields sent change. Optional `folder` names group jobs into collapsible folders on the Jobs page (`POST /api/jobs/organize` moves jobs in bulk, and `POST /api/jobs/folders/rename` renames, merges or removes a folder without deleting jobs). Paused jobs ignore their schedule, webhook and watch. A job's items run side by side, one run per item at a time
 (a command job's runs, and a job's releases, one per job at a time), and **Settings** caps how many
 runs happen at once (default 2, at most 10).
 

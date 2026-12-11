@@ -1,8 +1,10 @@
 import { readFile, rm } from "node:fs/promises";
 import { HttpError, bearerToken, newToken, prettyPayload, readBody, readJson, safeEqual } from "../http.ts";
 import { ACTIVE_STATUSES, type Job, type Run } from "../store.ts";
-import { agentError, validateJob } from "../validate.ts";
+import { agentError, normalizeFolder, validateJob } from "../validate.ts";
 import type { AppContext, Route } from "./context.ts";
+
+const MAX_ORGANIZE_MOVES = 200;
 
 export function jobRoutes(ctx: AppContext): Route[] {
   const { store, runner, scheduler, findJob, jobView } = ctx;
@@ -37,6 +39,67 @@ export function jobRoutes(ctx: AppContext): Route[] {
           ...(initialRun ? { initialRun } : {}),
           ...(initialWatch ? { initialWatch } : {}),
         };
+      },
+    ],
+    [
+      "POST",
+      /^\/api\/jobs\/organize$/,
+      async (req) => {
+        const body = await readJson(req);
+        if (!Array.isArray(body.moves) || body.moves.length === 0) {
+          throw new HttpError(400, "Fix the highlighted fields", { moves: "Provide at least one {jobId, folder} move" });
+        }
+        if (body.moves.length > MAX_ORGANIZE_MOVES) {
+          throw new HttpError(400, "Fix the highlighted fields", { moves: `At most ${MAX_ORGANIZE_MOVES} jobs at once` });
+        }
+        const moves: { jobId: number; folder: string | null }[] = [];
+        const seen = new Set<number>();
+        for (let i = 0; i < body.moves.length; i++) {
+          const entry = body.moves[i];
+          if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+            throw new HttpError(400, "Fix the highlighted fields", { [`moves.${i}`]: "Each move must be {jobId, folder}" });
+          }
+          const { jobId, folder: rawFolder } = entry as { jobId?: unknown; folder?: unknown };
+          if (typeof jobId !== "number" || !Number.isInteger(jobId) || jobId < 1) {
+            throw new HttpError(400, "Fix the highlighted fields", { [`moves.${i}.jobId`]: "jobId must be a positive integer" });
+          }
+          if (seen.has(jobId)) {
+            throw new HttpError(400, "Fix the highlighted fields", { [`moves.${i}.jobId`]: `Job #${jobId} is listed more than once` });
+          }
+          if (!store.getJob(jobId)) {
+            throw new HttpError(404, `Job #${jobId} not found`);
+          }
+          const { folder, error: folderError } = normalizeFolder(rawFolder);
+          if (folderError) {
+            throw new HttpError(400, "Fix the highlighted fields", { [`moves.${i}.folder`]: folderError });
+          }
+          seen.add(jobId);
+          moves.push({ jobId, folder });
+        }
+        const updated = store.organizeJobs(moves);
+        const latest = store.latestRuns();
+        return { changed: updated.length, jobs: updated.map((job) => jobView(job, latest.get(job.id) ?? null)) };
+      },
+    ],
+    [
+      "POST",
+      /^\/api\/jobs\/folders\/rename$/,
+      async (req) => {
+        const body = await readJson(req);
+        const fromResult = normalizeFolder(body.from);
+        const toResult = normalizeFolder(body.to);
+        const fields: Record<string, string> = {};
+        if (fromResult.error) fields.from = fromResult.error;
+        else if (!fromResult.folder) fields.from = "Current folder name is required";
+        if (toResult.error) fields.to = toResult.error;
+        if (Object.keys(fields).length > 0) throw new HttpError(400, "Fix the highlighted fields", fields);
+        const from = fromResult.folder!;
+        const to = toResult.folder;
+        if (from === to) return { changed: 0, jobs: [] };
+        const updated = store.renameFolder(from, to);
+        if (updated.length === 0) throw new HttpError(404, `No jobs are in folder "${from}"`);
+        const latest = store.latestRuns();
+        return { changed: updated.length, jobs: updated.map((job) => jobView(job, latest.get(job.id) ?? null)) };
       },
     ],
     [

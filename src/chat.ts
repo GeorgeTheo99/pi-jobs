@@ -101,6 +101,7 @@ function jobState(job: Job, store: Store, nextRun: ChatRunnerOptions["nextRun"],
   const base = {
     id: job.id,
     name: job.name,
+    folder: job.folder,
     kind: job.kind,
     repoPath: job.repoPath,
     baseRef: job.baseRef,
@@ -150,6 +151,7 @@ function compactJobState(job: Job, store: Store, nextRun: ChatRunnerOptions["nex
   return {
     id: job.id,
     name: job.name,
+    folder: job.folder,
     kind: job.kind,
     repoPath: job.repoPath,
     baseRef: job.baseRef,
@@ -266,6 +268,7 @@ export function buildState(
     },
     // Any of these also runs as an agent, "pi:<alias>": Pi on that model.
     ...(piModels ? { piModelAliases: piModels.error ? `unavailable: ${piModels.error}` : piModels.models.map((m) => m.alias) } : {}),
+    folders: store.listFolders(),
     jobs: store.listJobs().map((job) => (compact ? compactJobState(job, store, nextRun) : jobState(job, store, nextRun, job.id === focusJobId))),
     apiTokens: store.listTokens().map((token) => ({ name: token.name, lastUsedAt: token.lastUsedAt })),
     recentRuns: store.listRuns({ limit: compact ? COMPACT_RECENT_RUNS : RECENT_RUNS }).map(runState),
@@ -309,7 +312,7 @@ export function buildStateDelta(
     .map(runState);
   const delta: Record<string, unknown> = {
     since,
-    ...(updatedJobs.length > 0 ? { updatedJobs } : {}),
+    ...(updatedJobs.length > 0 ? { folders: store.listFolders(), updatedJobs } : {}),
     ...(changedRuns.length > 0 ? { changedOrActiveRuns: changedRuns } : {}),
   };
   if (items) {
@@ -407,7 +410,9 @@ export function buildChatPrompt({ chat, turn, earlier, state, resumed }: ChatPro
       "",
       "Writing or updating jobs: keep job `prompt`s brief (5–10 lines: intent, scope, hard limits, and only specific report parts like Suggested reply or Release steps). pi-jobs already briefs runs on worktree/no-push boundaries, auto-release stakes, and `$PI_JOBS_RESULT_FILE` outcomes, and the repository's `AGENTS.md` / `docs/` / `scripts/` should own runbooks, test details and multi-line watch or release scripts. Put worktree bootstrap in `setupCommand`, tests in `checkCommand`, and reference `$PI_JOBS_CHECK_COMMAND` in `releaseInstructions` (or call a repo release script). Sanity-check `watchCommand`, `checkCommand` or `verifyCommand` with read-only commands before proposing them. Set `checkWatchAfter: true` or `runAfter: true` on `create_job` when the owner wants an immediate check/run.",
       "",
-      "Validation limits: job `name` ≤ 80 chars; shell fields (`command`, `watchCommand`, `checkCommand`, `verifyCommand`, `notifyCommand`) ≤ 4,000 chars (prefer a script in the repo over multi-line inline scripts); `releaseInstructions` and follow-up `instructions` ≤ 20,000 chars; `autoRelease` requires `releaseInstructions`, `checkCommand` and `verifyCommand`; `cancel_run` only works on waiting/queued/running runs (use `close_item`/`close_items` for finished ones).",
+      "Organizing jobs into folders: each job has an optional `folder` name (null means unfiled). Reuse existing names from `folders` when they fit so names stay consistent. Use `organize_jobs` to move multiple jobs across folders in one card, `rename_folder` to rename, merge or remove a folder, or `update_job` / `create_job` with `folder` for a single job.",
+      "",
+      "Validation limits: job `name` ≤ 80 chars; `folder` ≤ 60 chars (single line, or null); shell fields (`command`, `watchCommand`, `checkCommand`, `verifyCommand`, `notifyCommand`) ≤ 4,000 chars (prefer a script in the repo over multi-line inline scripts); `releaseInstructions` and follow-up `instructions` ≤ 20,000 chars; `autoRelease` requires `releaseInstructions`, `checkCommand` and `verifyCommand`; `cancel_run` only works on waiting/queued/running runs (use `close_item`/`close_items` for finished ones).",
     );
     if (chat.inbox) {
       lines.push(

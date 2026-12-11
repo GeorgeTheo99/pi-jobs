@@ -6,6 +6,7 @@ import type { Job } from "../src/store.ts";
 const job = (overrides: Partial<Job> = {}): Job => ({
   id: 1,
   name: "Daily",
+  folder: null,
   kind: "agent",
   command: null,
   repoPath: "/r",

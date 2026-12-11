@@ -27,6 +27,7 @@ test("opening a database from before push_branch/pushed_to and catch-up/retries 
   assert.equal(store.getJob(1)?.catchUp, true);
   assert.equal(store.getJob(1)?.retries, 2);
   assert.equal(store.getJob(1)?.lastFiredAt, null);
+  assert.equal(store.getJob(1)?.folder, null);
   const run = store.createRun(1, "manual", "pi", null);
   assert.equal(run.pushedTo, null);
   assert.equal(run.attempt, 1);
@@ -119,4 +120,61 @@ test("legacy ship_command jobs and ship-mode runs migrate cleanly to releaseInst
   t.after(() => migrated.close());
   assert.equal(migrated.getJob(job.id)?.releaseInstructions, "Run: scripts/ship.sh --prod");
   assert.equal(migrated.getRun(rel.id)?.mode, "release");
+});
+
+test("job folders list, organize, rename, merge, and unfile atomically", (t) => {
+  const store = new Store(":memory:");
+  t.after(() => store.close());
+  const base = {
+    kind: "command" as const,
+    command: "true",
+    repoPath: "/r",
+    baseRef: "",
+    prompt: "",
+    agent: null,
+    schedule: null,
+    timeoutMinutes: 5,
+    checkCommand: null,
+    pushBranch: false,
+    catchUp: true,
+    retries: 0,
+    watchCommand: null,
+    approveRuns: false,
+    proposeBeforeApproval: false,
+    releaseInstructions: null,
+    verifyCommand: null,
+    autoRelease: false,
+    enabled: true,
+  };
+  const a = store.createJob({ ...base, name: "A", folder: "Support" }, null);
+  const b = store.createJob({ ...base, name: "B", folder: null }, null);
+  const c = store.createJob({ ...base, name: "C", folder: "backups" }, null);
+
+  assert.deepEqual(store.listFolders(), ["backups", "Support"]);
+
+  const organized = store.organizeJobs([
+    { jobId: a.id, folder: "Support" }, // unchanged
+    { jobId: b.id, folder: "Finance" },
+    { jobId: c.id, folder: "Backups" },
+  ]);
+  assert.deepEqual(
+    organized.map((j) => [j.id, j.folder]),
+    [
+      [b.id, "Finance"],
+      [c.id, "Backups"],
+    ],
+  );
+  assert.deepEqual(store.listFolders(), ["Backups", "Finance", "Support"]);
+
+  // Rename Support -> Operations, then merge Finance into Operations.
+  assert.equal(store.renameFolder("Support", "Operations").length, 1);
+  assert.equal(store.getJob(a.id)?.folder, "Operations");
+  assert.equal(store.renameFolder("Finance", "Operations").length, 1);
+  assert.deepEqual(store.listFolders(), ["Backups", "Operations"]);
+
+  // Removing a folder unfiles its jobs without deleting them.
+  assert.equal(store.renameFolder("Operations", null).length, 2);
+  assert.equal(store.getJob(a.id)?.folder, null);
+  assert.equal(store.getJob(b.id)?.folder, null);
+  assert.deepEqual(store.listFolders(), ["Backups"]);
 });

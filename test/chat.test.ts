@@ -799,3 +799,114 @@ test("chat_turns.session_id backfills once on migration and never overwrites leg
   assert.match(prompt2, /The conversation so far/, "must replay earlier transcript after session rotation");
   assert.match(prompt2, /Original question before upgrade/);
 });
+
+test("chat sees existing folders and can move, organize, rename, and remove job folders via action cards", async (t) => {
+  const app = await startApp(t);
+  const backup = (
+    await app.call("POST", "/api/jobs", {
+      name: "DB backup",
+      folder: "Backups",
+      kind: "command",
+      repoPath: app.repo,
+      command: "true",
+    })
+  ).json;
+  const finance = (
+    await app.call("POST", "/api/jobs", {
+      name: "Finance sync",
+      kind: "command",
+      repoPath: app.repo,
+      command: "true",
+    })
+  ).json;
+  const triage = (
+    await app.call("POST", "/api/jobs", {
+      name: "Support triage",
+      repoPath: app.repo,
+      prompt: "Triage issues",
+    })
+  ).json;
+
+  // Turn 1: propose single-job move via update_job, bulk organize_jobs, and rename_folder.
+  const created = await app.call("POST", "/api/chats", {
+    message: actions([
+      {
+        type: "organize_jobs",
+        summary: "Group Finance and Support jobs into folders.",
+        moves: [
+          { jobId: finance.id, folder: "Finance" },
+          { jobId: triage.id, folder: "Support" },
+        ],
+      },
+      {
+        type: "update_job",
+        jobId: backup.id,
+        summary: "Move DB backup into Ops.",
+        changes: { folder: "Ops" },
+      },
+      {
+        type: "update_job",
+        jobId: backup.id,
+        changes: { folder: "  Backups  " }, // no-op after normalization -> invalid
+      },
+    ]),
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.json));
+  const chatId = created.json.id as number;
+  const turn1 = await app.replied(created.json.turns[0].id);
+  assert.equal(turn1.status, "succeeded", turn1.error ?? "");
+
+  // Verify prompt included existing folders and job folder fields.
+  const prompt1 = readFileSync(path.join(app.chats.chatDir(chatId), "prompt-1.txt"), "utf8");
+  assert.match(prompt1, /"folders": \[\s*"Backups"\s*\]/);
+  assert.match(prompt1, /organize_jobs/);
+  assert.match(prompt1, /rename_folder/);
+
+  assert.deepEqual(
+    turn1.actions.map((a) => [a.type, a.status, a.risky, a.title]),
+    [
+      ["organize_jobs", "proposed", false, "Organize 2 jobs into 2 folders"],
+      ["update_job", "proposed", false, `Move job #${backup.id} "DB backup" to folder "Ops"`],
+      ["update_job", "invalid", false, "update_job"],
+    ],
+  );
+
+  // Apply organize_jobs and update_job.
+  const appliedOrg = await app.call("POST", `/api/chats/${chatId}/turns/${turn1.id}/actions/0`, { decision: "apply" });
+  assert.equal(appliedOrg.status, 200, JSON.stringify(appliedOrg.json));
+  assert.equal(appliedOrg.json.action.status, "applied");
+  assert.equal(appliedOrg.json.action.result, "Organized 2 jobs");
+  assert.equal((await app.call("GET", `/api/jobs/${finance.id}`)).json.folder, "Finance");
+  assert.equal((await app.call("GET", `/api/jobs/${triage.id}`)).json.folder, "Support");
+  // Related chats on an organized job should include this chat.
+  const triageView = (await app.call("GET", `/api/jobs/${triage.id}`)).json;
+  assert.ok(triageView.chats.some((c: { id: number }) => c.id === chatId), "organize_jobs links chat to affected jobs");
+
+  const appliedMove = await app.call("POST", `/api/chats/${chatId}/turns/${turn1.id}/actions/1`, { decision: "apply" });
+  assert.equal(appliedMove.status, 200);
+  assert.equal(appliedMove.json.action.status, "applied");
+  assert.equal((await app.call("GET", `/api/jobs/${backup.id}`)).json.folder, "Ops");
+
+  // Turn 2: rename_folder to merge Ops -> Finance, and verify stale basis refusal on organize_jobs.
+  const sent2 = await app.call("POST", `/api/chats/${chatId}/messages`, {
+    message: actions([
+      { type: "rename_folder", from: "Ops", to: "Finance" },
+      { type: "organize_jobs", moves: [{ jobId: triage.id, folder: "Archive" }] },
+    ]),
+  });
+  const turn2 = await app.replied(sent2.json.turns[1].id);
+  assert.equal(turn2.actions[0]!.title, 'Merge folder "Ops" into "Finance" (1 job)');
+  assert.equal(turn2.actions[0]!.risky, false);
+
+  const appliedRename = await app.call("POST", `/api/chats/${chatId}/turns/${turn2.id}/actions/0`, { decision: "apply" });
+  assert.equal(appliedRename.status, 200);
+  assert.equal(appliedRename.json.action.status, "applied");
+  assert.equal((await app.call("GET", `/api/jobs/${backup.id}`)).json.folder, "Finance");
+
+  // Mutate triage's folder externally before applying action 1 -> stale basis must refuse.
+  await app.call("PATCH", `/api/jobs/${triage.id}`, { folder: "Other" });
+  const stale = await app.call("POST", `/api/chats/${chatId}/turns/${turn2.id}/actions/1`, { decision: "apply" });
+  assert.equal(stale.status, 200);
+  assert.equal(stale.json.action.status, "failed");
+  assert.match(stale.json.action.error ?? "", /changed since this was proposed/);
+});

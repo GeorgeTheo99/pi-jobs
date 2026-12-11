@@ -1,4 +1,4 @@
-import { Check, ChevronRight, ShieldAlert, X } from "lucide-react";
+import { Check, ChevronRight, Folder, ShieldAlert, X } from "lucide-react";
 import { Fragment, useMemo, useState } from "react";
 import { Link, useInRouterContext } from "react-router-dom";
 import { CopyButton } from "@/components/ui";
@@ -24,6 +24,9 @@ interface FieldMeta {
 
 const FIELD_META: Record<string, FieldMeta> = {
   name: { label: "Name", kind: "scalar" },
+  folder: { label: "Folder", kind: "scalar" },
+  jobs: { label: "Jobs", kind: "scalar" },
+  moves: { label: "Folder moves", kind: "prose" },
   kind: { label: "Kind", kind: "scalar" },
   repoPath: { label: "Repository", kind: "scalar", mono: true },
   cwd: { label: "Folder", kind: "scalar", mono: true },
@@ -71,7 +74,9 @@ function fieldMeta(field: string): FieldMeta {
 
 function formatHumanScalar(field: string, value: unknown): string {
   if (value === null || value === undefined || value === "") {
-    return field === "agent" ? "Default" : "(none)";
+    if (field === "agent") return "Default";
+    if (field === "folder") return "(unfiled)";
+    return "(none)";
   }
   if (typeof value === "boolean") {
     if (field === "enabled") return value ? "Enabled" : "Paused";
@@ -131,6 +136,57 @@ function snippet(text: string, maxChars = 190): { preview: string; truncated: bo
   const lastSpace = cut.lastIndexOf(" ");
   const clean = lastSpace > maxChars * 0.6 ? cut.slice(0, lastSpace) : cut;
   return { preview: `${clean.replace(/[,;:\s]+$/, "")}…`, truncated: true };
+}
+
+/** Renders an `organize_jobs` proposal grouped by destination folder so the owner can scan it at a glance. */
+function OrganizeMovesView({ text }: { text: string }) {
+  const groups = useMemo(() => {
+    const byDest = new Map<string, { label: string; from: string | null }[]>();
+    for (const rawLine of text.split("\n")) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const match = /^(.+?):\s+(.+?)\s+→\s+(.+)$/.exec(line);
+      if (!match) {
+        const list = byDest.get("") ?? [];
+        list.push({ label: line, from: null });
+        byDest.set("", list);
+        continue;
+      }
+      const [, jobLabel, fromRaw, toRaw] = match;
+      const dest = toRaw === "(unfiled)" ? "(unfiled)" : toRaw!;
+      const from = fromRaw === "(unfiled)" ? null : fromRaw!;
+      const list = byDest.get(dest) ?? [];
+      list.push({ label: jobLabel!, from });
+      byDest.set(dest, list);
+    }
+    return [...byDest.entries()].sort(([a], [b]) => {
+      if (a === "(unfiled)") return 1;
+      if (b === "(unfiled)") return -1;
+      return a.localeCompare(b, undefined, { sensitivity: "base" });
+    });
+  }, [text]);
+
+  return (
+    <div className="grid gap-2">
+      {groups.map(([folder, items]) => (
+        <div key={folder} className="rounded-[9px] border border-steel/30 bg-abyss/40 px-3 py-2">
+          <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-bone">
+            <Folder aria-hidden className={`size-3.5 shrink-0 ${folder === "(unfiled)" ? "text-fog" : "text-amber"}`} />
+            <span>{folder === "(unfiled)" ? "Unfiled" : folder}</span>
+            <span className="text-[11.5px] font-normal text-fog">({items.length})</span>
+          </div>
+          <ul className="mt-1.5 grid gap-1 text-[12.5px] text-bone/90">
+            {items.map((item, idx) => (
+              <li key={idx} className="flex flex-wrap items-baseline gap-x-2">
+                <span>{item.label}</span>
+                {item.from && <span className="text-[11.5px] text-fog">from {item.from}</span>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </div>
+  );
 }
 
 /** A single prose message (e.g. a follow-up instruction): readable text by default, expandable if long. */
@@ -337,6 +393,14 @@ export function ActionCard({
     action.changes[0]!.field === "instructions" &&
     typeof action.changes[0]!.after === "string";
 
+  const organizeMoves =
+    action.type === "organize_jobs" &&
+    action.changes.length === 1 &&
+    action.changes[0]!.field === "moves" &&
+    typeof action.changes[0]!.after === "string"
+      ? action.changes[0]!.after
+      : null;
+
   const hasChanges = action.changes.length > 0;
   const detailsVisible = !decidedQuiet || showDetails;
 
@@ -379,6 +443,8 @@ export function ActionCard({
         <div className="grid gap-2.5">
           {singleFollowUpMessage ? (
             <MessageChange text={action.changes[0]!.after as string} />
+          ) : organizeMoves !== null ? (
+            <OrganizeMovesView text={organizeMoves} />
           ) : (
             <>
               {scalarChanges.length > 0 && (

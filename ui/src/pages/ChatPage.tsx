@@ -91,6 +91,7 @@ export function ChatsPage() {
   const jobId = params.get("jobId") ? Number(params.get("jobId")) : undefined;
   const runId = params.get("runId") ? Number(params.get("runId")) : undefined;
   const urlCwd = params.get("cwd") ?? "";
+  const urlPrompt = params.get("prompt") ?? "";
   const scopedToItem = jobId !== undefined || runId !== undefined;
   const {
     data: chats,
@@ -201,8 +202,9 @@ export function ChatsPage() {
             }}
           />
           <ChatComposer
-            key={newChatDraftKey(jobId, runId)}
+            key={`${newChatDraftKey(jobId, runId)}:${urlPrompt}`}
             draftKey={newChatDraftKey(jobId, runId)}
+            initialText={urlPrompt || undefined}
             busy={false}
             autoFocus
             placeholder={placeholder}

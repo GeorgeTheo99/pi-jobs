@@ -1089,3 +1089,72 @@ emit({ type: "message_end", message: { role: "assistant", stopReason: "stop", co
   assert.equal(chatAfter.turns[0].reply, "Looks healthy.");
   assert.equal(chatAfter.turns[0].live, undefined);
 });
+
+test("jobs support folders on create/patch, bulk organize, and folder rename/merge/remove", async (t) => {
+  const app = await startApp(t);
+  const j1 = await app.call("POST", "/api/jobs", {
+    name: "DB backup",
+    folder: "  Backups  ",
+    kind: "command",
+    repoPath: app.repo,
+    command: "true",
+  });
+  assert.equal(j1.status, 201, JSON.stringify(j1.json));
+  assert.equal(j1.json.folder, "Backups");
+
+  const j2 = await app.call("POST", "/api/jobs", {
+    name: "Nightly check",
+    repoPath: app.repo,
+    prompt: "Check things",
+  });
+  assert.equal(j2.status, 201);
+  assert.equal(j2.json.folder, null);
+
+  // Validation rejects multiline or >60-char folder names.
+  const badNewline = await app.call("PATCH", `/api/jobs/${j2.json.id}`, { folder: "Line1\nLine2" });
+  assert.equal(badNewline.status, 400);
+  assert.ok(badNewline.json.fields?.folder);
+  const badLong = await app.call("PATCH", `/api/jobs/${j2.json.id}`, { folder: "a".repeat(61) });
+  assert.equal(badLong.status, 400);
+  assert.ok(badLong.json.fields?.folder);
+
+  // PATCH sets and clears folder.
+  const patched = await app.call("PATCH", `/api/jobs/${j2.json.id}`, { folder: "Support   Triage" });
+  assert.equal(patched.status, 200);
+  assert.equal(patched.json.folder, "Support Triage");
+  const cleared = await app.call("PATCH", `/api/jobs/${j2.json.id}`, { folder: "" });
+  assert.equal(cleared.status, 200);
+  assert.equal(cleared.json.folder, null);
+
+  // Bulk organize moves multiple jobs in one request and rejects duplicates or missing jobs.
+  const organized = await app.call("POST", "/api/jobs/organize", {
+    moves: [
+      { jobId: j1.json.id, folder: "Ops" },
+      { jobId: j2.json.id, folder: "Ops" },
+    ],
+  });
+  assert.equal(organized.status, 200, JSON.stringify(organized.json));
+  assert.equal(organized.json.changed, 2);
+  assert.deepEqual(
+    organized.json.jobs.map((j: { folder: string | null }) => j.folder),
+    ["Ops", "Ops"],
+  );
+  assert.equal(
+    (await app.call("POST", "/api/jobs/organize", { moves: [{ jobId: j1.json.id, folder: "A" }, { jobId: j1.json.id, folder: "B" }] })).status,
+    400,
+  );
+  assert.equal((await app.call("POST", "/api/jobs/organize", { moves: [{ jobId: 9999, folder: "A" }] })).status, 404);
+
+  // Rename and remove folder.
+  const renamed = await app.call("POST", "/api/jobs/folders/rename", { from: "Ops", to: "Infrastructure" });
+  assert.equal(renamed.status, 200, JSON.stringify(renamed.json));
+  assert.equal(renamed.json.changed, 2);
+  assert.equal((await app.call("GET", `/api/jobs/${j1.json.id}`)).json.folder, "Infrastructure");
+  assert.equal((await app.call("POST", "/api/jobs/folders/rename", { from: "Missing", to: "Other" })).status, 404);
+
+  const removed = await app.call("POST", "/api/jobs/folders/rename", { from: "Infrastructure", to: null });
+  assert.equal(removed.status, 200);
+  assert.equal(removed.json.changed, 2);
+  assert.equal((await app.call("GET", `/api/jobs/${j1.json.id}`)).json.folder, null);
+  assert.equal((await app.call("GET", `/api/jobs/${j2.json.id}`)).json.folder, null);
+});

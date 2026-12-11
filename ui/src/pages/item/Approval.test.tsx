@@ -44,6 +44,7 @@ const baseRun = (overrides: Partial<Run> = {}): Run => ({
 const baseJob: Job = {
   id: 6,
   name: "Support triage (Myai)",
+  folder: null,
   kind: "agent",
   repoPath: "/Users/me/local_code/my-ai",
   baseRef: "main",

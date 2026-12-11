@@ -29,6 +29,8 @@ export type JobKind = "agent" | "command";
 
 export interface JobInput {
   name: string;
+  /** Optional folder name for organizing jobs in the UI; null means unfiled. */
+  folder?: string | null;
   kind: JobKind;
   /** The git repository an agent job works on, or the directory a command job runs in. */
   repoPath: string;
@@ -79,6 +81,7 @@ export interface JobInput {
 
 export interface Job extends JobInput {
   id: number;
+  folder: string | null;
   /** Null means the webhook trigger is off. */
   webhookToken: string | null;
   /** When the schedule last fired (or a missed fire was handled). */
@@ -457,6 +460,7 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ["runs", "failure_kind", "TEXT"],
   ["runs", "result_json", "TEXT"],
   ["runs", "agent_override", "INTEGER NOT NULL DEFAULT 0"],
+  ["jobs", "folder", "TEXT"],
 ];
 
 type Row = Record<string, SQLInputValue>;
@@ -522,6 +526,7 @@ function toJob(row: Row): Job {
   return {
     id: Number(row.id),
     name: String(row.name),
+    folder: typeof row.folder === "string" && row.folder ? row.folder : null,
     kind: row.kind === "command" ? "command" : "agent",
     repoPath: String(row.repo_path),
     baseRef: String(row.base_ref),
@@ -853,6 +858,44 @@ export class Store {
     return this.db.prepare("SELECT * FROM jobs ORDER BY name COLLATE NOCASE, id").all().map((r) => toJob(r as Row));
   }
 
+  /** Distinct non-empty folder names across jobs, sorted case-insensitively. */
+  listFolders(): string[] {
+    return this.db
+      .prepare("SELECT DISTINCT folder FROM jobs WHERE folder IS NOT NULL AND folder != '' ORDER BY folder COLLATE NOCASE")
+      .all()
+      .map((r) => String((r as { folder: string }).folder));
+  }
+
+  /** Moves multiple jobs to folders (or null to unfile) in one transaction; returns the jobs whose folder changed. */
+  organizeJobs(moves: { jobId: number; folder: string | null }[]): Job[] {
+    const ts = now();
+    const changedIds: number[] = [];
+    this.transaction(() => {
+      const update = this.db.prepare("UPDATE jobs SET folder = ?, updated_at = ? WHERE id = ?");
+      for (const { jobId, folder } of moves) {
+        const job = this.getJob(jobId);
+        if (!job || job.folder === folder) continue;
+        update.run(folder, ts, jobId);
+        changedIds.push(jobId);
+      }
+    });
+    return changedIds.map((id) => this.getJob(id)!);
+  }
+
+  /** Renames, merges, or removes (`to = null`) a folder across all its jobs in one transaction. */
+  renameFolder(from: string, to: string | null): Job[] {
+    const ts = now();
+    const ids = this.db
+      .prepare("SELECT id FROM jobs WHERE folder = ? ORDER BY name COLLATE NOCASE, id")
+      .all(from)
+      .map((r) => Number((r as { id: number }).id));
+    if (ids.length === 0 || from === to) return [];
+    this.transaction(() => {
+      this.db.prepare("UPDATE jobs SET folder = ?, updated_at = ? WHERE folder = ?").run(to, ts, from);
+    });
+    return ids.map((id) => this.getJob(id)!);
+  }
+
   getJob(id: number): Job | null {
     const row = this.db.prepare("SELECT * FROM jobs WHERE id = ?").get(id);
     return row ? toJob(row as Row) : null;
@@ -862,14 +905,15 @@ export class Store {
     const ts = now();
     const result = this.db
       .prepare(
-        `INSERT INTO jobs (name, kind, command, repo_path, base_ref, prompt, agent, schedule, webhook_token,
+        `INSERT INTO jobs (name, folder, kind, command, repo_path, base_ref, prompt, agent, schedule, webhook_token,
            timeout_minutes, setup_command, check_command, check_timeout_minutes, push_branch, catch_up, retries, watch_command, approve_runs, propose_before_approval,
            release_instructions, verify_command, auto_release, enabled,
            created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.name,
+        input.folder ?? null,
         input.kind,
         input.command,
         input.repoPath,
@@ -901,7 +945,7 @@ export class Store {
   updateJob(id: number, input: JobInput, webhookToken: string | null): Job | null {
     this.db
       .prepare(
-        `UPDATE jobs SET name = ?, kind = ?, command = ?, repo_path = ?, base_ref = ?, prompt = ?, agent = ?, schedule = ?,
+        `UPDATE jobs SET name = ?, folder = ?, kind = ?, command = ?, repo_path = ?, base_ref = ?, prompt = ?, agent = ?, schedule = ?,
            webhook_token = ?, timeout_minutes = ?, setup_command = ?, check_command = ?, check_timeout_minutes = ?, push_branch = ?, catch_up = ?, retries = ?,
            watch_command = ?, approve_runs = ?, propose_before_approval = ?, ship_command = NULL, release_instructions = ?, verify_command = ?,
            promote_instructions = NULL, promote_verify_command = NULL, auto_release = ?, enabled = ?,
@@ -910,6 +954,7 @@ export class Store {
       )
       .run(
         input.name,
+        input.folder ?? null,
         input.kind,
         input.command,
         input.repoPath,
@@ -1346,6 +1391,8 @@ export class Store {
           const touches =
             action.resultJobId === jobId ||
             action.args.jobId === jobId ||
+            (Array.isArray(action.args.moves) &&
+              action.args.moves.some((m) => m && typeof m === "object" && (m as { jobId?: unknown }).jobId === jobId)) ||
             (action.resultRunId !== undefined && runIds.has(action.resultRunId)) ||
             (typeof action.args.runId === "number" && runIds.has(action.args.runId)) ||
             (action.result !== null &&

@@ -1,6 +1,6 @@
-import { AlertTriangle, MessagesSquare, Play, Plus, RadioTower, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { AlertTriangle, Folder, MessagesSquare, Play, Plus, RadioTower, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
+import { useEffect, useId, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ItemList } from "@/components/Items";
 import { PathPicker } from "@/components/PathPicker";
 import { PiModelSelect } from "@/components/PiModelSelect";
@@ -27,6 +27,7 @@ import { useItems } from "@/lib/useItems";
 
 const EMPTY_DRAFT: JobDraft = {
   name: "",
+  folder: "",
   kind: "agent",
   repoPath: "",
   baseRef: "main",
@@ -61,6 +62,8 @@ function startGateOf(draft: Pick<JobDraft, "kind" | "approveRuns" | "proposeBefo
 
 export function JobPage() {
   const { id } = useParams();
+  const [params] = useSearchParams();
+  const initialFolder = params.get("folder")?.trim() ?? "";
   const jobId = id === undefined ? null : Number(id);
   const [job, setJob] = useState<Job | null>(null);
   const [loadError, setLoadError] = useState<Error | null>(null);
@@ -70,15 +73,16 @@ export function JobPage() {
     api.job(jobId).then(setJob, setLoadError);
   }, [jobId]);
 
-  if (jobId === null) return <JobEditor key="new" job={null} onSaved={setJob} />;
+  if (jobId === null) return <JobEditor key={`new:${initialFolder}`} job={null} initialFolder={initialFolder} onSaved={setJob} />;
   if (loadError) return <ErrorNote error={loadError} />;
   if (!job) return <Skeleton rows={6} />;
   return <JobEditor key={job.id} job={job} onSaved={setJob} />;
 }
 
-function JobEditor({ job, onSaved }: { job: Job | null; onSaved: (job: Job) => void }) {
+function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; initialFolder?: string; onSaved: (job: Job) => void }) {
   const navigate = useNavigate();
-  const [draft, setDraft] = useState<JobDraft>(() => (job ? jobToDraft(job) : EMPTY_DRAFT));
+  const folderListId = useId();
+  const [draft, setDraft] = useState<JobDraft>(() => (job ? jobToDraft(job) : { ...EMPTY_DRAFT, folder: initialFolder }));
   const [fields, setFields] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -92,6 +96,14 @@ function JobEditor({ job, onSaved }: { job: Job | null; onSaved: (job: Job) => v
   const [watchExpanded, setWatchExpanded] = useState(() => Boolean(job?.watchCommand));
   const [releaseExpanded, setReleaseExpanded] = useState(() => Boolean(job?.releaseInstructions || job?.verifyCommand));
   const settings = usePoll(api.settings, null);
+  const allJobs = usePoll(api.jobs, null);
+  const existingFolders = useMemo(
+    () =>
+      [...new Set((allJobs.data ?? []).map((j) => j.folder).filter((f): f is string => Boolean(f)))].sort((a, b) =>
+        a.localeCompare(b, undefined, { sensitivity: "base" }),
+      ),
+    [allJobs.data],
+  );
 
   const set = <K extends keyof JobDraft>(key: K, value: JobDraft[K]) => {
     setDraft((d) => ({ ...d, [key]: value }));
@@ -238,9 +250,25 @@ function JobEditor({ job, onSaved }: { job: Job | null; onSaved: (job: Job) => v
       <PageHeader
         title={job ? job.name : "New job"}
         meta={
-          <Link to="/jobs" className="hover:text-bone">
-            ← Jobs
-          </Link>
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+            <Link to="/jobs" className="hover:text-bone">
+              ← Jobs
+            </Link>
+            {job?.folder && (
+              <>
+                <span aria-hidden className="text-steel">
+                  /
+                </span>
+                <Link
+                  to={`/jobs?folder=${encodeURIComponent(job.folder)}`}
+                  className="inline-flex items-center gap-1 hover:text-bone"
+                >
+                  <Folder aria-hidden className="size-3.5 text-amber" />
+                  {job.folder}
+                </Link>
+              </>
+            )}
+          </div>
         }
         actions={
           job && (
@@ -332,17 +360,38 @@ function JobEditor({ job, onSaved }: { job: Job | null; onSaved: (job: Job) => v
                   {fields.kind && <p className="text-[12px] text-red">{fields.kind}</p>}
                 </div>
               )}
-              <Field label="Name" error={fields.name}>
-                {(p) => (
-                  <input
-                    {...p}
-                    className="field"
-                    value={draft.name}
-                    onChange={(e) => set("name", e.target.value)}
-                    placeholder={isCommand ? "Publish Mac package" : "Support triage"}
-                  />
-                )}
-              </Field>
+              <div className="grid items-start gap-4 sm:grid-cols-[minmax(0,1fr)_220px]">
+                <Field label="Name" error={fields.name}>
+                  {(p) => (
+                    <input
+                      {...p}
+                      className="field"
+                      value={draft.name}
+                      onChange={(e) => set("name", e.target.value)}
+                      placeholder={isCommand ? "Publish Mac package" : "Support triage"}
+                    />
+                  )}
+                </Field>
+                <Field label="Folder (optional)" error={fields.folder}>
+                  {(p) => (
+                    <>
+                      <input
+                        {...p}
+                        list={folderListId}
+                        className="field"
+                        value={draft.folder}
+                        onChange={(e) => set("folder", e.target.value)}
+                        placeholder="Backups"
+                      />
+                      <datalist id={folderListId}>
+                        {existingFolders.map((folder) => (
+                          <option key={folder} value={folder} />
+                        ))}
+                      </datalist>
+                    </>
+                  )}
+                </Field>
+              </div>
               {isCommand ? (
                 <>
                   <Field label="Directory" error={fields.repoPath}>

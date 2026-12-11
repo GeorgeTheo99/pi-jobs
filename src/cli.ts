@@ -25,7 +25,7 @@ const USAGE = `Usage:
   pi-jobs jobs [--json]                           List all jobs with schedule/watch status and warnings
   pi-jobs job get <id> [--json]                   Show a job's full settings and recent watch checks
   pi-jobs job create --json '<obj>' | --file <f> [--check-watch] [--run] [--json]
-  pi-jobs job update <id> [flags] [--json]        Update job fields (--check-command, --release-instructions,
+  pi-jobs job update <id> [flags] [--json]        Update job fields (--folder, --check-command, --release-instructions,
                                                   --setup-command, --check-timeout, --watch-command, --prompt,
                                                   --verify-command, --schedule, --timeout, --retries, --agent,
                                                   --auto-release true|false, --approve-runs true|false,
@@ -346,9 +346,10 @@ async function runApiCommand(argv: string[]): Promise<number> {
     }
     for (const j of jobs) {
       const state = j.enabled ? "enabled" : "paused";
+      const folder = j.folder ? `[${j.folder}] ` : "";
       const watch = j.watchCommand ? (j.watchError ? `WATCH FAIL: ${j.watchError}` : "watch ok") : j.schedule ?? "manual";
       const last = j.lastRun ? `last #${j.lastRun.id} ${j.lastRun.status}` : "never run";
-      console.log(`#${j.id}\t${j.name}\t[${j.kind}, ${state}]\t${watch}\t(${last})`);
+      console.log(`#${j.id}\t${folder}${j.name}\t[${j.kind}, ${state}]\t${watch}\t(${last})`);
       for (const w of j.warnings ?? []) console.log(`  ⚠ ${w}`);
     }
     return 0;
@@ -374,6 +375,7 @@ async function runApiCommand(argv: string[]): Promise<number> {
         console.log(JSON.stringify({ ...safe, webhookEnabled: job.webhookToken !== null }, null, 2));
       } else {
         console.log(`Job #${job.id}: ${job.name} (${job.kind}, ${job.enabled ? "enabled" : "paused"})`);
+        if (job.folder) console.log(`  folder: ${job.folder}`);
         console.log(`  path: ${job.repoPath}${job.kind === "agent" ? ` @ ${job.baseRef}` : ""}`);
         if (job.kind === "agent") console.log(`  agent: ${job.effectiveAgent}${job.agent === null ? " (default)" : ""}`);
         if (job.schedule) console.log(`  schedule: ${job.schedule} (next: ${job.nextRunAt ?? "none"})`);
@@ -439,6 +441,8 @@ async function runApiCommand(argv: string[]): Promise<number> {
 
       const agentOpt = takeOption(rest, "--agent");
       if (agentOpt !== undefined) patch.agent = agentOpt === "default" || agentOpt === "" ? null : agentOpt;
+      const folderOpt = takeOption(rest, "--folder");
+      if (folderOpt !== undefined) patch.folder = folderOpt === "none" || folderOpt === "" ? null : folderOpt;
       const schedOpt = takeOption(rest, "--schedule");
       if (schedOpt !== undefined) patch.schedule = schedOpt === "none" ? "" : schedOpt;
       const timeoutOpt = takeOption(rest, "--timeout");
@@ -773,9 +777,10 @@ async function runLocalReadOnly(argv: string[]): Promise<number> {
       else {
         for (const j of jobs) {
           const state = j.enabled ? "enabled" : "paused";
+          const folder = j.folder ? `[${j.folder}] ` : "";
           const watch = j.watchCommand ? (j.watchError ? `WATCH FAIL: ${j.watchError}` : "watch ok") : j.schedule ?? "manual";
           const last = j.lastRun ? `last #${j.lastRun.id} ${j.lastRun.status}` : "never run";
-          console.log(`#${j.id}\t${j.name}\t[${j.kind}, ${state}]\t${watch}\t(${last})`);
+          console.log(`#${j.id}\t${folder}${j.name}\t[${j.kind}, ${state}]\t${watch}\t(${last})`);
         }
       }
       return 0;
@@ -789,6 +794,7 @@ async function runLocalReadOnly(argv: string[]): Promise<number> {
       if (asJson) console.log(JSON.stringify(safe, null, 2));
       else {
         console.log(`Job #${safe.id}: ${safe.name} (${safe.kind}, ${safe.enabled ? "enabled" : "paused"})`);
+        if (safe.folder) console.log(`  folder: ${safe.folder}`);
         console.log(`  path: ${safe.repoPath}${safe.kind === "agent" ? ` @ ${safe.baseRef}` : ""}`);
         if (safe.kind === "agent") console.log(`  agent: ${safe.effectiveAgent}${safe.agent === null ? " (default)" : ""}`);
         if (safe.schedule) console.log(`  schedule: ${safe.schedule}`);

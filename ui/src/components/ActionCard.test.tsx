@@ -220,3 +220,53 @@ test("a proposed start_session card shows every folder and the full message expa
   expect(screen.getByText(/\/Users\/me\/local_code\/repo-b/)).toBeTruthy();
   expect(screen.getByText("Fix scripts/release.sh in repo-a and verify repo-b.")).toBeTruthy();
 });
+
+test("an organize_jobs card displays destination folder groups inline", () => {
+  render(
+    <ActionCard
+      action={action({
+        type: "organize_jobs",
+        title: "Organize 3 jobs into 2 folders",
+        risky: false,
+        changes: [
+          {
+            field: "moves",
+            before: null,
+            after: [
+              "#15 DB backup: (unfiled) → Backups",
+              "#18 Finance sync: Ops → Finance",
+              "#14 GitHub mirror: (unfiled) → Backups",
+            ].join("\n"),
+          },
+        ],
+      })}
+      busy={false}
+      onDecide={() => {}}
+    />,
+  );
+
+  expect(screen.getByText("Backups")).toBeTruthy();
+  expect(screen.getByText("Finance")).toBeTruthy();
+  expect(screen.getByText("#15 DB backup")).toBeTruthy();
+  expect(screen.getByText("#18 Finance sync")).toBeTruthy();
+  expect(screen.getByText("from Ops")).toBeTruthy();
+});
+
+test("moving a job to a folder shows (unfiled) as the previous value", () => {
+  render(
+    <ActionCard
+      action={action({
+        type: "update_job",
+        title: 'Move job #15 "DB backup" to folder "Backups"',
+        risky: false,
+        changes: [{ field: "folder", before: "", after: "Backups" }],
+      })}
+      busy={false}
+      onDecide={() => {}}
+    />,
+  );
+
+  expect(screen.getByText("Folder")).toBeTruthy();
+  expect(screen.getByText("(unfiled)")).toBeTruthy();
+  expect(screen.getByText("Backups")).toBeTruthy();
+});

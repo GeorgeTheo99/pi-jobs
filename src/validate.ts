@@ -23,6 +23,21 @@ export async function agentError(agent: unknown, settings: Settings, piModels?: 
 
 /** The longest instructions, messages and release instructions the API takes. */
 export const MAX_INSTRUCTIONS = 20_000;
+/** The longest folder name allowed on a job. */
+export const MAX_FOLDER_LENGTH = 60;
+
+/** Validates and normalizes an optional job folder name (`""` and `null` both mean unfiled). */
+export function normalizeFolder(value: unknown): { folder: string | null; error: string | null } {
+  if (value === undefined || value === null) return { folder: null, error: null };
+  if (typeof value !== "string") return { folder: null, error: "Folder must be text or null" };
+  if (/[\x00-\x1f\x7f]/.test(value)) return { folder: null, error: "Keep the folder name on one line" };
+  const cleaned = value.trim().replace(/\s+/g, " ");
+  if (!cleaned) return { folder: null, error: null };
+  if (cleaned.length > MAX_FOLDER_LENGTH) {
+    return { folder: null, error: `Keep the folder name under ${MAX_FOLDER_LENGTH} characters` };
+  }
+  return { folder: cleaned, error: null };
+}
 
 /**
  * Builds a job from a request body. For an update, every field the body leaves out keeps the job's
@@ -37,6 +52,9 @@ export async function validateJob(request: Record<string, unknown>, settings: Se
   const name = text("name");
   if (!name) fields.name = "Name is required";
   else if (name.length > 80) fields.name = "Keep the name under 80 characters";
+
+  const { folder, error: folderError } = normalizeFolder(body.folder);
+  if (folderError) fields.folder = folderError;
 
   // A job's kind is fixed once created: its runs, items and fields mean different things.
   const kind = existing?.kind ?? (body.kind === undefined ? "agent" : body.kind);
@@ -141,6 +159,7 @@ export async function validateJob(request: Record<string, unknown>, settings: Se
   if (Object.keys(fields).length > 0) throw new HttpError(400, "Fix the highlighted fields", fields);
   return {
     name,
+    folder,
     kind: kind as JobInput["kind"],
     repoPath,
     baseRef,

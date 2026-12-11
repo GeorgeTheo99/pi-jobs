@@ -7,7 +7,7 @@ import { MAX_BULK_ITEMS, closableWork, itemHeadCommit } from "./items.ts";
 import { parseVerdict, summarizePayload } from "./report.ts";
 import { cronError } from "./scheduler.ts";
 import { DEFAULT_RETRIES, MAX_RETRIES, NON_WORK_MODES, RELEASE_MODES, type Chat, type ChatAction, type Job, type Run, type Settings, type Store } from "./store.ts";
-import { MAX_INSTRUCTIONS } from "./validate.ts";
+import { MAX_INSTRUCTIONS, normalizeFolder } from "./validate.ts";
 
 /**
  * What a chat's agent may propose. Each action is one call to pi-jobs' own API, made only when the
@@ -32,6 +32,7 @@ export const MAX_ACTIONS = 20;
 /** Fields an action may set on a job, in the order cards show them. */
 const JOB_FIELDS = [
   "name",
+  "folder",
   "kind",
   "repoPath",
   "baseRef",
@@ -118,6 +119,7 @@ function findRun(args: Record<string, unknown>, store: Store): Run {
 export function jobBody(job: Job): Record<JobField, unknown> {
   return {
     name: job.name,
+    folder: job.folder ?? "",
     kind: job.kind,
     repoPath: job.repoPath,
     baseRef: job.baseRef,
@@ -164,6 +166,9 @@ function checkJobFieldsSync(sent: Partial<Record<JobField, unknown>>, existing: 
   const name = text("name");
   if (!name) problems.push("name: Name is required");
   else if (name.length > 80) problems.push("name: Keep the name under 80 characters");
+
+  const { error: folderError } = normalizeFolder(body.folder);
+  if (folderError) problems.push(`folder: ${folderError}`);
 
   const kind = existing?.kind ?? (body.kind === undefined ? "agent" : body.kind);
   if (kind !== "agent" && kind !== "command") problems.push('kind: Use "agent" or "command"');
@@ -246,6 +251,10 @@ const label = (job: Job) => `job #${job.id} "${job.name}"`;
 
 const updateJobTitle = (job: Job, changed: JobField[], fields: Partial<Record<JobField, unknown>>): string => {
   if (changed.length === 1 && changed[0] === "enabled") return `${fields.enabled ? "Resume" : "Pause"} ${label(job)}`;
+  if (changed.length === 1 && changed[0] === "folder") {
+    const dest = normalizeFolder(fields.folder).folder;
+    return dest ? `Move ${label(job)} to folder "${dest}"` : `Remove ${label(job)} from folder "${job.folder}"`;
+  }
   return `Change ${label(job)}: ${changed.join(", ")}`;
 };
 
@@ -388,6 +397,29 @@ function sessionDirs(args: Record<string, unknown>): string[] {
   return dirs;
 }
 
+const MAX_ORGANIZE_MOVES = 200;
+
+function organizeTargets(args: Record<string, unknown>, store: Store) {
+  const raw = args.moves;
+  if (!Array.isArray(raw) || raw.length === 0) throw new ActionError("moves must list at least one {jobId, folder} entry");
+  if (raw.length > MAX_ORGANIZE_MOVES) throw new ActionError(`At most ${MAX_ORGANIZE_MOVES} jobs at once`);
+  const all: { job: Job; from: string | null; to: string | null }[] = [];
+  const seen = new Set<number>();
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) throw new ActionError("Each move must be {jobId, folder}");
+    const entry = item as Record<string, unknown>;
+    const job = findJob(entry, store);
+    if (seen.has(job.id)) throw new ActionError(`Job #${job.id} is listed more than once`);
+    const { folder, error } = normalizeFolder(entry.folder);
+    if (error) throw new ActionError(`folder: ${error}`);
+    seen.add(job.id);
+    all.push({ job, from: job.folder, to: folder });
+  }
+  const targets = all.filter(({ from, to }) => from !== to);
+  if (targets.length === 0) throw new ActionError("These jobs are already in those folders");
+  return { all, targets };
+}
+
 function optionalRunAgent(args: Record<string, unknown>, job: Job | null, store: Store): string | undefined {
   if (args.agent === undefined || args.agent === null) return undefined;
   if (job?.kind === "command") throw new ActionError("Command jobs don't use an agent");
@@ -462,11 +494,12 @@ const DEFINITIONS: Record<string, Definition> = {
       const fields = jobFields(args.changes, "changes");
       checkJobFieldsSync(fields, job);
       const before = jobBody(job);
-      const changed = JOB_FIELDS.filter((field) => fields[field] !== undefined && !same(before[field], fields[field]));
+      const nextValue = (field: JobField) => (field === "folder" ? normalizeFolder(fields.folder).folder : fields[field]);
+      const changed = JOB_FIELDS.filter((field) => fields[field] !== undefined && !same(before[field], nextValue(field)));
       if (changed.length === 0) throw new ActionError(`${label(job)} already has these settings`);
       return {
         title: updateJobTitle(job, changed, fields),
-        changes: changed.map((field) => ({ field, before: before[field], after: fields[field] })),
+        changes: changed.map((field) => ({ field, before: before[field], after: nextValue(field) })),
         risky: changed.some((field) => RISKY_JOB_FIELDS.has(field)),
         basis: job.updatedAt,
       };
@@ -478,6 +511,97 @@ const DEFINITIONS: Record<string, Definition> = {
     outcome: (response) => {
       const job = response as Job;
       return { text: `Saved job #${job.id} "${job.name}"`, jobId: job.id };
+    },
+  },
+  organize_jobs: {
+    help: `organize_jobs {"moves": [{"jobId", "folder": "Folder" | null}, ...]}: move one or more jobs into folders (or null to unfile) in one card; folders are created automatically.`,
+    plan(args, store) {
+      const { all, targets } = organizeTargets(args, store);
+      const destFolders = new Set(targets.map((t) => t.to).filter((f): f is string => f !== null));
+      const unfilingCount = targets.filter((t) => t.to === null).length;
+      const title =
+        destFolders.size === 1 && unfilingCount === 0
+          ? `Move ${plural(targets.length, "job")} to folder "${[...destFolders][0]}"`
+          : destFolders.size === 0
+            ? `Remove ${plural(targets.length, "job")} from folders`
+            : `Organize ${plural(targets.length, "job")} into ${plural(destFolders.size, "folder")}`;
+      return {
+        title,
+        changes: [
+          {
+            field: "moves",
+            before: null,
+            after: targets
+              .map(({ job, from, to }) => `#${job.id} ${job.name}: ${from ?? "(unfiled)"} → ${to ?? "(unfiled)"}`)
+              .join("\n"),
+          },
+        ],
+        risky: false,
+        basis: createHash("sha256")
+          .update(all.map(({ job }) => `${job.id}:${job.folder ?? ""}`).join(" "))
+          .digest("hex"),
+      };
+    },
+    request(args, store) {
+      const { targets } = organizeTargets(args, store);
+      return {
+        method: "POST",
+        path: "/api/jobs/organize",
+        body: { moves: targets.map(({ job, to }) => ({ jobId: job.id, folder: to })) },
+      };
+    },
+    outcome(response) {
+      const { changed } = response as { changed: number };
+      return { text: `Organized ${plural(changed, "job")}` };
+    },
+  },
+  rename_folder: {
+    help: `rename_folder {"from": "Old", "to": "New" | null}: rename or merge a job folder (pass null to remove the folder and unfile its jobs).`,
+    plan(args, store) {
+      const fromRes = normalizeFolder(args.from);
+      if (fromRes.error) throw new ActionError(`from: ${fromRes.error}`);
+      if (!fromRes.folder) throw new ActionError("from must name an existing folder");
+      const toRes = normalizeFolder(args.to);
+      if (toRes.error) throw new ActionError(`to: ${toRes.error}`);
+      const from = fromRes.folder;
+      const to = toRes.folder;
+      if (from === to) throw new ActionError(`Folder is already named "${from}"`);
+      const allJobs = store.listJobs();
+      const jobs = allJobs.filter((j) => j.folder === from);
+      if (jobs.length === 0) throw new ActionError(`No jobs are in folder "${from}"`);
+      const merging = to !== null && allJobs.some((j) => j.folder === to);
+      const title =
+        to === null
+          ? `Remove folder "${from}" (${plural(jobs.length, "job")})`
+          : merging
+            ? `Merge folder "${from}" into "${to}" (${plural(jobs.length, "job")})`
+            : `Rename folder "${from}" to "${to}" (${plural(jobs.length, "job")})`;
+      return {
+        title,
+        changes: [
+          { field: "folder", before: from, after: to },
+          { field: "jobs", before: null, after: jobs.map((j) => `#${j.id} ${j.name}`).join(", ") },
+        ],
+        risky: false,
+        basis: createHash("sha256")
+          .update(`${from}:${jobs.map((j) => j.id).join(",")}`)
+          .digest("hex"),
+      };
+    },
+    request(args) {
+      return {
+        method: "POST",
+        path: "/api/jobs/folders/rename",
+        body: { from: normalizeFolder(args.from).folder, to: normalizeFolder(args.to).folder },
+      };
+    },
+    outcome(response, args) {
+      const { changed } = response as { changed: number };
+      const from = normalizeFolder(args.from).folder!;
+      const to = normalizeFolder(args.to).folder;
+      return {
+        text: to === null ? `Removed folder "${from}" (${plural(changed, "job")} unfiled)` : `Moved ${plural(changed, "job")} from "${from}" to "${to}"`,
+      };
     },
   },
   delete_job: {

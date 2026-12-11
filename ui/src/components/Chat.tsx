@@ -16,6 +16,7 @@ const ACTIONS_FENCE_START = /^```pi-jobs-actions\b/m;
 /** The message box: Enter with ⌘ or Ctrl sends. `compact` is for a narrow column beside a page. */
 export function ChatComposer({
   draftKey,
+  initialText,
   busy,
   disabled = false,
   placeholder,
@@ -26,6 +27,8 @@ export function ChatComposer({
 }: {
   /** When set, persists unsent text across route changes. Pass `key={draftKey}` when it can change. */
   draftKey?: string;
+  /** Optional prefilled message when no unsent draft exists for `draftKey`. */
+  initialText?: string;
   busy: boolean;
   /** Disables sending without claiming a reply is in progress (e.g. while a required directory isn't chosen yet). */
   disabled?: boolean;
@@ -36,7 +39,7 @@ export function ChatComposer({
   compact?: boolean;
 }) {
   const id = useId();
-  const [text, setText] = useState(() => (draftKey ? getChatDraft(draftKey) : ""));
+  const [text, setText] = useState(() => (draftKey ? getChatDraft(draftKey) : "") || initialText || "");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
