@@ -101,7 +101,9 @@ export interface HandoffServiceOptions {
 }
 
 function parseTmuxLine(line: string): TmuxWindow | null {
-  const parts = line.trim().split("\t");
+  const cleaned = line.replace(/\r?\n$/, "");
+  if (!cleaned) return null;
+  const parts = cleaned.split("\t");
   if (parts.length < 4) return null;
   const [session, indexRaw, id, ...nameParts] = parts;
   const index = Number(indexRaw);
@@ -113,9 +115,13 @@ function parseTmuxLine(line: string): TmuxWindow | null {
 const TMUX_SHELL_WRAPPER =
   '"$@"; status=$?; if [ "$status" -ne 0 ]; then printf "\\n[pi exited with status %s]\\n" "$status"; fi; exec "${SHELL:-/bin/zsh}" -l';
 
-export function createTmuxExecutor(env: NodeJS.ProcessEnv = process.env): TmuxExecutor {
+export function createTmuxExecutor(
+  env: NodeJS.ProcessEnv = process.env,
+  options: { baseArgs?: string[] } = {},
+): TmuxExecutor {
+  const baseArgs = options.baseArgs ?? [];
   const execTmux = async (args: string[]): Promise<string> => {
-    const { stdout } = await execFileP("tmux", args, { env, timeout: TMUX_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024 });
+    const { stdout } = await execFileP("tmux", [...baseArgs, ...args], { env, timeout: TMUX_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024 });
     return stdout;
   };
   const shell = env.SHELL || "/bin/zsh";
@@ -144,9 +150,12 @@ export function createTmuxExecutor(env: NodeJS.ProcessEnv = process.env): TmuxEx
     },
 
     async openWindow({ session, name, cwd, argv }): Promise<TmuxWindow> {
+      // Exact session target (`=<name>`) prevents prefix matching; the trailing `:` on `new-window`
+      // targets the session so numeric names like "0" allocate the next window instead of window index 0.
+      const exactSession = `=${session}`;
       let hasSession = false;
       try {
-        await execTmux(["has-session", "-t", session]);
+        await execTmux(["has-session", "-t", exactSession]);
         hasSession = true;
       } catch {
         hasSession = false;
@@ -154,7 +163,7 @@ export function createTmuxExecutor(env: NodeJS.ProcessEnv = process.env): TmuxEx
       const format = "#{session_name}\t#{window_index}\t#{window_id}\t#{window_name}";
       const cmdArgs = [shell, "-l", "-c", TMUX_SHELL_WRAPPER, "_", ...argv];
       const args = hasSession
-        ? ["new-window", "-d", "-P", "-F", format, "-t", session, "-n", name, "-c", cwd, "--", ...cmdArgs]
+        ? ["new-window", "-d", "-P", "-F", format, "-t", `${exactSession}:`, "-n", name, "-c", cwd, "--", ...cmdArgs]
         : ["new-session", "-d", "-P", "-F", format, "-s", session, "-n", name, "-c", cwd, "--", ...cmdArgs];
       const out = await execTmux(args);
       const parsed = parseTmuxLine(out.split("\n")[0] ?? "");

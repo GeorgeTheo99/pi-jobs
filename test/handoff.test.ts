@@ -1,16 +1,22 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import type { AddressInfo } from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
+import { promisify } from "node:util";
 import { interactivePiArgv } from "../src/agents.ts";
 import { createApp } from "../src/app.ts";
 import { ChatRunner } from "../src/chat.ts";
 import { loadConfig } from "../src/config.ts";
-import { HandoffService, type TmuxExecutor, type TmuxWindow } from "../src/handoff.ts";
+import { createTmuxExecutor, HandoffService, type TmuxExecutor, type TmuxWindow } from "../src/handoff.ts";
 import { Scheduler } from "../src/scheduler.ts";
 import { git, setup, waitForFinish } from "./helpers.ts";
+
+const execFileP = promisify(execFile);
 
 class FakeTmux implements TmuxExecutor {
   available = true;
@@ -321,4 +327,50 @@ test("settings validate and preserve handoffTmuxSession and handoffTerminalUrl",
   assert.equal(invalid.status, 400);
   assert.ok(invalid.json.fields.handoffTmuxSession);
   assert.ok(invalid.json.fields.handoffTerminalUrl);
+});
+
+test("createTmuxExecutor appends windows to numeric session 0 without colliding on window index 0", async (t) => {
+  const socket = `pi-jobs-test-${randomUUID().slice(0, 8)}`;
+  const baseArgs = ["-L", socket, "-f", "/dev/null"];
+  const env: NodeJS.ProcessEnv = { ...process.env, SHELL: "/bin/sh" };
+  delete env.TMUX;
+  const tmux = createTmuxExecutor(env, { baseArgs });
+  if (!(await tmux.isAvailable())) {
+    t.skip("tmux not installed");
+    return;
+  }
+
+  t.after(async () => {
+    await execFileP("tmux", ["-L", socket, "kill-server"], { env }).catch(() => {});
+  });
+
+  const cwd = os.tmpdir();
+  // Create a session whose name shares prefix "0" so we also verify exact session matching.
+  const other = await tmux.openWindow({ session: "0-other", name: "other", cwd, argv: ["sleep", "60"] });
+  assert.equal(other.session, "0-other");
+
+  // Session "0" does not exist yet: openWindow creates it (window index 0 under default base-index 0).
+  const first = await tmux.openWindow({ session: "0", name: "pj-1-first", cwd, argv: ["sleep", "60"] });
+  assert.equal(first.session, "0");
+  assert.equal(first.index, 0);
+  assert.equal(first.name, "pj-1-first");
+
+  // Second and third windows in session "0" must allocate fresh indices rather than failing with "index 0 in use".
+  const second = await tmux.openWindow({ session: "0", name: "pj-2-second", cwd, argv: ["sleep", "60"] });
+  assert.equal(second.session, "0");
+  assert.equal(second.index, 1);
+  assert.equal(second.name, "pj-2-second");
+
+  // Also verify with base-index 1 (common user config): next window allocates index 2, never index 0.
+  await execFileP("tmux", ["-L", socket, "set-option", "-g", "base-index", "1"], { env });
+  const third = await tmux.openWindow({ session: "0", name: "pj-3-third", cwd, argv: ["sleep", "60"] });
+  assert.equal(third.session, "0");
+  assert.equal(third.index, 2);
+  assert.equal(third.name, "pj-3-third");
+
+  const windows = await tmux.listWindows();
+  assert.ok(windows.some((w) => w.id === first.id && w.session === "0"));
+  assert.ok(windows.some((w) => w.id === second.id && w.session === "0"));
+  assert.ok(windows.some((w) => w.id === third.id && w.session === "0"));
+  assert.equal(await tmux.selectWindow(third.id), true);
 });
