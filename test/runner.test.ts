@@ -1193,6 +1193,48 @@ test("a release that rebased onto a moved base counts as released, by patch", as
   assert.equal(released.commits, 0);
 });
 
+test("a release whose rebase resolved a conflict counts as released; work dropped for what the base has does not", async (t) => {
+  const ctx = setup();
+  t.after(ctx.cleanup);
+  const remote = path.join(ctx.root, "remote.git");
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
+  git(ctx.repo, "remote", "add", "origin", remote);
+  git(ctx.repo, "push", "-q", "origin", "main");
+  const job = ctx.store.createJob(ctx.jobInput({ releaseInstructions: "Release it" }), null);
+  const other = path.join(ctx.root, "other");
+  execFileSync("git", ["clone", "-q", remote, other]);
+  const theirs = (text: string) => {
+    git(other, "pull", "-q", "origin", "main");
+    writeFileSync(path.join(other, "committed.txt"), text);
+    git(other, "add", "committed.txt");
+    git(other, "-c", "user.name=o", "-c", "user.email=o@example.com", "commit", "-qm", "theirs");
+    git(other, "push", "-q", "origin", "main");
+  };
+  const change = async () => {
+    ctx.useFakeAgent("commit");
+    const started = ctx.runner.trigger(job, "manual");
+    assert.ok("run" in started);
+    return waitForFinish(ctx.runner, started.run.id);
+  };
+
+  // Someone else adds the same file meanwhile: the rebase has to resolve it, so the patch that lands differs.
+  const changed = await change();
+  theirs("by someone else\n");
+  ctx.useFakeAgent("resolve-release");
+  const released = await waitForFinish(ctx.runner, (await ctx.runner.release(changed)).id);
+  assert.equal(released.status, "succeeded", `${released.error} ${readFileSync(ctx.runner.logPath(released.id), "utf8")}`);
+  assert.match(git(ctx.repo, "cherry", "origin/main", changed.headCommit!), /^\+ /, "by patch alone it would not count");
+  assert.equal(git(remote, "show", "main:committed.txt"), "by agent");
+
+  // An agent that resets to the base and says "Released" released nothing: no commit of the item's is there.
+  theirs("theirs again\n");
+  const dropped = await change();
+  ctx.useFakeAgent("reset-release");
+  const not = await waitForFinish(ctx.runner, (await ctx.runner.release(dropped)).id);
+  assert.equal(not.status, "failed");
+  assert.equal(not.error, "The item's result isn't on origin/main, so it wasn't released");
+});
+
 test("a run whose agent was removed from Settings fails without retries", async (t) => {
   const ctx = setup();
   t.after(ctx.cleanup);

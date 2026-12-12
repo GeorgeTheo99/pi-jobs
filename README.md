@@ -209,7 +209,8 @@ its page. **Approve & release** sends it out when a job has **release instructio
   while the job is paused.
 - **Checked, not taken on the agent's word.** Agents often exit 0 after stopping at a failed step.
   A release succeeds only if it doesn't report `released: false` / "Not released", the item's result
-  is on `origin/<base>` after a fetch (as the same commits, or as the same patches after a rebase),
+  is on `origin/<base>` after a fetch (as the same commits, as the same patches after a rebase, or,
+  when the rebase had to resolve a conflict, as commits with the same author, time and subject),
   and the verify command passes. A release that failed after it pushed, or timed out after its
   result went out, stays in **Waiting for you** as failed and says it may have gone out. An agent
   that reports it didn't release may have pushed before the step that stopped it, so git and the

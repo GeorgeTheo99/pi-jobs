@@ -41,6 +41,18 @@ switch (mode) {
     execFileSync("git", ["push", "-q", "origin", "HEAD:main"]);
     console.log("Released\nrebased onto main and pushed");
     break;
+  case "resolve-release":
+    // Like a release onto a main that changed the same lines: the rebase resolves the conflict, so the pushed commit's patch differs.
+    execFileSync("git", ["-c", "user.name=agent", "-c", "user.email=agent@example.com", "pull", "-q", "--rebase", "-X", "theirs", "origin", "main"]);
+    execFileSync("git", ["push", "-q", "origin", "HEAD:main"]);
+    console.log("Released\nrebased onto main, resolved a conflict and pushed");
+    break;
+  case "reset-release":
+    // An agent that gave up the item's work for what main has, and says it released.
+    execFileSync("git", ["fetch", "-q", "origin", "main"]);
+    execFileSync("git", ["reset", "-q", "--hard", "FETCH_HEAD"]);
+    console.log("Released\nmain already has everything");
+    break;
   case "stage":
     // Like a staging release: deploy what is checked out to staging, never main.
     writeFileSync(pidFile, JSON.stringify({ prompt, commit: process.env.PI_JOBS_RELEASE_COMMIT }));

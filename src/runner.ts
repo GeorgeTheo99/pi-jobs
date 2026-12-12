@@ -2294,14 +2294,31 @@ const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1
 const inDirectory = (mode: RunMode) => mode === "command" || RELEASE_MODES.includes(mode);
 
 
+/** What a rebase keeps of a commit even when resolving a conflict changes its patch: who wrote it, when, and its subject. */
+const AUTHORED = "--format=%ae%x09%at%x09%s";
+
 /**
  * Whether a commit is on the base branch: itself, or (after a rebase gave its commits new ids) every
- * change it made since it left the base, by patch (`git cherry`).
+ * change it made since it left the base, by patch (`git cherry`). A commit whose patch isn't there
+ * still counts when the base has gained a commit by the same author at the same second with the same
+ * subject: the rebase had to resolve a conflict, which changes the patch but none of those.
  */
 async function isReleased(repo: string, commit: string, target: string): Promise<boolean> {
   if (await isAncestor(repo, commit, target)) return true;
-  const missing = await git(repo, ["cherry", target, commit]).catch(() => "+");
-  return !missing.split("\n").some((line) => line.startsWith("+"));
+  const missing = (await git(repo, ["cherry", target, commit]).catch(() => "+"))
+    .split("\n")
+    .filter((line) => line.startsWith("+"))
+    .map((line) => line.slice(1).trim());
+  if (missing.length === 0) return true;
+  if (missing.some((id) => !/^[0-9a-f]{40,64}$/.test(id))) return false;
+  const fork = await git(repo, ["merge-base", commit, target]).catch(() => "");
+  if (!fork) return false;
+  const gained = new Set((await git(repo, ["log", AUTHORED, `${fork}..${target}`]).catch(() => "")).split("\n"));
+  for (const id of missing) {
+    const authored = await git(repo, ["show", "-s", AUTHORED, id]).catch(() => "");
+    if (!authored || !gained.has(authored)) return false;
+  }
+  return true;
 }
 
 /** Whether `commit` itself is on `target`. */
