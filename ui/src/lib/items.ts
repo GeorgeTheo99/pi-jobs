@@ -1,4 +1,14 @@
-import { isReleaseMode, type ItemData, type ItemState, type RelatedChat, type Run, type Verdict, type VerifiedReleaseLink } from "./api";
+import {
+  isReleaseMode,
+  type HandoffRecord,
+  type HandoffSummary,
+  type ItemData,
+  type ItemState,
+  type RelatedChat,
+  type Run,
+  type Verdict,
+  type VerifiedReleaseLink,
+} from "./api";
 import { summarizePayload } from "./format";
 
 export type { ItemState } from "./api";
@@ -24,6 +34,10 @@ export interface Item {
   replied: boolean;
   /** Approve & release can start now. */
   canRelease: boolean;
+  /** Most recent bespoke Pi session handoff for this item, when handed off. */
+  latestHandoff?: HandoffSummary | null;
+  /** Bespoke Pi session handoffs for this item (on single-item responses). */
+  handoffs?: HandoffRecord[];
   /** Chats connected to this item (on single-item responses). */
   chats?: RelatedChat[];
   /** Partial releases verified as fully shipped after one of this item's runs succeeded. */
@@ -58,6 +72,8 @@ export function toItem(data: ItemData): Item {
     withChanges: byId(data.withChangesId),
     replied: data.replied,
     canRelease: data.canRelease,
+    latestHandoff: data.latestHandoff,
+    handoffs: data.handoffs,
     chats: data.chats,
     verifiedReleases: data.verifiedReleases,
   };

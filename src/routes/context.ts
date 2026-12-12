@@ -4,6 +4,7 @@ import { AGENT_PRESETS, agentLabel, buildArgv, commandProgram, isBuiltinAgent, r
 import type { CallApi } from "../actions.ts";
 import type { ChatRunner } from "../chat.ts";
 import type { Config } from "../config.ts";
+import type { HandoffService } from "../handoff.ts";
 import type { Notifier } from "../notify.ts";
 import { HttpError } from "../http.ts";
 import type { Runner } from "../runner.ts";
@@ -22,6 +23,7 @@ export interface AppContext {
   runner: Runner;
   scheduler: Scheduler;
   chats: ChatRunner;
+  handoffs: HandoffService;
   notifier?: Notifier;
   /** The token each request signed in with. */
   sessions: WeakMap<IncomingMessage, ApiToken>;
@@ -44,7 +46,10 @@ export function tildePath(fullPath: string): string {
   return fullPath.startsWith(`${home}/`) ? `~/${fullPath.slice(home.length + 1)}` : fullPath;
 }
 
-export function createContext(base: Pick<AppContext, "config" | "store" | "runner" | "scheduler" | "chats" | "notifier">, envPath: string): AppContext {
+export function createContext(
+  base: Pick<AppContext, "config" | "store" | "runner" | "scheduler" | "chats" | "handoffs" | "notifier">,
+  envPath: string,
+): AppContext {
   const { config, store, scheduler } = base;
   let checkoutCache: { at: number; checkouts: Promise<Checkout[]> } | null = null;
   return {

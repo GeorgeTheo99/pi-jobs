@@ -1,4 +1,4 @@
-import { Check, LoaderCircle, MessagesSquare, RefreshCw, Sparkles } from "lucide-react";
+import { Check, LoaderCircle, MessagesSquare, RefreshCw, Sparkles, Terminal } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { AgentSelect } from "@/components/AgentSelect";
@@ -17,6 +17,7 @@ export function Approval({
   onDismiss,
   onPropose,
   onChangeAgent,
+  onHandoff,
 }: {
   run: Run;
   job: Job | null;
@@ -25,6 +26,7 @@ export function Approval({
   onDismiss: () => void;
   onPropose?: (agent?: AgentId | null) => void;
   onChangeAgent?: (agent: AgentId | null) => void;
+  onHandoff?: () => void;
 }) {
   const { fields } = summarizePayload(run.payload);
   const paused = job?.enabled === false;
@@ -211,6 +213,16 @@ export function Approval({
             <MessagesSquare aria-hidden className="size-3.5" />
             Chat about it
           </Link>
+          {onHandoff && (
+            <button
+              type="button"
+              className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-fog hover:text-bone"
+              onClick={onHandoff}
+            >
+              <Terminal aria-hidden className="size-3.5" />
+              Prompt &amp; Pi handoff
+            </button>
+          )}
           {paused && <span className="text-[12px] text-fog">Job is paused. Resume it to start.</span>}
         </div>
         <div className="flex w-full flex-wrap justify-end gap-2 sm:w-auto">

@@ -202,6 +202,49 @@ export function withSession(argv: string[], sessionId: string | null): string[] 
   return [...argv.slice(0, index + 1), "--session-id", sessionId, ...argv.slice(index + 1)];
 }
 
+/**
+ * Turns a configured Pi headless command line (`pi -p {prompt}`, `env … pi agy neon -p {prompt}`,
+ * `pi-claude -p {prompt}`) into an interactive Pi argv that attaches a handoff file and initial
+ * prompt, stripping headless print/mode flags while keeping any leading `env`, launcher, model alias,
+ * or custom flags intact.
+ */
+export function interactivePiArgv(
+  command: string,
+  options: { name?: string; handoffFile: string; message?: string },
+): string[] {
+  const raw = splitCommand(command);
+  const program = commandProgram(raw);
+  if (!isPiProgram(program)) throw new Error(`Agent command "${command}" is not a Pi launcher`);
+  const cleaned: string[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const arg = raw[i]!;
+    if (arg === "-p" || arg === "--print" || arg === PROMPT_TOKEN) continue;
+    if (arg === "--mode") {
+      i++;
+      continue;
+    }
+    if (arg.startsWith("--mode=")) continue;
+    cleaned.push(arg);
+  }
+  let insertAt = cleaned.indexOf(program);
+  if (path.basename(program) === "pi") {
+    const first = cleaned[insertAt + 1];
+    if (first !== undefined && !first.startsWith("-")) {
+      insertAt++;
+      const second = cleaned[insertAt + 1];
+      if (first === "agy" && second !== undefined && !second.startsWith("-")) {
+        insertAt++;
+      }
+    }
+  }
+  const named = options.name
+    ? [...cleaned.slice(0, insertAt + 1), "--name", options.name, ...cleaned.slice(insertAt + 1)]
+    : cleaned;
+  const tail = [`@${options.handoffFile}`];
+  if (options.message?.trim()) tail.push(options.message.trim());
+  return [...named, ...tail];
+}
+
 /** Resolves an executable the way spawn() will, returning its absolute path or null. */
 export async function resolveExecutable(
   name: string,

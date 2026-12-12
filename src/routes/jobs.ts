@@ -120,7 +120,8 @@ export function jobRoutes(ctx: AppContext): Route[] {
       /^\/api\/jobs\/(\d+)$/,
       async (_req, [id]) => {
         const job = findJob(id);
-        return { ...jobView(job), chats: store.chatsForJob(job.id), watchRuns: store.listWatchRuns(job.id, 10) };
+        const handoffs = await ctx.handoffs.enrich(store.handoffsForJob(job.id));
+        return { ...jobView(job), chats: store.chatsForJob(job.id), watchRuns: store.listWatchRuns(job.id, 10), handoffs };
       },
     ],
     [

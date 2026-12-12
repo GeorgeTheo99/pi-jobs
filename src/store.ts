@@ -248,6 +248,31 @@ export interface RelatedChat {
   actions: string[];
 }
 
+export type HandoffKind = "item" | "job";
+
+/** A bespoke interactive Pi session launched in tmux from a pi-jobs item or job. */
+export interface Handoff {
+  id: number;
+  jobId: number;
+  itemId: number | null;
+  runId: number | null;
+  kind: HandoffKind;
+  agent: AgentId;
+  cwd: string;
+  branch: string | null;
+  worktree: string | null;
+  handoffFile: string;
+  tmuxSession: string;
+  tmuxWindowId: string;
+  tmuxTarget: string;
+  tmuxWindowName: string;
+  note: string | null;
+  requestedBy: string | null;
+  createdAt: string;
+}
+
+export type HandoffInput = Omit<Handoff, "id" | "createdAt">;
+
 /** One message from the owner and the agent's reply, with the actions it proposed. */
 export interface ChatTurn {
   id: number;
@@ -277,7 +302,13 @@ export interface Settings {
   notifyCommand: string | null;
   /** Where the owner opens the UI (behind a proxy, say), for links in notifications; null to use the local address. */
   publicUrl: string | null;
+  /** tmux session name where bespoke Pi handoff windows are opened (default "0"). */
+  handoffTmuxSession: string;
+  /** Optional web terminal URL (e.g. "/terminal/" or "https://host/terminal/") opened when clicking a Pi session handoff link. */
+  handoffTerminalUrl: string | null;
 }
+
+export const DEFAULT_HANDOFF_TMUX_SESSION = "0";
 
 export const MAX_CONCURRENT = 10;
 
@@ -298,6 +329,8 @@ export const DEFAULT_SETTINGS: Settings = {
   // A failure nobody hears about repeats for days: on a Mac, say so on the desktop until the owner picks something else.
   notifyCommand: process.platform === "darwin" ? DESKTOP_NOTIFY_COMMAND : null,
   publicUrl: null,
+  handoffTmuxSession: DEFAULT_HANDOFF_TMUX_SESSION,
+  handoffTerminalUrl: null,
 };
 
 /** How a job's scheduled runs went just before one of them: the failures in a row, oldest first by time. */
@@ -404,6 +437,27 @@ CREATE TABLE IF NOT EXISTS watch_runs (
   checked_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS watch_runs_by_job ON watch_runs(job_id, id DESC);
+CREATE TABLE IF NOT EXISTS handoffs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+  item_id INTEGER,
+  run_id INTEGER REFERENCES runs(id) ON DELETE SET NULL,
+  kind TEXT NOT NULL,
+  agent TEXT NOT NULL,
+  cwd TEXT NOT NULL,
+  branch TEXT,
+  worktree TEXT,
+  handoff_file TEXT NOT NULL,
+  tmux_session TEXT NOT NULL,
+  tmux_window_id TEXT NOT NULL,
+  tmux_target TEXT NOT NULL,
+  tmux_window_name TEXT NOT NULL,
+  note TEXT,
+  requested_by TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS handoffs_by_item ON handoffs(item_id, id DESC);
+CREATE INDEX IF NOT EXISTS handoffs_by_job ON handoffs(job_id, id DESC);
 `;
 
 /** Columns added after the first release; ALTER TABLE adds them to existing databases. */
@@ -601,6 +655,29 @@ function toTurn(row: Row): ChatTurn {
     createdAt: String(row.created_at),
     startedAt: (row.started_at as string | null) ?? null,
     finishedAt: (row.finished_at as string | null) ?? null,
+  };
+}
+
+function toHandoff(row: Row): Handoff {
+  const num = (v: SQLInputValue | undefined) => (v == null ? null : Number(v));
+  return {
+    id: Number(row.id),
+    jobId: Number(row.job_id),
+    itemId: num(row.item_id),
+    runId: num(row.run_id),
+    kind: row.kind === "job" ? "job" : "item",
+    agent: String(row.agent),
+    cwd: String(row.cwd),
+    branch: (row.branch as string | null) ?? null,
+    worktree: (row.worktree as string | null) ?? null,
+    handoffFile: String(row.handoff_file),
+    tmuxSession: String(row.tmux_session),
+    tmuxWindowId: String(row.tmux_window_id),
+    tmuxTarget: String(row.tmux_target),
+    tmuxWindowName: String(row.tmux_window_name),
+    note: (row.note as string | null) ?? null,
+    requestedBy: (row.requested_by as string | null) ?? null,
+    createdAt: String(row.created_at),
   };
 }
 
@@ -1411,6 +1488,93 @@ export class Store {
     return related;
   }
 
+  createHandoff(input: HandoffInput): Handoff {
+    const result = this.db
+      .prepare(
+        `INSERT INTO handoffs (
+          job_id, item_id, run_id, kind, agent, cwd, branch, worktree, handoff_file,
+          tmux_session, tmux_window_id, tmux_target, tmux_window_name, note, requested_by, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.jobId,
+        input.itemId,
+        input.runId,
+        input.kind,
+        input.agent,
+        input.cwd,
+        input.branch,
+        input.worktree,
+        input.handoffFile,
+        input.tmuxSession,
+        input.tmuxWindowId,
+        input.tmuxTarget,
+        input.tmuxWindowName,
+        input.note,
+        input.requestedBy,
+        now(),
+      );
+    return this.getHandoff(Number(result.lastInsertRowid))!;
+  }
+
+  getHandoff(id: number): Handoff | null {
+    const row = this.db.prepare("SELECT * FROM handoffs WHERE id = ?").get(id) as Row | undefined;
+    return row ? toHandoff(row) : null;
+  }
+
+  listHandoffs({ jobId, itemId, limit = 50 }: { jobId?: number; itemId?: number; limit?: number } = {}): Handoff[] {
+    const clauses: string[] = [];
+    const values: SQLInputValue[] = [];
+    if (jobId !== undefined) {
+      clauses.push("job_id = ?");
+      values.push(jobId);
+    }
+    if (itemId !== undefined) {
+      clauses.push("item_id = ?");
+      values.push(itemId);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    return this.db
+      .prepare(`SELECT * FROM handoffs ${where} ORDER BY id DESC LIMIT ?`)
+      .all(...values, limit)
+      .map((r) => toHandoff(r as Row));
+  }
+
+  handoffsForItem(itemId: number, limit = 10): Handoff[] {
+    return this.db
+      .prepare("SELECT * FROM handoffs WHERE item_id = ? ORDER BY id DESC LIMIT ?")
+      .all(itemId, limit)
+      .map((r) => toHandoff(r as Row));
+  }
+
+  handoffsForJob(jobId: number, limit = 10): Handoff[] {
+    return this.db
+      .prepare("SELECT * FROM handoffs WHERE job_id = ? AND kind = 'job' ORDER BY id DESC LIMIT ?")
+      .all(jobId, limit)
+      .map((r) => toHandoff(r as Row));
+  }
+
+  latestHandoffsByItem(itemIds: number[]): Map<number, Handoff> {
+    const map = new Map<number, Handoff>();
+    if (itemIds.length === 0) return map;
+    const placeholders = itemIds.map(() => "?").join(", ");
+    const rows = this.db
+      .prepare(
+        `SELECT h.* FROM handoffs h
+         INNER JOIN (
+           SELECT item_id, MAX(id) AS max_id FROM handoffs
+           WHERE item_id IN (${placeholders})
+           GROUP BY item_id
+         ) latest ON h.id = latest.max_id`,
+      )
+      .all(...itemIds) as Row[];
+    for (const row of rows) {
+      const handoff = toHandoff(row);
+      if (handoff.itemId !== null) map.set(handoff.itemId, handoff);
+    }
+    return map;
+  }
+
   /** Runs that were mid-flight when the server stopped cannot be resumed; returns them, now failed. */
   failInterruptedRuns(): Run[] {
     return this.db
@@ -1484,6 +1648,11 @@ export class Store {
             ? DESKTOP_NOTIFY_COMMAND
             : saved.notifyCommand,
       publicUrl: saved.publicUrl ?? null,
+      handoffTmuxSession:
+        typeof saved.handoffTmuxSession === "string" && saved.handoffTmuxSession.trim()
+          ? saved.handoffTmuxSession.trim()
+          : DEFAULT_HANDOFF_TMUX_SESSION,
+      handoffTerminalUrl: saved.handoffTerminalUrl ?? null,
     };
   }
 

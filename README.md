@@ -267,6 +267,26 @@ The API: `GET`/`POST /api/chats` (`{"message", "jobId"?, "runId"?, "inbox"?: tru
 /api/chats/<id>/turns/<turn>/log`, and `POST /api/chats/<id>/turns/<turn>/actions/<index>` with
 `{"decision": "apply" | "dismiss"}` (the response carries a created token's value, once).
 
+### Prompt for agent & Pi session handoff
+
+Every item page and job page has a **Prompt & Pi handoff** button that generates a self-contained
+prompt with full context (job instructions, trigger payload fenced as data, run history, failure
+summary, branch/commits, log paths and `$PI_JOBS_CLI` commands):
+
+- **Copy prompt:** inspect, edit and copy the prompt into any agent session without touching tmux.
+- **Hand off to Pi session:** saves the prompt under `~/.pi/handoffs/` and opens a fresh
+  interactive Pi window in the configured tmux session (default `0`, configured in **Settings**).
+  - For an item, pi-jobs reuses its kept worktree or attaches a git worktree on its existing branch
+    when one exists, falling back to the repository/job directory otherwise.
+  - The item is marked **Handed to Pi session** (banner on the item page, chip on Inbox/job lists,
+    and entry in run details) with live/ended window status and an **Open Pi session** / **Focus in
+    tmux** link that selects that exact tmux window before opening Settings' **Web terminal URL**
+    (such as `/terminal/`).
+
+The API: `GET /api/runs/<id>/handoff-prompt`, `POST /api/runs/<id>/handoff`,
+`GET /api/jobs/<id>/handoff-prompt`, `POST /api/jobs/<id>/handoff`, `GET /api/handoffs`, and
+`POST /api/handoffs/<id>/focus`.
+
 ### The Inbox
 
 The home page groups runs into **items**: a run started by a trigger, with its retries, follow-ups
@@ -519,6 +539,6 @@ Vite and Tailwind 4 in a dark navy and amber theme.
 | `npm --prefix ui run dev` | Vite dev server, proxying `/api` to :8790 |
 | `npm run check` | Typecheck, server tests, UI lint and tests, UI build |
 
-Not built yet: taking over a run interactively, and releasing several items as one batch. Merging and pushing happen only
+Not built yet: releasing several items as one batch. Merging and pushing happen only
 in a release, which you start (or a job's Release automatically), on purpose: pushing a base
 branch deploys some apps.

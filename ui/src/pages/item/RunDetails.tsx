@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { TRIGGER_LABELS, agentLabel, api, type Job, type Run, type RunPhase } from "@/lib/api";
+import { TRIGGER_LABELS, agentLabel, api, type HandoffRecord, type Job, type Run, type RunPhase } from "@/lib/api";
 import { dateTime, runDelaySummary, runDuration } from "@/lib/format";
 import { useNow } from "@/lib/usePoll";
 
 const MAX_LOG_CHARS = 2_000_000;
 
-export function RunDetails({ run, job }: { run: Run; job: Job | null }) {
+export function RunDetails({ run, job, handoff = null }: { run: Run; job: Job | null; handoff?: HandoffRecord | null }) {
   const now = useNow(1000);
   const delay = runDelaySummary(run, now);
   const dur = runDuration(run, now);
@@ -60,6 +60,14 @@ export function RunDetails({ run, job }: { run: Run; job: Job | null }) {
     rows.push(["Command", <span key="cmd" className="font-mono text-[12px]">{job.command}</span>]);
   } else if (job) rows.push(["Repository", <span key="repo" className="font-mono text-[12px]">{job.repoPath}</span>]);
   if (run.worktree) rows.push([run.status === "running" ? "Worktree" : "Worktree (kept)", <span key="wt" className="font-mono text-[12px]">{run.worktree}</span>]);
+  if (handoff) {
+    rows.push([
+      "Pi session",
+      <span key="handoff" className="font-mono text-[12px]">
+        Handed to Pi session · {handoff.tmuxWindowName} ({handoff.currentTarget ?? handoff.tmuxTarget}) · {handoff.alive ? "live" : "ended"}
+      </span>,
+    ]);
+  }
   return (
     <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-5 gap-y-1.5 text-[12.5px]">
       {rows.map(([label, value]) => (

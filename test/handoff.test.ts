@@ -1,0 +1,324 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { createServer, request } from "node:http";
+import type { AddressInfo } from "node:net";
+import path from "node:path";
+import { test, type TestContext } from "node:test";
+import { interactivePiArgv } from "../src/agents.ts";
+import { createApp } from "../src/app.ts";
+import { ChatRunner } from "../src/chat.ts";
+import { loadConfig } from "../src/config.ts";
+import { HandoffService, type TmuxExecutor, type TmuxWindow } from "../src/handoff.ts";
+import { Scheduler } from "../src/scheduler.ts";
+import { git, setup, waitForFinish } from "./helpers.ts";
+
+class FakeTmux implements TmuxExecutor {
+  available = true;
+  windows: TmuxWindow[] = [];
+  opened: { session: string; name: string; cwd: string; argv: string[] }[] = [];
+  selected: string[] = [];
+  private nextIndex = 5;
+
+  async isAvailable(): Promise<boolean> {
+    return this.available;
+  }
+
+  async listWindows(): Promise<TmuxWindow[]> {
+    return [...this.windows];
+  }
+
+  async openWindow(opts: { session: string; name: string; cwd: string; argv: string[] }): Promise<TmuxWindow> {
+    this.opened.push(opts);
+    const index = this.nextIndex++;
+    const win: TmuxWindow = { session: opts.session, index, id: `@${index + 10}`, name: opts.name };
+    this.windows.push(win);
+    return win;
+  }
+
+  async selectWindow(windowId: string): Promise<boolean> {
+    if (!this.windows.some((w) => w.id === windowId)) return false;
+    this.selected.push(windowId);
+    return true;
+  }
+}
+
+async function startHandoffApp(t: TestContext) {
+  const ctx = setup();
+  const stateDir = path.join(ctx.root, "state");
+  const handoffDir = path.join(ctx.root, "handoffs");
+  const config = { ...loadConfig({}), stateDir, uiDir: path.join(ctx.root, "no-ui"), repoRoots: [ctx.root] };
+  const scheduler = new Scheduler(() => {});
+  const chats = new ChatRunner({ store: ctx.store, stateDir, killGraceMs: 500, repos: ctx.runner.repos });
+  const tmux = new FakeTmux();
+  const handoffs = new HandoffService({
+    store: ctx.store,
+    stateDir,
+    worktreeDir: ctx.runner.worktreeDir,
+    logPath: (runId) => ctx.runner.logPath(runId),
+    piModels: ctx.runner.piModels,
+    handoffDir,
+    tmux,
+  });
+  const server = createServer(createApp({ config, store: ctx.store, runner: ctx.runner, scheduler, chats, handoffs }));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  const { secret } = ctx.store.createToken("owner");
+  t.after(async () => {
+    scheduler.stop();
+    server.close();
+    await chats.shutdown();
+    await ctx.cleanup();
+  });
+
+  const call = (method: string, pathname: string, body?: unknown) =>
+    new Promise<{ status: number; json: any }>((resolve, reject) => {
+      const data = body === undefined ? undefined : JSON.stringify(body);
+      const req = request(
+        {
+          host: "127.0.0.1",
+          port,
+          method,
+          path: pathname,
+          headers: {
+            authorization: `Bearer ${secret}`,
+            ...(data !== undefined && { "content-type": "application/json", "content-length": String(Buffer.byteLength(data)) }),
+          },
+        },
+        (res) => {
+          let text = "";
+          res.on("data", (chunk) => (text += chunk));
+          res.on("end", () => resolve({ status: res.statusCode!, json: text.startsWith("{") || text.startsWith("[") ? JSON.parse(text) : text }));
+        },
+      );
+      req.on("error", reject);
+      req.end(data);
+    });
+
+  return { ...ctx, call, tmux, handoffDir, handoffs };
+}
+
+test("interactivePiArgv strips headless print flags and keeps env, launchers, and aliases", () => {
+  assert.deepEqual(interactivePiArgv("pi -p {prompt}", { name: "Item #1", handoffFile: "/tmp/h.md", message: "Go" }), [
+    "pi",
+    "--name",
+    "Item #1",
+    "@/tmp/h.md",
+    "Go",
+  ]);
+  assert.deepEqual(
+    interactivePiArgv("env CLAUDE_CONFIG_DIR=/tmp/cc pi agy neon --mode json -p {prompt}", {
+      name: "Item #2",
+      handoffFile: "/tmp/h2.md",
+    }),
+    ["env", "CLAUDE_CONFIG_DIR=/tmp/cc", "pi", "agy", "neon", "--name", "Item #2", "@/tmp/h2.md"],
+  );
+  assert.deepEqual(interactivePiArgv("pi-claude -p {prompt}", { name: "Job #3", handoffFile: "/tmp/h3.md" }), [
+    "pi-claude",
+    "--name",
+    "Job #3",
+    "@/tmp/h3.md",
+  ]);
+  assert.throws(() => interactivePiArgv("codex exec {prompt}", { handoffFile: "/tmp/h.md" }), /not a Pi launcher/);
+});
+
+test("item handoff generates prompt, reuses branch worktree, marks item handed off, and focuses tmux window", async (t) => {
+  const app = await startHandoffApp(t);
+  const currentSettings = app.store.getSettings();
+  app.store.saveSettings({
+    ...currentSettings,
+    handoffTmuxSession: "0",
+    handoffTerminalUrl: "https://example.test/terminal/",
+  });
+
+  // Create a job that uses our fake agent to commit changes onto a branch (worktree is cleaned up after success).
+  const created = await app.call("POST", "/api/jobs", {
+    name: "Support Triage",
+    repoPath: app.repo,
+    baseRef: "main",
+    prompt: "Triage and fix {{payload}}",
+    agent: "pi",
+  });
+  assert.equal(created.status, 201);
+  // Configure a fake pi agent for running the job, then restore pi command for handoff.
+  app.useFakeAgent("implemented");
+  const started = await app.call("POST", `/api/jobs/${created.json.id}/run`, {
+    payload: JSON.stringify({ reference: "SUP-42", title: "Crash on save" }),
+  });
+  assert.equal(started.status, 200);
+  const finished = await waitForFinish(app.runner, started.json.id);
+  assert.equal(finished.status, "succeeded");
+  assert.ok(finished.branch, "run created a branch");
+  assert.equal(finished.worktree, null, "succeeded run cleaned up its worktree");
+
+  // Restore standard pi command so handoff launches interactive pi.
+  app.store.saveSettings({
+    ...app.store.getSettings(),
+    agents: {
+      ...app.store.getSettings().agents,
+      pi: { command: "pi -p {prompt}" },
+    },
+  });
+
+  // Preview should offer a generated prompt and plan a branch worktree on the item's branch.
+  const preview = await app.call("GET", `/api/runs/${finished.id}/handoff-prompt`);
+  assert.equal(preview.status, 200, JSON.stringify(preview.json));
+  assert.equal(preview.json.cwdKind, "branch_worktree");
+  assert.equal(preview.json.branch, finished.branch);
+  assert.equal(preview.json.tmuxSession, "0");
+  assert.equal(preview.json.terminalUrl, "https://example.test/terminal/");
+  assert.match(preview.json.prompt, /Crash on save/);
+  assert.match(preview.json.prompt, /SUP-42/);
+  assert.match(preview.json.prompt, /Implemented the feature/);
+  assert.match(preview.json.prompt, new RegExp(finished.branch!.replaceAll("/", "\\/")));
+
+  // Hand off to a new tmux window in session 0.
+  const handoff = await app.call("POST", `/api/runs/${finished.id}/handoff`, {
+    note: "Please double-check edge cases in feature.txt",
+  });
+  assert.equal(handoff.status, 200, JSON.stringify(handoff.json));
+  assert.equal(handoff.json.alive, true);
+  assert.equal(handoff.json.tmuxSession, "0");
+  assert.equal(handoff.json.branch, finished.branch);
+  assert.equal(handoff.json.terminalUrl, "https://example.test/terminal/");
+  assert.equal(handoff.json.requestedBy, "owner");
+  assert.ok(existsSync(handoff.json.cwd), "worktree was created on disk");
+  assert.equal(git(handoff.json.cwd, "rev-parse", "--abbrev-ref", "HEAD"), finished.branch);
+  assert.equal(readFileSync(path.join(handoff.json.cwd, "feature.txt"), "utf8"), "done\n");
+  assert.ok(existsSync(handoff.json.handoffFile), "handoff markdown file was written");
+  const savedPrompt = readFileSync(handoff.json.handoffFile, "utf8");
+  assert.match(savedPrompt, /Please double-check edge cases/);
+  assert.equal(app.tmux.opened.length, 1);
+  assert.equal(app.tmux.opened[0]!.session, "0");
+  assert.equal(app.tmux.opened[0]!.cwd, handoff.json.cwd);
+  assert.ok(app.tmux.opened[0]!.argv.includes(`@${handoff.json.handoffFile}`));
+
+  // Item endpoint and items list both mark the item as handed to Pi session.
+  const item = await app.call("GET", `/api/runs/${finished.id}/item`);
+  assert.equal(item.status, 200);
+  assert.equal(item.json.handoffs.length, 1);
+  assert.equal(item.json.latestHandoff.id, handoff.json.id);
+  assert.equal(item.json.latestHandoff.alive, true);
+
+  const items = await app.call("GET", "/api/items");
+  assert.equal(items.status, 200);
+  assert.equal(items.json[0].latestHandoff.id, handoff.json.id);
+  assert.equal(items.json[0].latestHandoff.tmuxWindowId, handoff.json.tmuxWindowId);
+
+  // Focusing selects the tmux window.
+  const focused = await app.call("POST", `/api/handoffs/${handoff.json.id}/focus`, {});
+  assert.equal(focused.status, 200);
+  assert.deepEqual(app.tmux.selected, [handoff.json.tmuxWindowId]);
+
+  // Once the tmux window is closed, focus returns 409 and item view reports alive: false.
+  app.tmux.windows = [];
+  const gone = await app.call("POST", `/api/handoffs/${handoff.json.id}/focus`, {});
+  assert.equal(gone.status, 409);
+  const itemAfter = await app.call("GET", `/api/runs/${finished.id}/item`);
+  assert.equal(itemAfter.json.handoffs[0].alive, false);
+});
+
+test("item handoff reuses an existing kept worktree directly", async (t) => {
+  const app = await startHandoffApp(t);
+  const created = await app.call("POST", "/api/jobs", {
+    name: "Failing job",
+    repoPath: app.repo,
+    baseRef: "main",
+    prompt: "Do work",
+    retries: 0,
+  });
+  const keptDir = path.join(app.root, "kept-wt");
+  mkdirSync(keptDir, { recursive: true });
+  const run = app.store.createRun(created.json.id, "manual", "pi", null);
+  app.store.updateRun(run.id, { status: "failed", branch: "pi-jobs/failing/run-1", worktree: keptDir, error: "Boom" });
+
+  const preview = await app.call("GET", `/api/runs/${run.id}/handoff-prompt`);
+  assert.equal(preview.status, 200);
+  assert.equal(preview.json.cwdKind, "kept_worktree");
+  assert.equal(preview.json.cwd, keptDir);
+  assert.match(preview.json.prompt, /Boom/);
+
+  const handoff = await app.call("POST", `/api/runs/${run.id}/handoff`, {});
+  assert.equal(handoff.status, 200);
+  assert.equal(handoff.json.cwd, keptDir);
+  assert.equal(app.tmux.opened[0]!.cwd, keptDir);
+});
+
+test("job handoff generates prompt, opens in repo directory, validates non-Pi agent, and lists on job", async (t) => {
+  const app = await startHandoffApp(t);
+  const created = await app.call("POST", "/api/jobs", {
+    name: "Nightly Audit",
+    repoPath: app.repo,
+    baseRef: "main",
+    prompt: "Audit dependencies and report issues",
+    agent: "codex",
+  });
+  assert.equal(created.status, 201);
+
+  const preview = await app.call("GET", `/api/jobs/${created.json.id}/handoff-prompt`);
+  assert.equal(preview.status, 200);
+  assert.equal(preview.json.kind, "job");
+  assert.equal(preview.json.cwd, app.repo);
+  assert.equal(preview.json.defaultAgent, "pi", "non-Pi job falls back to Pi for bespoke Pi handoff");
+  assert.match(preview.json.prompt, /Nightly Audit/);
+  assert.match(preview.json.prompt, /Audit dependencies/);
+
+  // Explicit non-Pi agent is rejected cleanly.
+  const bad = await app.call("POST", `/api/jobs/${created.json.id}/handoff`, { agent: "codex" });
+  assert.equal(bad.status, 400);
+  assert.ok(bad.json.fields.agent);
+
+  const launched = await app.call("POST", `/api/jobs/${created.json.id}/handoff`, {
+    prompt: "Custom job handoff prompt",
+  });
+  assert.equal(launched.status, 200);
+  assert.equal(launched.json.kind, "job");
+  assert.equal(launched.json.cwd, app.repo);
+  assert.equal(readFileSync(launched.json.handoffFile, "utf8"), "Custom job handoff prompt\n");
+
+  const job = await app.call("GET", `/api/jobs/${created.json.id}`);
+  assert.equal(job.status, 200);
+  assert.equal(job.json.handoffs.length, 1);
+  assert.equal(job.json.handoffs[0].id, launched.json.id);
+});
+
+test("settings validate and preserve handoffTmuxSession and handoffTerminalUrl", async (t) => {
+  const app = await startHandoffApp(t);
+  const initial = await app.call("GET", "/api/settings");
+  assert.equal(initial.status, 200);
+  assert.equal(initial.json.handoffTmuxSession, "0");
+  assert.equal(initial.json.handoffTerminalUrl, null);
+
+  const saved = await app.call("PUT", "/api/settings", {
+    defaultAgent: initial.json.defaultAgent,
+    agents: initial.json.agents,
+    maxConcurrent: initial.json.maxConcurrent,
+    notifyCommand: initial.json.notifyCommand,
+    publicUrl: initial.json.publicUrl,
+    handoffTmuxSession: "work",
+    handoffTerminalUrl: "/terminal/",
+  });
+  assert.equal(saved.status, 200, JSON.stringify(saved.json));
+  assert.equal(saved.json.handoffTmuxSession, "work");
+  assert.equal(saved.json.handoffTerminalUrl, "/terminal/");
+
+  // Older clients omitting handoff fields keep the saved values.
+  const kept = await app.call("PUT", "/api/settings", {
+    defaultAgent: initial.json.defaultAgent,
+    agents: initial.json.agents,
+    maxConcurrent: initial.json.maxConcurrent,
+  });
+  assert.equal(kept.status, 200);
+  assert.equal(kept.json.handoffTmuxSession, "work");
+  assert.equal(kept.json.handoffTerminalUrl, "/terminal/");
+
+  const invalid = await app.call("PUT", "/api/settings", {
+    defaultAgent: initial.json.defaultAgent,
+    agents: initial.json.agents,
+    maxConcurrent: initial.json.maxConcurrent,
+    handoffTmuxSession: "bad session name!",
+    handoffTerminalUrl: "javascript:alert(1)",
+  });
+  assert.equal(invalid.status, 400);
+  assert.ok(invalid.json.fields.handoffTmuxSession);
+  assert.ok(invalid.json.fields.handoffTerminalUrl);
+});

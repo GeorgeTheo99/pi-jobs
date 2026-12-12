@@ -1,7 +1,8 @@
-import { AlertTriangle, CheckCircle2, MessagesSquare, Play, RefreshCw, Sparkles, Square } from "lucide-react";
+import { AlertTriangle, CheckCircle2, MessagesSquare, Play, RefreshCw, Sparkles, Square, Terminal } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { Changes } from "@/components/Changes";
+import { HandoffBanner, HandoffDialog } from "@/components/Handoff";
 import { ItemPill } from "@/components/Items";
 import { CopyButton, Disclosure, ErrorNote, Skeleton } from "@/components/ui";
 import { agentLabel, api, isActive, type Job } from "@/lib/api";
@@ -34,6 +35,7 @@ export function ItemPage() {
   const [runningAgain, setRunningAgain] = useState(false);
   const [reverifying, setReverifying] = useState(false);
   const [reverifyNote, setReverifyNote] = useState<string | null>(null);
+  const [handoffOpen, setHandoffOpen] = useState(false);
   const jobId = run?.jobId;
 
   useEffect(() => {
@@ -143,6 +145,10 @@ export function ItemPage() {
                 {activeRun.status === "queued" ? "Cancel" : "Stop"}
               </button>
             )}
+            <button type="button" className="btn btn-ghost" onClick={() => setHandoffOpen(true)}>
+              <Terminal aria-hidden className="size-3.5" />
+              Prompt &amp; Pi handoff
+            </button>
             <Link to={`/chats?runId=${item.latest.id}`} className="btn btn-ghost">
               <MessagesSquare aria-hidden className="size-3.5" />
               Chat about it
@@ -167,6 +173,10 @@ export function ItemPage() {
       />
 
       <ErrorNote error={actionError} />
+
+      {item.handoffs && item.handoffs.length > 0 && (
+        <HandoffBanner handoffs={item.handoffs} onNewHandoff={() => setHandoffOpen(true)} />
+      )}
 
       {rootDelay && (
         <section aria-label="Schedule delay" className="rounded-[10px] border border-amber/40 bg-amber/10 px-3.5 py-2.5 text-[13px] text-amber">
@@ -294,6 +304,7 @@ export function ItemPage() {
           onDismiss={() => void act(() => api.cancelRun(waiting.id))}
           onPropose={(agent) => void act(() => api.proposeRun(waiting.id, agent))}
           onChangeAgent={(agent) => void act(() => api.setRunAgent(waiting.id, agent))}
+          onHandoff={() => setHandoffOpen(true)}
         />
       )}
 
@@ -354,7 +365,7 @@ export function ItemPage() {
         defaultOpen={selectedActive || selectedFailed}
       >
         <div className="grid gap-4 px-4 py-4">
-          <RunDetails run={run} job={job} />
+          <RunDetails run={run} job={job} handoff={item.handoffs?.[0] ?? null} />
           {run.payload && (
             <details className="text-[12.5px]">
               <summary className="cursor-pointer font-semibold text-fog hover:text-bone">
@@ -384,6 +395,14 @@ export function ItemPage() {
           </div>
         </div>
       </Disclosure>
+
+      {handoffOpen && (
+        <HandoffDialog
+          target={{ kind: "item", runId: item.latest.id, title: itemTitle(item, job?.name) }}
+          onClose={() => setHandoffOpen(false)}
+          onHandedOff={() => void poll.refresh()}
+        />
+      )}
     </article>
   );
 }

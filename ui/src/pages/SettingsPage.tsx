@@ -62,10 +62,12 @@ function SettingsForm({ initial }: { initial: Settings }) {
     setError(null);
     setFields({});
     try {
-      const { defaultAgent, maxConcurrent, notifyCommand, publicUrl } = settings;
+      const { defaultAgent, maxConcurrent, notifyCommand, publicUrl, handoffTmuxSession, handoffTerminalUrl } = settings;
       // An agent typed into Add but not added yet is saved too, rather than dropped.
       const agents = addId && !addError ? { ...settings.agents, [addId]: { command: newCommand.trim() || `${addId} -p {prompt}` } } : settings.agents;
-      setSettings(await api.saveSettings({ defaultAgent, agents, maxConcurrent, notifyCommand, publicUrl }));
+      setSettings(
+        await api.saveSettings({ defaultAgent, agents, maxConcurrent, notifyCommand, publicUrl, handoffTmuxSession, handoffTerminalUrl }),
+      );
       setNewId("");
       setNewCommand("");
       setSaved(true);
@@ -278,6 +280,46 @@ function SettingsForm({ initial }: { initial: Settings }) {
             )}
           </Field>
           <NotifyTest disabled={!settings.notifyCommand} />
+        </fieldset>
+
+        <fieldset className="grid gap-4">
+          <legend className="section-label mb-3">Pi session handoffs</legend>
+          <p className="-mt-1 text-[13px] text-fog">
+            Where <strong className="font-semibold text-bone">Prompt &amp; Pi handoff</strong> opens bespoke interactive Pi windows, and which web
+            terminal URL clicking a Pi session link opens after selecting that window.
+          </p>
+          <div className="grid gap-4 sm:grid-cols-[200px_minmax(0,1fr)]">
+            <Field label="tmux session" error={fields.handoffTmuxSession} hint='Default: "0". Created automatically if absent.'>
+              {(p) => (
+                <input
+                  {...p}
+                  className="field font-mono text-[13px]"
+                  value={settings.handoffTmuxSession ?? "0"}
+                  spellCheck={false}
+                  autoCapitalize="off"
+                  placeholder="0"
+                  onChange={(e) => update({ handoffTmuxSession: e.target.value })}
+                />
+              )}
+            </Field>
+            <Field
+              label="Web terminal URL (optional)"
+              error={fields.handoffTerminalUrl}
+              hint="Opened in a new tab after focusing the tmux window (e.g. /terminal/ or https://host.example/terminal/)."
+            >
+              {(p) => (
+                <input
+                  {...p}
+                  className="field font-mono text-[13px]"
+                  value={settings.handoffTerminalUrl ?? ""}
+                  spellCheck={false}
+                  autoCapitalize="off"
+                  placeholder="https://host.example/terminal/"
+                  onChange={(e) => update({ handoffTerminalUrl: e.target.value })}
+                />
+              )}
+            </Field>
+          </div>
         </fieldset>
 
         <fieldset className="grid gap-4">

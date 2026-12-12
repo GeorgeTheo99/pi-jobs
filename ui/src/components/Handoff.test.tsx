@@ -1,0 +1,105 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { api, type HandoffPromptPreview, type HandoffRecord } from "@/lib/api";
+import { HandoffBanner, HandoffDialog } from "./Handoff";
+
+const samplePreview: HandoffPromptPreview = {
+  kind: "item",
+  prompt: "# Handoff from pi-jobs: Fix crash\n\nCheck note.txt",
+  cwd: "/Users/me/.local/state/pi-jobs/worktrees/job-6/item-51",
+  cwdKind: "branch_worktree",
+  branch: "pi-jobs/triage/run-51",
+  defaultAgent: "pi",
+  windowName: "pj-51-triage",
+  tmuxSession: "0",
+  terminalUrl: "https://host.example/terminal/",
+  tmuxAvailable: true,
+};
+
+const sampleHandoff: HandoffRecord = {
+  id: 7,
+  jobId: 6,
+  itemId: 51,
+  runId: 51,
+  kind: "item",
+  agent: "pi",
+  cwd: "/Users/me/.local/state/pi-jobs/worktrees/job-6/item-51",
+  branch: "pi-jobs/triage/run-51",
+  worktree: "/Users/me/.local/state/pi-jobs/worktrees/job-6/item-51",
+  handoffFile: "/Users/me/.pi/handoffs/pi-jobs-item-51-20261211-213000.md",
+  tmuxSession: "0",
+  tmuxWindowId: "@21",
+  tmuxTarget: "0:5",
+  currentTarget: "0:5",
+  tmuxWindowName: "pj-51-triage",
+  note: null,
+  requestedBy: "admin",
+  createdAt: "2026-12-11T21:30:00.000Z",
+  alive: true,
+  terminalUrl: "https://host.example/terminal/",
+  attachCommand: "tmux select-window -t @21 && tmux attach -t 0",
+};
+
+beforeEach(() => {
+  vi.restoreAllMocks();
+});
+
+test("HandoffDialog loads generated prompt, allows editing, and launches a bespoke Pi session", async () => {
+  vi.spyOn(api, "runHandoffPrompt").mockResolvedValue(samplePreview);
+  vi.spyOn(api, "settings").mockResolvedValue({
+    defaultAgent: "pi",
+    agents: { pi: { command: "pi -p {prompt}" }, codex: { command: "codex exec {prompt}" } },
+    maxConcurrent: 2,
+    notifyCommand: null,
+    publicUrl: null,
+    desktopNotifyCommand: null,
+    chatScratchDir: "~/.local/state/pi-jobs/chats",
+    agentInfo: [
+      { id: "pi", label: "Pi", builtin: true, preset: "pi -p {prompt}", executable: "/opt/homebrew/bin/pi", sessions: true },
+      { id: "codex", label: "Codex", builtin: true, preset: "codex exec {prompt}", executable: "/opt/homebrew/bin/codex", sessions: false },
+    ],
+  });
+  vi.spyOn(api, "piModels").mockResolvedValue({ models: [], error: null });
+  const handoffSpy = vi.spyOn(api, "handoffRun").mockResolvedValue(sampleHandoff);
+  const onHandedOff = vi.fn();
+
+  render(
+    <MemoryRouter>
+      <HandoffDialog target={{ kind: "item", runId: 51, title: "Fix crash" }} onClose={() => {}} onHandedOff={onHandedOff} />
+    </MemoryRouter>,
+  );
+
+  const textarea = await screen.findByLabelText("Prompt for agent");
+  expect((textarea as HTMLTextAreaElement).value).toContain("Fix crash");
+  expect(screen.getByText(/Will attach worktree on item branch/)).toBeTruthy();
+
+  fireEvent.change(textarea, { target: { value: "Edited handoff prompt" } });
+  fireEvent.click(screen.getByRole("button", { name: "Hand off to Pi session" }));
+
+  await waitFor(() => expect(handoffSpy).toHaveBeenCalledWith(51, { prompt: "Edited handoff prompt" }));
+  expect(onHandedOff).toHaveBeenCalledWith(sampleHandoff);
+  expect(await screen.findByText(/Opened tmux window/)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Open Pi session" })).toBeTruthy();
+});
+
+test("HandoffBanner marks an item as handed to Pi session and focuses the tmux window when opened", async () => {
+  const focusSpy = vi.spyOn(api, "focusHandoff").mockResolvedValue(sampleHandoff);
+  const fakeWindow = { opener: window, location: { href: "" }, close: vi.fn() } as unknown as Window;
+  const openSpy = vi.spyOn(window, "open").mockReturnValue(fakeWindow);
+
+  render(
+    <MemoryRouter>
+      <HandoffBanner handoffs={[sampleHandoff]} />
+    </MemoryRouter>,
+  );
+
+  expect(screen.getByText("Handed to Pi session")).toBeTruthy();
+  expect(screen.getByText("pj-51-triage")).toBeTruthy();
+  expect(screen.getByText("Live")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "Open Pi session" }));
+
+  await waitFor(() => expect(focusSpy).toHaveBeenCalledWith(7));
+  expect(openSpy).toHaveBeenCalledWith("", "_blank");
+  expect(fakeWindow.location.href).toBe("https://host.example/terminal/");
+});

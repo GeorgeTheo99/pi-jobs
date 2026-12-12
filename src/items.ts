@@ -1,4 +1,5 @@
 import type { RepoState } from "./changes.ts";
+import type { HandoffSummary } from "./handoff.ts";
 import { ACTIVE_STATUSES, NON_WORK_MODES, RELEASE_MODES, type Job, type Run, type Store } from "./store.ts";
 import { RELEASABLE_VERDICTS, explicitVerdict, extractFailureReason, extractFixCommand, parseVerdict, summaryHeadline, summaryVerdict, type Verdict } from "./report.ts";
 import type { LiveStatus } from "./stream.ts";
@@ -113,6 +114,8 @@ export interface ItemView<R extends Omit<RunView, "summary">> {
   replied: boolean;
   /** Approve & release can start now. */
   canRelease: boolean;
+  /** Most recent bespoke Pi session handoff for this item, when handed off. */
+  latestHandoff?: HandoffSummary | null;
 }
 
 const isOpen = (run: Pick<Run, "status">) => ACTIVE_STATUSES.includes(run.status);
@@ -186,10 +189,14 @@ export async function listItems(
   jobId?: number,
   waitReasonOf?: (run: Run) => WaitReason | null,
   liveStatusOf?: (run: Run) => LiveStatus | null,
+  summarizeHandoffs?: (itemIds: number[]) => Promise<Map<number, HandoffSummary>>,
 ): Promise<ItemView<ListedRun>[]> {
   const ids = store.itemIds({ jobId, limit: 500 });
   const runs = store.runsOfItems(ids);
-  const merged = await repos.mergedRuns(runs);
+  const [merged, latestHandoffs] = await Promise.all([
+    repos.mergedRuns(runs),
+    summarizeHandoffs ? summarizeHandoffs(ids) : Promise.resolve(new Map<number, HandoffSummary>()),
+  ]);
   const byItem = new Map<number, ListedRun[]>();
   for (const run of runs) {
     byItem.set(run.itemId, [...(byItem.get(run.itemId) ?? []), listRunView(run, merged.has(run.id), waitReasonOf?.(run) ?? null, liveStatusOf?.(run) ?? null)]);
@@ -197,7 +204,10 @@ export async function listItems(
   const succeeded = store.succeededItems();
   return ids.flatMap((id) => {
     const itemRuns = byItem.get(id);
-    return itemRuns ? [itemView(itemRuns, store.getJob(itemRuns[0]!.jobId), succeeded.get(itemRuns[0]!.jobId) ?? null)] : [];
+    if (!itemRuns) return [];
+    const view = itemView(itemRuns, store.getJob(itemRuns[0]!.jobId), succeeded.get(itemRuns[0]!.jobId) ?? null);
+    const handoff = latestHandoffs.get(id) ?? null;
+    return [handoff ? { ...view, latestHandoff: handoff } : view];
   });
 }
 

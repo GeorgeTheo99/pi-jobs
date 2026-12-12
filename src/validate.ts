@@ -7,7 +7,7 @@ import { isGitRepo, resolvesToCommit } from "./git.ts";
 import { HttpError } from "./http.ts";
 import { cronError } from "./scheduler.ts";
 import { jobBody } from "./actions.ts";
-import { DEFAULT_RETRIES, MAX_CONCURRENT, MAX_RETRIES, type Job, type JobInput, type Settings } from "./store.ts";
+import { DEFAULT_HANDOFF_TMUX_SESSION, DEFAULT_RETRIES, MAX_CONCURRENT, MAX_RETRIES, type Job, type JobInput, type Settings } from "./store.ts";
 
 /**
  * Why an agent can't be chosen, or null: it must be in Settings, or Pi on a model alias its launcher
@@ -217,14 +217,27 @@ export function validateSettings(body: Record<string, unknown>, current: Setting
   if (!Number.isInteger(maxConcurrent) || maxConcurrent < 1 || maxConcurrent > MAX_CONCURRENT) {
     fields.maxConcurrent = `Use a whole number from 1 to ${MAX_CONCURRENT}`;
   }
-  // Clients from before notifications leave these out and keep them.
-  const optional = (key: "notifyCommand" | "publicUrl") =>
+  // Clients from before notifications or handoffs leave these out and keep them.
+  const optional = (key: "notifyCommand" | "publicUrl" | "handoffTerminalUrl") =>
     body[key] === undefined ? current[key] : typeof body[key] === "string" ? (body[key] as string).trim() || null : null;
   const notifyCommand = optional("notifyCommand");
   if (notifyCommand && notifyCommand.length > 4000) fields.notifyCommand = "Keep the notify command under 4,000 characters";
   const publicUrl = optional("publicUrl")?.replace(/\/+$/, "") ?? null;
   if (publicUrl && !/^https?:\/\/[^\s]+$/.test(publicUrl)) fields.publicUrl = "Use an http:// or https:// address";
+  const handoffTmuxSession =
+    body.handoffTmuxSession === undefined
+      ? current.handoffTmuxSession
+      : typeof body.handoffTmuxSession === "string"
+        ? body.handoffTmuxSession.trim() || DEFAULT_HANDOFF_TMUX_SESSION
+        : DEFAULT_HANDOFF_TMUX_SESSION;
+  if (!/^[A-Za-z0-9._-]{1,64}$/.test(handoffTmuxSession)) {
+    fields.handoffTmuxSession = "Use 1 to 64 letters, digits, dots, underscores or dashes";
+  }
+  const handoffTerminalUrl = optional("handoffTerminalUrl");
+  if (handoffTerminalUrl && !/^(?:https?:\/\/|\/)[^\s]+$/.test(handoffTerminalUrl)) {
+    fields.handoffTerminalUrl = "Use an http://, https://, or root-relative /path address";
+  }
   if (Object.keys(fields).length > 0) throw new HttpError(400, "Fix the highlighted fields", fields);
-  return { defaultAgent: body.defaultAgent as string, agents, maxConcurrent, notifyCommand, publicUrl };
+  return { defaultAgent: body.defaultAgent as string, agents, maxConcurrent, notifyCommand, publicUrl, handoffTmuxSession, handoffTerminalUrl };
 }
 

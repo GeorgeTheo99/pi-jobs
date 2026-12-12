@@ -28,6 +28,7 @@ export function AgentSelect({
   className = "field w-auto max-w-full py-1 text-[13px]",
   settings: givenSettings,
   piModels: givenPiModels,
+  piOnly = false,
 }: {
   value: AgentId | null;
   onChange: (agent: AgentId | null) => void;
@@ -39,6 +40,7 @@ export function AgentSelect({
   className?: string;
   settings?: Settings | null;
   piModels?: PiModelList | null;
+  piOnly?: boolean;
 }) {
   const polledSettings = usePoll(
     () => (givenSettings !== undefined ? Promise.resolve(givenSettings) : api.settings()),
@@ -53,7 +55,12 @@ export function AgentSelect({
   const settings = givenSettings !== undefined ? givenSettings : polledSettings.data;
   const piModels = givenPiModels !== undefined ? givenPiModels : polledModels.data;
 
-  const agentIds = Object.keys(settings?.agents ?? {});
+  const allAgentIds = Object.keys(settings?.agents ?? {});
+  const agentIds = piOnly
+    ? settings?.agentInfo
+      ? settings.agentInfo.filter((a) => a.sessions).map((a) => a.id)
+      : allAgentIds.filter((id) => id === "pi" || id.startsWith("pi-"))
+    : allAgentIds;
   const models = piModels?.models ?? [];
   const hasDatabricks = models.some((m) => /\bdatabricks\b/i.test(m.name) || (m.model ?? "").startsWith("system.ai."));
   const baseGroups: [string, string][] = MODEL_GROUPS.map(([g, label]) =>

@@ -1,6 +1,7 @@
-import { AlertTriangle, Folder, MessagesSquare, Play, Plus, RadioTower, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
+import { AlertTriangle, Folder, MessagesSquare, Play, Plus, RadioTower, RefreshCw, ShieldCheck, Terminal, Trash2 } from "lucide-react";
 import { useEffect, useId, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { HandoffDialog, JobHandoffs } from "@/components/Handoff";
 import { ItemList } from "@/components/Items";
 import { PathPicker } from "@/components/PathPicker";
 import { PiModelSelect } from "@/components/PiModelSelect";
@@ -93,6 +94,7 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
   const [manualPayload, setManualPayload] = useState("");
   const [preflighting, setPreflighting] = useState(false);
   const [preflight, setPreflight] = useState<JobPreflightResult | null>(null);
+  const [handoffOpen, setHandoffOpen] = useState(false);
   const [watchExpanded, setWatchExpanded] = useState(() => Boolean(job?.watchCommand));
   const [releaseExpanded, setReleaseExpanded] = useState(() => Boolean(job?.releaseInstructions || job?.verifyCommand));
   const settings = usePoll(api.settings, null);
@@ -273,6 +275,10 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
         actions={
           job && (
             <>
+              <button type="button" className="btn btn-ghost" onClick={() => setHandoffOpen(true)}>
+                <Terminal aria-hidden className="size-3.5" />
+                Prompt &amp; Pi handoff
+              </button>
               <Link to={`/chats?jobId=${job.id}`} className="btn btn-ghost">
                 <MessagesSquare aria-hidden className="size-3.5" />
                 Chat
@@ -750,8 +756,16 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
             </div>
           </form>
         </EditSection>
+        {job && job.handoffs && job.handoffs.length > 0 && <JobHandoffs handoffs={job.handoffs} />}
         {job && job.chats && job.chats.length > 0 && <JobChats job={job} />}
       </div>
+      {job && handoffOpen && (
+        <HandoffDialog
+          target={{ kind: "job", jobId: job.id, title: job.name }}
+          onClose={() => setHandoffOpen(false)}
+          onHandedOff={() => void api.job(job.id).then(onSaved, () => undefined)}
+        />
+      )}
     </>
   );
 }

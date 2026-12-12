@@ -5,6 +5,7 @@ import { Readable } from "node:stream";
 import type { CallApi } from "./actions.ts";
 import { ChatBusyError, type ChatRunner } from "./chat.ts";
 import type { Config } from "./config.ts";
+import { HandoffService } from "./handoff.ts";
 import type { Notifier } from "./notify.ts";
 import { HttpError, bearerToken, proxyPrefix, sendJson } from "./http.ts";
 import { FollowUpRefusedError, JobPausedError, QueueFullError, ReleaseRefusedError, type Runner } from "./runner.ts";
@@ -13,6 +14,7 @@ import type { Store } from "./store.ts";
 import { adminRoutes } from "./routes/admin.ts";
 import { chatRoutes } from "./routes/chats.ts";
 import { createContext, type Route } from "./routes/context.ts";
+import { handoffRoutes } from "./routes/handoffs.ts";
 import { jobRoutes } from "./routes/jobs.ts";
 import { runRoutes } from "./routes/runs.ts";
 
@@ -24,6 +26,8 @@ export interface AppDeps {
   runner: Runner;
   scheduler: Scheduler;
   chats: ChatRunner;
+  /** Generates agent prompts and launches bespoke interactive Pi sessions in tmux. */
+  handoffs?: HandoffService;
   /** Sends Settings' notifications (a test one from Settings). */
   notifier?: Notifier;
   env?: NodeJS.ProcessEnv;
@@ -50,9 +54,19 @@ function domainStatus(error: unknown): number | null {
 
 export function createApp(deps: AppDeps) {
   const { config, store } = deps;
-  const ctx = createContext(deps, (deps.env ?? process.env).PATH ?? "");
+  const handoffs =
+    deps.handoffs ??
+    new HandoffService({
+      store,
+      stateDir: config.stateDir,
+      worktreeDir: deps.runner.worktreeDir,
+      logPath: (runId) => deps.runner.logPath(runId),
+      piModels: deps.runner.piModels,
+      env: deps.env,
+    });
+  const ctx = createContext({ ...deps, handoffs }, (deps.env ?? process.env).PATH ?? "");
   const { sessions } = ctx;
-  const routes: Route[] = [...adminRoutes(ctx), ...jobRoutes(ctx), ...runRoutes(ctx), ...chatRoutes(ctx)];
+  const routes: Route[] = [...adminRoutes(ctx), ...jobRoutes(ctx), ...runRoutes(ctx), ...chatRoutes(ctx), ...handoffRoutes(ctx)];
 
   /**
    * A chat action's API call, made in-process through the same routes (and so the same validation and

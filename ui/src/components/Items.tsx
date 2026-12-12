@@ -1,9 +1,11 @@
-import { Check, ChevronDown, ChevronRight, CornerDownRight, LoaderCircle, Sparkles } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, CornerDownRight, ExternalLink, LoaderCircle, Sparkles } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { HandoffChip } from "@/components/Handoff";
 import { ErrorNote } from "@/components/ui";
 import { agentLabel, api, isReleaseMode, type Job } from "@/lib/api";
 import { relativeTime, repoName, runDelaySummary } from "@/lib/format";
+import { openHandoffSession } from "@/lib/handoff";
 import { commonFailure, failureText, isGroup, type ItemGroup } from "@/lib/inbox";
 import { ITEM_STATE_LABELS, canClose, isPastFailure, itemFields, itemRun, itemTitle, latestProposal, type Item, type ItemState } from "@/lib/items";
 import { VERDICT_LABELS } from "@/lib/report";
@@ -46,6 +48,7 @@ export function ItemPill({ item }: { item: Item }) {
                 : ITEM_STATE_LABELS[item.state]}
       </span>
       {verdict && <span className="chip">{verdict}</span>}
+      {item.latestHandoff && <HandoffChip handoff={item.latestHandoff} />}
     </span>
   );
 }
@@ -158,10 +161,10 @@ function Tick({ checked, partial = false, label, onChange }: { checked: boolean;
 /** A card for an item waiting on the owner, with the decision's buttons on it. */
 export function WaitingCard({ item, job, onChanged, selection }: { item: Item; job: Job | undefined; onChanged: () => void; selection?: Selection }) {
   const now = useNow(30_000);
-  const [busy, setBusy] = useState<"approve" | "dismiss" | "close" | "propose" | null>(null);
+  const [busy, setBusy] = useState<"approve" | "dismiss" | "close" | "propose" | "handoff" | null>(null);
   const [error, setError] = useState<Error | null>(null);
   const run = itemRun(item);
-  const act = async (kind: "approve" | "dismiss" | "close" | "propose", action: () => Promise<unknown>) => {
+  const act = async (kind: "approve" | "dismiss" | "close" | "propose" | "handoff", action: () => Promise<unknown>) => {
     setBusy(kind);
     setError(null);
     try {
@@ -228,6 +231,17 @@ export function WaitingCard({ item, job, onChanged, selection }: { item: Item; j
               : null}
         </span>
         <div className="flex w-full flex-wrap justify-end gap-2 sm:w-auto">
+          {item.latestHandoff?.alive && (
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={busy !== null}
+              onClick={() => void act("handoff", () => openHandoffSession(item.latestHandoff!))}
+            >
+              <ExternalLink aria-hidden className="size-3.5" />
+              {busy === "handoff" ? "Opening…" : item.latestHandoff.terminalUrl ? "Open Pi session" : "Focus Pi"}
+            </button>
+          )}
           {item.state === "approval" ? (
             <>
               <button type="button" className="btn btn-ghost" disabled={busy !== null} onClick={() => void act("dismiss", () => api.cancelRun(run.id))}>

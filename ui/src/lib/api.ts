@@ -39,6 +39,66 @@ export interface VerifiedReleaseLink {
   jobName: string;
 }
 
+export type HandoffKind = "item" | "job";
+export type HandoffCwdKind = "kept_worktree" | "branch_worktree" | "repo";
+
+/** Read-only preview of a generated agent prompt and where a bespoke Pi session will open. */
+export interface HandoffPromptPreview {
+  kind: HandoffKind;
+  prompt: string;
+  cwd: string;
+  cwdKind: HandoffCwdKind;
+  branch: string | null;
+  defaultAgent: AgentId;
+  windowName: string;
+  tmuxSession: string;
+  terminalUrl: string | null;
+  tmuxAvailable: boolean;
+}
+
+/** A bespoke interactive Pi session launched in tmux from a pi-jobs item or job. */
+export interface HandoffRecord {
+  id: number;
+  jobId: number;
+  itemId: number | null;
+  runId: number | null;
+  kind: HandoffKind;
+  agent: AgentId;
+  cwd: string;
+  branch: string | null;
+  worktree: string | null;
+  handoffFile: string;
+  tmuxSession: string;
+  tmuxWindowId: string;
+  tmuxTarget: string;
+  currentTarget: string | null;
+  tmuxWindowName: string;
+  note: string | null;
+  requestedBy: string | null;
+  createdAt: string;
+  alive: boolean;
+  terminalUrl: string | null;
+  attachCommand: string;
+}
+
+/** Compact summary of an item's newest bespoke Pi handoff, included on item lists. */
+export interface HandoffSummary {
+  id: number;
+  runId: number | null;
+  agent: AgentId;
+  cwd: string;
+  branch: string | null;
+  tmuxSession: string;
+  tmuxWindowId: string;
+  tmuxTarget: string;
+  tmuxWindowName: string;
+  handoffFile: string;
+  createdAt: string;
+  alive: boolean;
+  terminalUrl: string | null;
+  attachCommand: string;
+}
+
 /** An item as the server sends it: its runs (oldest first) and what it needs next. */
 export interface ItemData {
   id: number;
@@ -50,6 +110,8 @@ export interface ItemData {
   withChangesId: number | null;
   replied: boolean;
   canRelease: boolean;
+  latestHandoff?: HandoffSummary | null;
+  handoffs?: HandoffRecord[];
   chats?: RelatedChat[];
   verifiedReleases?: VerifiedReleaseLink[];
 }
@@ -271,6 +333,8 @@ export interface Job {
   watchRuns?: WatchRunRecord[];
   /** Chats connected to this job (only on single-job responses). */
   chats?: RelatedChat[];
+  /** Recent bespoke Pi sessions handed off from this job (only on single-job responses). */
+  handoffs?: HandoffRecord[];
 }
 
 export interface JobDraft {
@@ -402,6 +466,10 @@ export interface Settings {
   notifyCommand: string | null;
   /** Where the UI is opened, for links in notifications. */
   publicUrl: string | null;
+  /** tmux session name where bespoke Pi handoff windows open (default "0"). */
+  handoffTmuxSession?: string;
+  /** Optional web terminal URL opened when clicking a Pi handoff session link. */
+  handoffTerminalUrl?: string | null;
   /** The command for a desktop banner on the server's machine (a Mac), which new installs start with; null elsewhere. */
   desktopNotifyCommand: string | null;
   /** Parent of each chat's scratch folder, where chats run when no folder is granted (`~`-abbreviated). */
@@ -600,6 +668,18 @@ export const api = {
   },
   /** A run's item, with every run's report. */
   item: (runId: number) => request<ItemData>("GET", `/api/runs/${runId}/item`),
+  /** Generated self-contained prompt and workspace preview for handing off an item to Pi. */
+  runHandoffPrompt: (runId: number) => request<HandoffPromptPreview>("GET", `/api/runs/${runId}/handoff-prompt`),
+  /** Launches a bespoke interactive Pi session in tmux for this item and marks it handed off. */
+  handoffRun: (runId: number, options: { prompt?: string; note?: string; agent?: AgentId; tmuxSession?: string } = {}) =>
+    request<HandoffRecord>("POST", `/api/runs/${runId}/handoff`, options),
+  /** Generated self-contained prompt and workspace preview for handing off a job to Pi. */
+  jobHandoffPrompt: (jobId: number) => request<HandoffPromptPreview>("GET", `/api/jobs/${jobId}/handoff-prompt`),
+  /** Launches a bespoke interactive Pi session in tmux for this job. */
+  handoffJob: (jobId: number, options: { prompt?: string; note?: string; agent?: AgentId; tmuxSession?: string } = {}) =>
+    request<HandoffRecord>("POST", `/api/jobs/${jobId}/handoff`, options),
+  /** Selects the handoff's tmux window so opening the terminal lands directly on that Pi session. */
+  focusHandoff: (id: number) => request<HandoffRecord>("POST", `/api/handoffs/${id}/focus`),
   changes: (id: number, sinceBase = false) => request<RunChanges>("GET", `/api/runs/${id}/changes${sinceBase ? "?since=base" : ""}`),
   markReplied: (id: number, value: boolean) => request<Run>("POST", `/api/runs/${id}/replied`, { value }),
   markClosed: (id: number, value: boolean) => request<Run>("POST", `/api/runs/${id}/closed`, { value }),

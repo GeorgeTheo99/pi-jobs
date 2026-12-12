@@ -28,7 +28,14 @@ export function runRoutes(ctx: AppContext): Route[] {
         // waiting on the owner come too even when they are older than the newest `limit`, so the
         // Inbox never loses one. Both look at the newest 500 items.
         const limit = Math.min(Math.max(intParam(url, "limit") ?? 100, 1), 500);
-        const items = await listItems(store, runner.repos, intParam(url, "jobId"), (run) => runner.waitReason(run), (run) => runner.liveStatus(run.id));
+        const items = await listItems(
+          store,
+          runner.repos,
+          intParam(url, "jobId"),
+          (run) => runner.waitReason(run),
+          (run) => runner.liveStatus(run.id),
+          (ids) => ctx.handoffs.summarizeByItem(ids),
+        );
         const waiting = (item: (typeof items)[number]) => WAITING_STATES.includes(item.state);
         if (url.searchParams.get("waiting") === "1") return items.filter(waiting);
         return items.filter((item, index) => index < limit || waiting(item));
@@ -295,12 +302,33 @@ export function runRoutes(ctx: AppContext): Route[] {
         jobName: store.getJob(v.jobId)?.name ?? `Job #${v.jobId}`,
       })),
     );
+    const handoffs = await ctx.handoffs.enrich(store.handoffsForItem(run.itemId));
+    const latest = handoffs[0] ?? null;
     return {
       ...itemView(
         runs.map((r) => runView(r, merged.has(r.id), runner.waitReason(r), runner.liveStatus(r.id))),
         store.getJob(run.jobId),
         store.succeededItems().get(run.jobId) ?? null,
       ),
+      latestHandoff: latest
+        ? {
+            id: latest.id,
+            runId: latest.runId,
+            agent: latest.agent,
+            cwd: latest.cwd,
+            branch: latest.branch,
+            tmuxSession: latest.tmuxSession,
+            tmuxWindowId: latest.tmuxWindowId,
+            tmuxTarget: latest.currentTarget ?? latest.tmuxTarget,
+            tmuxWindowName: latest.tmuxWindowName,
+            handoffFile: latest.handoffFile,
+            createdAt: latest.createdAt,
+            alive: latest.alive,
+            terminalUrl: latest.terminalUrl,
+            attachCommand: latest.attachCommand,
+          }
+        : null,
+      handoffs,
       chats: store.chatsForItem(run.itemId),
       verifiedReleases,
     };
