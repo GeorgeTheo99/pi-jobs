@@ -8,7 +8,7 @@ import type { Config } from "./config.ts";
 import { HandoffService } from "./handoff.ts";
 import type { Notifier } from "./notify.ts";
 import { HttpError, bearerToken, proxyPrefix, sendJson } from "./http.ts";
-import { FollowUpRefusedError, JobPausedError, QueueFullError, ReleaseRefusedError, type Runner } from "./runner.ts";
+import { BatchRefusedError, FollowUpRefusedError, JobPausedError, QueueFullError, ReleaseRefusedError, type Runner } from "./runner.ts";
 import type { Scheduler } from "./scheduler.ts";
 import type { Store } from "./store.ts";
 import { adminRoutes } from "./routes/admin.ts";
@@ -60,7 +60,15 @@ function redactWebhookSecrets(value: unknown): unknown {
 /** The HTTP status for errors the runner and chats raise: a full queue, or a request that doesn't fit the current state. */
 function domainStatus(error: unknown): number | null {
   if (error instanceof QueueFullError) return 429;
-  if (error instanceof ReleaseRefusedError || error instanceof FollowUpRefusedError || error instanceof JobPausedError || error instanceof ChatBusyError) return 409;
+  if (
+    error instanceof ReleaseRefusedError ||
+    error instanceof FollowUpRefusedError ||
+    error instanceof BatchRefusedError ||
+    error instanceof JobPausedError ||
+    error instanceof ChatBusyError
+  ) {
+    return 409;
+  }
   return null;
 }
 
@@ -126,6 +134,9 @@ export function createApp(deps: AppDeps) {
           pathname.startsWith("/api/chats/")
         ) {
           throw new HttpError(403, "This endpoint is not available from a Chat CLI subprocess; propose an action card instead");
+        }
+        if (chatTurn.readOnly && req.method !== "GET" && req.method !== "HEAD" && !/^\/api\/jobs\/\d+\/preflight$/.test(pathname)) {
+          throw new HttpError(403, "This triage turn is read-only; propose pi-jobs-actions cards at the end of your reply instead");
         }
         sessions.set(req, { id: 0, name: `chat:#${chatTurn.chatId}`, createdAt: "", lastUsedAt: null });
         ctx.chatSessions.set(req, chatTurn);

@@ -3,6 +3,7 @@ import { stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { applyAction } from "../actions.ts";
+import type { ChatIntent } from "../chat.ts";
 import { MAX_BULK_ITEMS } from "../items.ts";
 import type { Chat, ChatMode, Run, Store } from "../store.ts";
 import { HttpError, readChunk, readJson } from "../http.ts";
@@ -170,6 +171,7 @@ export function chatRoutes(ctx: AppContext): Route[] {
         if (agentProblem) throw new HttpError(400, "Fix the highlighted fields", { agent: agentProblem });
         const line = message.split("\n")[0]!.trim();
         const title = line.length > 80 ? `${line.slice(0, 79).trimEnd()}…` : line;
+        const intent = parseChatIntent(body.intent);
         const chat = store.createChat({
           title,
           jobId,
@@ -182,7 +184,7 @@ export function chatRoutes(ctx: AppContext): Route[] {
           agent: agent as string,
           sessionId: randomUUID(),
         });
-        return sendMessage(chat, message);
+        return sendMessage(chat, message, intent);
       },
     ],
     ["GET", /^\/api\/chats\/(\d+)$/, async (_req, [id]) => chatView(findChat(id))],
@@ -253,7 +255,14 @@ export function chatRoutes(ctx: AppContext): Route[] {
         return { ok: true };
       },
     ],
-    ["POST", /^\/api\/chats\/(\d+)\/messages$/, async (req, [id]) => sendMessage(findChat(id), chatMessage(await readJson(req)))],
+    [
+      "POST",
+      /^\/api\/chats\/(\d+)\/messages$/,
+      async (req, [id]) => {
+        const body = await readJson(req);
+        return sendMessage(findChat(id), chatMessage(body), parseChatIntent(body.intent));
+      },
+    ],
     [
       "POST",
       /^\/api\/chats\/(\d+)\/cancel$/,
@@ -290,7 +299,7 @@ export function chatRoutes(ctx: AppContext): Route[] {
         if (
           outcome.action.status === "applied" &&
           outcome.action.resultRunId !== undefined &&
-          ["run_job", "follow_up", "release", "promote"].includes(outcome.action.type)
+          ["run_job", "follow_up", "approve_run", "propose_run", "batch_items", "release", "promote"].includes(outcome.action.type)
         ) {
           store.updateRun(outcome.action.resultRunId, { sourceChatId: chat.id });
         }
@@ -325,8 +334,14 @@ export function chatRoutes(ctx: AppContext): Route[] {
     return message;
   }
 
-  function sendMessage(chat: Chat, message: string) {
-    chats.send(chat, message);
+  function parseChatIntent(raw: unknown): ChatIntent | null {
+    if (raw === undefined || raw === null) return null;
+    if (raw === "triage" || raw === "action") return raw;
+    throw new HttpError(400, 'intent must be "triage" or "action"');
+  }
+
+  function sendMessage(chat: Chat, message: string, intent: ChatIntent | null = null) {
+    chats.send(chat, message, { intent });
     return chatView(store.getChat(chat.id)!);
   }
 }

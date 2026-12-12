@@ -10,7 +10,7 @@ import { ChatRunner, MAX_INBOX_ITEMS, inboxState, parseReply } from "../src/chat
 import { loadConfig } from "../src/config.ts";
 import { Scheduler } from "../src/scheduler.ts";
 import type { ChatTurn } from "../src/store.ts";
-import { setup, waitForFinish } from "./helpers.ts";
+import { makeRepo, setup, waitForFinish } from "./helpers.ts";
 
 const FAKE_CHAT = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "fake-chat-agent.mjs");
 
@@ -1029,4 +1029,172 @@ test("multi-item Inbox chat populates selectedItems context, grants existing ite
   assert.equal(switched.status, 200, JSON.stringify(switched.json));
   assert.equal(switched.json.agent, "pi");
   assert.notEqual(switched.json.sessionId, created.json.sessionId);
+});
+
+test("multi-item triage enforces read-only CLI while proposing batch_items / propose_run cards, and same-repo batching settles bundled siblings into one run", async (t) => {
+  const app = await startApp(t);
+  const otherRoot = path.join(app.root, "other");
+  mkdirSync(otherRoot, { recursive: true });
+  const otherRepo = makeRepo(otherRoot);
+
+  const triageJob = (
+    await app.call("POST", "/api/jobs", {
+      name: "Support triage (Myai)",
+      repoPath: app.repo,
+      baseRef: "main",
+      prompt: "Handle report: {{payload}}",
+      approveRuns: true,
+      proposeBeforeApproval: false,
+    })
+  ).json;
+  const otherJob = (
+    await app.call("POST", "/api/jobs", {
+      name: "Other repo triage",
+      repoPath: otherRepo,
+      baseRef: "main",
+      prompt: "Other: {{payload}}",
+      approveRuns: true,
+    })
+  ).json;
+
+  const triggerWebhook = (jobId: number, payload: Record<string, unknown>) => {
+    const res = app.runner.trigger(app.store.getJob(jobId)!, "webhook", JSON.stringify(payload));
+    if (!("run" in res)) throw new Error("expected run");
+    return res.run;
+  };
+  const hook1 = triggerWebhook(triageJob.id, { reference: "MY-101", description: "Fix Bonjour dns-sd buffering" });
+  const hook2 = triggerWebhook(triageJob.id, { reference: "MY-102", description: "Keep Full control of this Mac Settings-only" });
+  const hook3 = triggerWebhook(triageJob.id, { reference: "MY-103", description: "Clarify network toggle copy" });
+  const otherHook = triggerWebhook(otherJob.id, { reference: "OT-1", description: "Different repository report" });
+
+  // Cross-repo batching is refused cleanly with 409.
+  const crossRepo = await app.call("POST", "/api/items/batch", { runIds: [hook1.id, otherHook.id] });
+  assert.equal(crossRepo.status, 409);
+  assert.match(crossRepo.json.error ?? "", /same repository/);
+
+  // Agent script for read-only triage: verifies read-only CLI works, mutating CLI is blocked with 403, and proposes batch_items + propose_run cards.
+  const triageAgent = path.join(app.root, "triage-agent.mjs");
+  writeFileSync(
+    triageAgent,
+    [
+      'import { execFileSync } from "node:child_process";',
+      'const run = (args) => execFileSync("pi-jobs", args, { encoding: "utf8" });',
+      'const waiting = JSON.parse(run(["items", "--waiting", "--json"]));',
+      "let writeBlocked = false;",
+      `try { run(["run", "cancel", "${hook3.id}"]); } catch { writeBlocked = true; }`,
+      'console.log(`Waiting count=${waiting.length}, writeBlocked=${writeBlocked}`);',
+      'console.log("```pi-jobs-actions");',
+      `console.log(JSON.stringify([`,
+      `  { type: "batch_items", runIds: [${hook1.id}, ${hook2.id}], instructions: "Keep Full control Settings-only and fix dns-sd buffering together", summary: "Combine MY-101 and MY-102 into one Myai worktree run." },`,
+      `  { type: "propose_run", runId: ${hook3.id}, instructions: "Check whether Settings already explains the network toggle", summary: "Take a steered read-only first look at MY-103." }`,
+      `]));`,
+      'console.log("```");',
+    ].join("\n"),
+  );
+  const settings = app.store.getSettings();
+  settings.agents["triage-bot"] = { command: `${process.execPath} ${triageAgent} {prompt}` };
+  app.store.saveSettings(settings);
+
+  const created = await app.call("POST", "/api/chats", {
+    inbox: true,
+    intent: "triage",
+    runIds: [hook1.id, hook2.id, hook3.id],
+    grantItemRepos: true,
+    agent: "triage-bot",
+    message: "Combine 101 and 102 with Full control kept Settings-only; take a first look at 103.",
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.json));
+  const turn = await app.replied(created.json.turns[0].id);
+  assert.equal(turn.status, "succeeded", turn.error ?? "");
+  assert.match(turn.reply ?? "", /Waiting count=4, writeBlocked=true/);
+  assert.equal(turn.actions.length, 2);
+  assert.equal(turn.actions[0]!.type, "batch_items");
+  assert.equal(turn.actions[0]!.status, "proposed");
+  assert.equal(turn.actions[1]!.type, "propose_run");
+  assert.equal(turn.actions[1]!.status, "proposed");
+
+  // Apply the batch_items card: starts one combined run on hook1's item and settles hook2's item out of Waiting.
+  const doneBatchPromise = waitForFinish(app.runner, hook1.id);
+  const appliedBatch = await app.call("POST", `/api/chats/${created.json.id}/turns/${turn.id}/actions/0`, { decision: "apply" });
+  assert.equal(appliedBatch.status, 200, JSON.stringify(appliedBatch.json));
+  assert.equal(appliedBatch.json.action.status, "applied");
+  const finishedBatch = await doneBatchPromise;
+  assert.equal(finishedBatch.status, "succeeded");
+  assert.equal(finishedBatch.sourceChatId, created.json.id);
+  assert.match(finishedBatch.instructions ?? "", /Keep Full control Settings-only and fix dns-sd buffering together/);
+  assert.match(finishedBatch.instructions ?? "", /MY-102/);
+
+  const bundledSibling = (await app.call("GET", `/api/runs/${hook2.id}/item`)).json;
+  assert.equal(bundledSibling.state, "closed");
+  assert.match(bundledSibling.runs[0].summary ?? "", new RegExp(`Bundled into combined run #${hook1.id}`));
+
+  // Apply propose_run with owner note on hook3.
+  const doneProposalPromise = new Promise<number>((resolve) => {
+    const onDone = (r: { id: number; mode: string }) => {
+      if (r.mode === "propose") {
+        app.runner.off("finished", onDone);
+        resolve(r.id);
+      }
+    };
+    app.runner.on("finished", onDone);
+  });
+  const appliedPropose = await app.call("POST", `/api/chats/${created.json.id}/turns/${turn.id}/actions/1`, { decision: "apply" });
+  assert.equal(appliedPropose.status, 200, JSON.stringify(appliedPropose.json));
+  assert.equal(appliedPropose.json.action.status, "applied");
+  const proposalRunId = await doneProposalPromise;
+  const finishedProposal = app.store.getRun(proposalRunId)!;
+  assert.equal(finishedProposal.mode, "propose");
+  assert.equal(finishedProposal.instructions, "Check whether Settings already explains the network toggle");
+});
+
+test("multi-item action turn can run `pi-jobs item batch` directly via CLI with a natural-language note", async (t) => {
+  const app = await startApp(t);
+  const triageJob = (
+    await app.call("POST", "/api/jobs", {
+      name: "Home Server triage",
+      repoPath: app.repo,
+      baseRef: "main",
+      prompt: "Handle: {{payload}}",
+      approveRuns: true,
+      proposeBeforeApproval: false,
+    })
+  ).json;
+  const h1Res = app.runner.trigger(app.store.getJob(triageJob.id)!, "webhook", JSON.stringify({ reference: "HS-1", description: "Susan setup dead-end" }));
+  const h2Res = app.runner.trigger(app.store.getJob(triageJob.id)!, "webhook", JSON.stringify({ reference: "HS-2", description: "Follow-up on Susan setup" }));
+  if (!("run" in h1Res) || !("run" in h2Res)) throw new Error("expected runs");
+  const h1 = h1Res.run;
+  const h2 = h2Res.run;
+
+  const actionAgent = path.join(app.root, "action-agent.mjs");
+  writeFileSync(
+    actionAgent,
+    [
+      'import { execFileSync } from "node:child_process";',
+      `const out = JSON.parse(execFileSync("pi-jobs", ["item", "batch", "${h1.id}", "${h2.id}", "--note", "Fold HS-2 into HS-1 and fix Susan setup navigation", "--wait", "--json"], { encoding: "utf8" }));`,
+      'console.log(JSON.stringify({ id: out.id, status: out.status }));',
+    ].join("\n"),
+  );
+  const settings = app.store.getSettings();
+  settings.agents["action-bot"] = { command: `${process.execPath} ${actionAgent} {prompt}` };
+  app.store.saveSettings(settings);
+
+  const created = await app.call("POST", "/api/chats", {
+    inbox: true,
+    intent: "action",
+    runIds: [h1.id, h2.id],
+    grantItemRepos: true,
+    agent: "action-bot",
+    message: "HS-2 is a duplicate follow-up of HS-1 — combine them and fix Susan setup.",
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.json));
+  const turn = await app.replied(created.json.turns[0].id);
+  assert.equal(turn.status, "succeeded", turn.error ?? "");
+  const parsed = JSON.parse(turn.reply ?? "{}") as { id: number; status: string };
+  assert.equal(parsed.id, h1.id);
+  assert.equal(parsed.status, "succeeded");
+
+  const waiting = (await app.call("GET", "/api/items?waiting=1")).json;
+  assert.equal(waiting.length, 1, "the two waiting approvals collapse into one combined item ready to review");
+  assert.equal(waiting[0].id, h1.itemId);
+  assert.equal(waiting[0].state, "review");
 });

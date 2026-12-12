@@ -120,6 +120,18 @@ function serve(wide: boolean, stored: Record<string, string> = {}) {
       if (pathname === "/api/chats/9") return json(state.latestChat ?? chat);
       if (/^\/api\/runs\/\d+\/approve$/.test(pathname) && init.method === "POST") return json(run({ id: Number(pathname.split("/")[3]), status: "queued" }));
       if (/^\/api\/runs\/\d+\/cancel$/.test(pathname) && init.method === "POST") return json(run({ id: Number(pathname.split("/")[3]), status: "canceled" }));
+      if (pathname === "/api/items/batch" && init.method === "POST") {
+        const ids = body.runIds as number[];
+        const primaryId = ids[0]!;
+        state.items = state.items.map((i) =>
+          i.id === primaryId
+            ? { ...i, state: "running" }
+            : ids.includes(i.id)
+              ? { ...i, state: "closed" }
+              : i,
+        );
+        return json({ run: run({ id: primaryId, itemId: primaryId, status: "queued" }), primaryItemId: primaryId, bundledItemIds: ids.slice(1) });
+      }
       return json({ error: "Chat not found" }, 404);
     }),
   );
@@ -213,55 +225,96 @@ test("on a narrow screen the chat is a dialog over the Inbox: it starts closed, 
   expect(document.activeElement).toBe(toggle);
 });
 
-test("selecting multiple items lets you pick an agent/model (e.g. pi:agy), send a chat command or How to fix, or run bulk approval actions", async () => {
+test("selecting multiple items lets you pick an agent/model (e.g. pi:agy), give a natural-language note, and run Triage, Action, Combine, or Start", async () => {
   const server = serve(true);
-  server.items.push(
-    item(10, "approval", {
-      jobId: 2,
-      mode: "change",
-      status: "awaiting_approval",
-      error: null,
-      payload: JSON.stringify({ title: "New webhook report" }),
-    }),
+  jobs.push(
+    { id: 3, name: "Support triage (Myai)", enabled: true, repoPath: "/Users/me/local_code/my-ai", watchCommand: null },
   );
-  renderInbox();
-  await screen.findByText("Failed 3 times");
+  try {
+    server.items.push(
+      item(10, "approval", {
+        jobId: 3,
+        mode: "change",
+        status: "awaiting_approval",
+        error: null,
+        payload: JSON.stringify({ title: "Myai settings permissions card" }),
+      }),
+      item(11, "approval", {
+        jobId: 3,
+        mode: "change",
+        status: "awaiting_approval",
+        error: null,
+        payload: JSON.stringify({ title: "Myai video save stub" }),
+      }),
+    );
+    renderInbox();
+    await screen.findByText("Failed 3 times");
 
-  // Select the 3 failing items and the waiting approval item.
-  fireEvent.click(screen.getByRole("checkbox", { name: "Select all 3 failures of Site sync" }));
-  fireEvent.click(screen.getByRole("checkbox", { name: "Select: New webhook report" }));
-  const bar = screen.getByRole("region", { name: "Selected items" });
-  expect(bar.textContent).toContain("4 selected");
-  expect(screen.getByRole("button", { name: "Start 1" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Dismiss 1" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Close 3" })).toBeTruthy();
+    // Per-repo quick-select filter appears in Waiting for you (`my-ai · 2`, `repo · 4`).
+    const myaiChip = screen.getByRole("button", { name: "my-ai · 2" });
+    fireEvent.click(myaiChip);
+    const bar = screen.getByRole("region", { name: "Selected items" });
+    expect(bar.textContent).toContain("2 selected");
+    expect(bar.textContent).toContain("my-ai");
+    expect(screen.getByRole("button", { name: "Combine 2" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Start 2" })).toBeTruthy();
 
-  // Pick Pi · agy carbon from the dropdown.
-  const agentSelect = await screen.findByRole("combobox", { name: "Agent for selected items" });
-  await waitFor(() => expect(agentSelect.textContent).toContain("Pi · agy carbon"));
-  fireEvent.change(agentSelect, { target: { value: "pi:agy carbon" } });
+    // Pick Pi · agy carbon from the dropdown and type a natural-language note.
+    const agentSelect = await screen.findByRole("combobox", { name: "Agent for selected items" });
+    await waitFor(() => expect(agentSelect.textContent).toContain("Pi · agy carbon"));
+    fireEvent.change(agentSelect, { target: { value: "pi:agy carbon" } });
 
-  // Bulk Start uses the selected agent override on waiting approval items.
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Start 1" })));
-  expect(server.posts[0]).toEqual({ path: "/api/runs/10/approve", body: { agent: "pi:agy carbon" } });
+    const noteInput = screen.getByRole("textbox", { name: "Note for selected items" });
+    fireEvent.change(noteInput, { target: { value: "Keep Full control Settings-only and reuse the shares video pipeline" } });
 
-  // Re-select items and launch a multi-item fix chat with a command.
-  fireEvent.click(screen.getByRole("checkbox", { name: "Select all 3 failures of Site sync" }));
-  const cmdInput = screen.getByRole("textbox", { name: "Chat command for selected items" });
-  fireEvent.change(cmdInput, { target: { value: "Check why Site sync failed and fix the script" } });
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Send to Chat" })));
+    // Triage runs read-only multi-item triage (`intent: "triage"`).
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Triage" })));
+    expect(server.posts[0]).toEqual({
+      path: "/api/chats",
+      body: {
+        message: "Keep Full control Settings-only and reuse the shares video pipeline",
+        inbox: true,
+        intent: "triage",
+        runIds: [10, 11],
+        grantItemRepos: true,
+        agent: "pi:agy carbon",
+      },
+    });
+    expect(await screen.findByText("2 selected items")).toBeTruthy();
 
-  expect(server.posts[1]).toEqual({
-    path: "/api/chats",
-    body: {
-      message: "Check why Site sync failed and fix the script",
-      inbox: true,
-      runIds: [2, 4, 6],
-      grantItemRepos: true,
-      agent: "pi:agy carbon",
-    },
-  });
-  // Docked InboxChat opens beside the Inbox focused on those selected items.
-  expect(await screen.findByText("3 selected items")).toBeTruthy();
-  expect(screen.queryByRole("region", { name: "Selected items" })).toBeNull();
+    // Ticking one item in my-ai offers `+1 more in my-ai`, and Combine 2 batches them into one worktree run with the note.
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select: Myai settings permissions card" }));
+    fireEvent.click(screen.getByRole("button", { name: "+1 more in my-ai" }));
+    const noteInput2 = screen.getByRole("textbox", { name: "Note for selected items" });
+    fireEvent.change(noteInput2, { target: { value: "Ship both Myai fixes in one branch" } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Combine 2" })));
+    expect(server.posts[1]).toEqual({
+      path: "/api/items/batch",
+      body: {
+        runIds: [10, 11],
+        instructions: "Ship both Myai fixes in one branch",
+        agent: "pi:agy carbon",
+      },
+    });
+    expect((await screen.findByRole("status")).textContent).toContain("Combined 2 items into one batch run.");
+
+    // Selecting failures and clicking Action sends `intent: "action"`.
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select all 3 failures of Site sync" }));
+    const noteInput3 = screen.getByRole("textbox", { name: "Note for selected items" });
+    fireEvent.change(noteInput3, { target: { value: "Check why Site sync failed and fix the script" } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Action" })));
+    expect(server.posts[2]).toEqual({
+      path: "/api/chats",
+      body: {
+        message: "Check why Site sync failed and fix the script",
+        inbox: true,
+        intent: "action",
+        runIds: [2, 4, 6],
+        grantItemRepos: true,
+        agent: "pi:agy carbon",
+      },
+    });
+  } finally {
+    jobs.splice(2);
+  }
 });

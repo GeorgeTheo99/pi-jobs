@@ -1216,13 +1216,13 @@ export class Store {
   }
 
   /** Queues a read-only triage/proposal run for a run waiting on approval, in the same item. */
-  createProposal(target: Run, agent: AgentId, trigger: Trigger = target.trigger, agentOverride = false): Run {
+  createProposal(target: Run, agent: AgentId, trigger: Trigger = target.trigger, agentOverride = false, instructions: string | null = null): Run {
     const result = this.db
       .prepare(
-        `INSERT INTO runs (job_id, trigger, status, agent, agent_override, payload, follow_up_of, mode, item_id, created_at)
-         VALUES (?, ?, 'queued', ?, ?, ?, ?, 'propose', ?, ?)`,
+        `INSERT INTO runs (job_id, trigger, status, agent, agent_override, payload, follow_up_of, instructions, mode, item_id, created_at)
+         VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, 'propose', ?, ?)`,
       )
-      .run(target.jobId, trigger, agent, agentOverride ? 1 : 0, target.payload, target.id, target.itemId, now());
+      .run(target.jobId, trigger, agent, agentOverride ? 1 : 0, target.payload, target.id, instructions, target.itemId, now());
     return this.getRun(Number(result.lastInsertRowid))!;
   }
 

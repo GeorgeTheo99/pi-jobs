@@ -115,6 +115,10 @@ test("offers Review & propose first when no proposal exists yet", () => {
   expect(screen.getByRole("link", { name: "Chat about it" }).getAttribute("href")).toBe("/chats?runId=51");
   fireEvent.click(screen.getByRole("button", { name: /Review & propose first/ }));
   expect(onPropose).toHaveBeenCalledTimes(1);
+
+  fireEvent.change(screen.getByLabelText("Optional note when starting"), { target: { value: "Check duplicate reports first" } });
+  fireEvent.click(screen.getByRole("button", { name: /Review & propose first/ }));
+  expect(onPropose).toHaveBeenLastCalledWith(undefined, "Check duplicate reports first");
 });
 
 test("lets the owner switch a triaged waiting run from Claude Opus to Pi Antigravity before clicking Start", async () => {

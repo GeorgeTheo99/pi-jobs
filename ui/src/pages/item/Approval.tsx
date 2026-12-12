@@ -24,7 +24,7 @@ export function Approval({
   proposal?: Run | null;
   onApprove: (instructions?: string, agent?: AgentId | null) => void;
   onDismiss: () => void;
-  onPropose?: (agent?: AgentId | null) => void;
+  onPropose?: (agent?: AgentId | null, instructions?: string) => void;
   onChangeAgent?: (agent: AgentId | null) => void;
   onHandoff?: () => void;
 }) {
@@ -51,7 +51,10 @@ export function Approval({
 
   const handlePropose = () => {
     if (!onPropose) return;
-    if (agentChanged) onPropose(selectedOverride);
+    const trimmed = note.trim() || undefined;
+    if (agentChanged && trimmed) onPropose(selectedOverride, trimmed);
+    else if (agentChanged) onPropose(selectedOverride);
+    else if (trimmed) onPropose(undefined, trimmed);
     else onPropose();
   };
 

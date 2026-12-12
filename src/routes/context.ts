@@ -28,7 +28,7 @@ export interface AppContext {
   /** The token each request signed in with. */
   sessions: WeakMap<IncomingMessage, ApiToken>;
   /** Set when a request authenticated with an active Chat turn's ephemeral `pi-jobs` CLI credential. */
-  chatSessions: WeakMap<IncomingMessage, { chatId: number; turnId: number }>;
+  chatSessions: WeakMap<IncomingMessage, { chatId: number; turnId: number; readOnly?: boolean }>;
   /** Checkouts under the repo roots, rescanned at most every 30 s. */
   checkouts: () => Promise<Checkout[]>;
   jobView: (

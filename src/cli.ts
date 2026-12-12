@@ -39,6 +39,7 @@ const USAGE = `Usage:
 
   pi-jobs items [--waiting] [--job <id>] [--limit <n>] [--json]
   pi-jobs item get <runId> [--json]
+  pi-jobs item batch <runId...> [--note '<text>'] [--agent '<agent>'] [--wait] [--json]
   pi-jobs item close <runId...> [--json]
   pi-jobs item reopen <runId...> [--json]
 
@@ -46,6 +47,7 @@ const USAGE = `Usage:
   pi-jobs run get <id> [--log] [--json]
   pi-jobs run wait <id> [--timeout <sec>] [--json]
   pi-jobs run approve <id> [--note '<text>'] [--agent '<agent>'] [--wait] [--json]
+  pi-jobs run propose <id> [--note '<text>'] [--agent '<agent>'] [--wait] [--json]
   pi-jobs run cancel <id> [--json]
   pi-jobs run follow-up <id> '<instructions>' [--agent '<agent>'] [--ask] [--wait] [--json]
   pi-jobs run release <id> [--expected-head <sha>] [--wait] [--json]
@@ -631,6 +633,31 @@ async function runApiCommand(argv: string[]): Promise<number> {
       }
       return 0;
     }
+    if (sub === "batch") {
+      const rest = args.slice(2);
+      const wait = takeFlag(rest, "--wait");
+      const note = takeOption(rest, "--note");
+      const agent = takeOption(rest, "--agent");
+      const timeoutOpt = takeOption(rest, "--timeout");
+      if (rest.length < 2) {
+        throw new Error("Usage: pi-jobs item batch <runId1> <runId2> [runId...] [--note '<text>'] [--agent '<agent>'] [--wait] [--json]");
+      }
+      const runIds = rest.map((x) => parseId(x, "runId"));
+      const res = await client.request<{ run: ApiRun; primaryItemId: number; bundledItemIds: number[] }>("POST", "/api/items/batch", {
+        runIds,
+        ...(note ? { instructions: note } : {}),
+        ...(agent !== undefined ? { agent } : {}),
+      });
+      if (wait) return waitForRun(client, res.run.id, timeoutOpt ? Number(timeoutOpt) : 7200, asJson);
+      if (asJson) console.log(JSON.stringify(res, null, 2));
+      else {
+        console.log(
+          `Combined into run #${res.run.id} on item #${res.primaryItemId} (bundled item(s): ${res.bundledItemIds.map((id) => `#${id}`).join(", ")})`,
+        );
+        printRunSummary(res.run);
+      }
+      return 0;
+    }
     if ((sub === "close" || sub === "reopen") && args.length >= 3) {
       const runIds = args.slice(2).map((x) => parseId(x, "runId"));
       const value = sub === "close";
@@ -699,6 +726,22 @@ async function runApiCommand(argv: string[]): Promise<number> {
       const timeoutOpt = takeOption(rest, "--timeout");
       const id = parseId(rest.shift(), "runId");
       const run = await client.request<ApiRun>("POST", `/api/runs/${id}/approve`, {
+        ...(note ? { instructions: note } : {}),
+        ...(agent !== undefined ? { agent } : {}),
+      });
+      if (wait) return waitForRun(client, run.id, timeoutOpt ? Number(timeoutOpt) : 7200, asJson);
+      if (asJson) console.log(JSON.stringify(run, null, 2));
+      else printRunSummary(run);
+      return 0;
+    }
+    if (sub === "propose") {
+      const wait = takeFlag(rest, "--wait");
+      const note = takeOption(rest, "--note");
+      const agent = takeOption(rest, "--agent");
+      const timeoutOpt = takeOption(rest, "--timeout");
+      const id = parseId(rest.shift(), "runId");
+      if (rest.length > 0) throw new Error(`Unknown option(s): ${rest.join(" ")}`);
+      const run = await client.request<ApiRun>("POST", `/api/runs/${id}/propose`, {
         ...(note ? { instructions: note } : {}),
         ...(agent !== undefined ? { agent } : {}),
       });

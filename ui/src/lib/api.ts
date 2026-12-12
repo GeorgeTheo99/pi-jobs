@@ -385,6 +385,7 @@ export interface JobDraft {
 export type ChatTurnStatus = "running" | "succeeded" | "failed" | "canceled";
 export type ChatActionStatus = "proposed" | "applied" | "failed" | "dismissed" | "invalid";
 export type ChatMode = "manage" | "directory";
+export type ChatIntent = "triage" | "action";
 
 /** A change the chat's agent proposed; nothing happens until the owner applies it. */
 export interface ChatAction {
@@ -665,8 +666,18 @@ export const api = {
       ...(instructions?.trim() ? { instructions: instructions.trim() } : {}),
       ...(agent !== undefined ? { agent } : {}),
     }),
-  proposeRun: (id: number, agent?: AgentId | null) =>
-    request<Run>("POST", `/api/runs/${id}/propose`, agent !== undefined ? { agent } : {}),
+  proposeRun: (id: number, agent?: AgentId | null, instructions?: string) =>
+    request<Run>("POST", `/api/runs/${id}/propose`, {
+      ...(instructions?.trim() ? { instructions: instructions.trim() } : {}),
+      ...(agent !== undefined ? { agent } : {}),
+    }),
+  /** Combines 2+ same-repository agent items into one worktree run and settles the bundled siblings. */
+  batchItems: (runIds: number[], options: { instructions?: string; agent?: AgentId | null } = {}) =>
+    request<{ run: Run; primaryItemId: number; bundledItemIds: number[] }>("POST", "/api/items/batch", {
+      runIds,
+      ...(options.instructions?.trim() ? { instructions: options.instructions.trim() } : {}),
+      ...(options.agent !== undefined ? { agent: options.agent } : {}),
+    }),
   followUp: (id: number, instructions: string, mode: RunMode = "change", agent?: AgentId | null) =>
     request<Run>("POST", `/api/runs/${id}/follow-up`, { instructions, mode, ...(agent !== undefined ? { agent } : {}) }),
   /** Releases the run's item using the job's release instructions. */
@@ -722,6 +733,7 @@ export const api = {
       runIds?: number[];
       inbox?: boolean;
       grantItemRepos?: boolean;
+      intent?: ChatIntent;
       mode?: ChatMode;
       cwd?: string;
       allowedDirs?: string[];
@@ -731,7 +743,8 @@ export const api = {
   /** Grants, changes, or revokes folder access, chat mode, or agent on an existing chat. */
   updateChat: (id: number, patch: { allowedDirs?: string[]; cwd?: string | null; mode?: ChatMode; agent?: AgentId | null }) =>
     request<ChatWithTurns>("PATCH", `/api/chats/${id}`, patch),
-  sendChat: (id: number, message: string) => request<ChatWithTurns>("POST", `/api/chats/${id}/messages`, { message }),
+  sendChat: (id: number, message: string, intent?: ChatIntent) =>
+    request<ChatWithTurns>("POST", `/api/chats/${id}/messages`, { message, ...(intent ? { intent } : {}) }),
   cancelChat: (id: number) => request<ChatWithTurns>("POST", `/api/chats/${id}/cancel`),
   deleteChat: (id: number) => request<{ ok: true }>("DELETE", `/api/chats/${id}`),
   chatLog: (id: number, turnId: number, offset: number) => request<LogChunk>("GET", `/api/chats/${id}/turns/${turnId}/log?offset=${offset}`),

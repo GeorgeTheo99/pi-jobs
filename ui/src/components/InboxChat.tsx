@@ -38,16 +38,20 @@ function Conversation({
   questions,
   onGone,
   onPoint,
+  onItemsChanged,
 }: {
   chatId: number;
   questions: string[];
   /** The chat was deleted elsewhere. */
   onGone: () => void;
   onPoint: (runIds: number[] | null) => void;
+  onItemsChanged?: () => void;
 }) {
   const { chat, error, setData, actionError, setActionError, deciding, secrets, decide } = useChat(chatId);
   const endRef = useRef<HTMLDivElement>(null);
+  const wasBusyRef = useRef(false);
   const turnCount = chat?.turns.length ?? 0;
+  const isBusy = Boolean(chat?.busy);
   const gone = error instanceof ApiError && error.status === 404;
   useEffect(() => {
     if (gone) onGone();
@@ -55,6 +59,10 @@ function Conversation({
   useEffect(() => {
     endRef.current?.scrollIntoView?.({ block: "end" });
   }, [turnCount]);
+  useEffect(() => {
+    if (wasBusyRef.current && !isBusy) onItemsChanged?.();
+    wasBusyRef.current = isBusy;
+  }, [isBusy, onItemsChanged]);
 
   if (!chat) return <div className="p-4">{error && !gone ? <ErrorNote error={error} /> : <Skeleton rows={2} />}</div>;
   const dirs = chat.allowedDirs ?? (chat.cwd ? [chat.cwd] : []);
@@ -83,7 +91,7 @@ function Conversation({
             turn={turn}
             secrets={secrets}
             deciding={deciding}
-            onDecide={(t, i, d) => void decide(t, i, d)}
+            onDecide={(t, i, d) => void decide(t, i, d).then(() => onItemsChanged?.())}
             onPoint={onPoint}
           />
         ))}
@@ -153,6 +161,7 @@ export function InboxChat({
   questions,
   onClose,
   onPoint,
+  onItemsChanged,
 }: {
   chatId: number | null;
   setChatId: (id: number | null) => void;
@@ -160,6 +169,7 @@ export function InboxChat({
   questions: string[];
   onClose: () => void;
   onPoint: (runIds: number[] | null) => void;
+  onItemsChanged?: () => void;
 }) {
   const { node, occupy } = useContext(DockContext);
   const beside = useDockBeside();
@@ -252,7 +262,7 @@ export function InboxChat({
           />
         </div>
       ) : (
-        <Conversation key={chatId} chatId={chatId} questions={questions} onGone={forget} onPoint={onPoint} />
+        <Conversation key={chatId} chatId={chatId} questions={questions} onGone={forget} onPoint={onPoint} onItemsChanged={onItemsChanged} />
       )}
     </>,
     node,

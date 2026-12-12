@@ -148,11 +148,16 @@ export function runRoutes(ctx: AppContext): Route[] {
         const existing = store.getRun(Number(id));
         if (!existing) throw new HttpError(404, "Run not found");
         const body = await readJson(req);
+        const instructions = typeof body.instructions === "string" ? body.instructions.trim() : "";
+        if (instructions.length > MAX_INSTRUCTIONS) {
+          throw new HttpError(400, "Fix the highlighted fields", { instructions: `Keep it under ${MAX_INSTRUCTIONS} characters` });
+        }
         const job = store.getJob(existing.jobId);
         const parsedAgent = await parseRunAgent(body, existing.mode === "command" || job?.kind === "command");
-        const proposal = runner.propose(Number(id), parsedAgent);
+        const proposal = runner.propose(Number(id), parsedAgent, instructions || null);
         if (!proposal) throw new HttpError(409, "This run isn't waiting for approval");
-        return proposal;
+        const sourceChatId = ctx.chatSessions.get(req)?.chatId;
+        return sourceChatId !== undefined ? store.updateRun(proposal.id, { sourceChatId }) : proposal;
       },
     ],
     [
@@ -166,6 +171,28 @@ export function runRoutes(ctx: AppContext): Route[] {
         if (typeof body.value !== "boolean") throw new HttpError(400, "Send {\"value\": true} or {\"value\": false}");
         const at = body.value ? new Date().toISOString() : null;
         return store.updateRun(run.id, mark === "replied" ? { repliedAt: at } : { closedAt: at });
+      },
+    ],
+    [
+      "POST",
+      /^\/api\/items\/batch$/,
+      async (req) => {
+        const body = await readJson(req);
+        const ids = body.runIds;
+        if (!Array.isArray(ids) || ids.length < 2 || ids.length > MAX_BULK_ITEMS || !ids.every((id) => Number.isInteger(id) && id > 0)) {
+          throw new HttpError(400, `Send {"runIds": [...]} with 2 to ${MAX_BULK_ITEMS} run ids`);
+        }
+        const instructions = typeof body.instructions === "string" ? body.instructions.trim() : "";
+        if (instructions.length > MAX_INSTRUCTIONS) {
+          throw new HttpError(400, "Fix the highlighted fields", { instructions: `Keep it under ${MAX_INSTRUCTIONS} characters` });
+        }
+        const parsedAgent = await parseRunAgent(body, false);
+        return runner.batchItems(ids as number[], {
+          instructions: instructions || null,
+          agent: parsedAgent,
+          requestedBy: ctx.sessions.get(req)?.name,
+          sourceChatId: ctx.chatSessions.get(req)?.chatId,
+        });
       },
     ],
     [

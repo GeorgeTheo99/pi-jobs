@@ -3,10 +3,11 @@ import { statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { agentCommand, isBuiltinAgent } from "./agents.ts";
+import { baseBranch, directoryKey } from "./git.ts";
 import { MAX_BULK_ITEMS, closableWork, itemHeadCommit, reverifyTarget } from "./items.ts";
 import { parseVerdict, summarizePayload } from "./report.ts";
 import { cronError } from "./scheduler.ts";
-import { DEFAULT_RETRIES, MAX_RETRIES, NON_WORK_MODES, type Chat, type ChatAction, type Job, type Run, type Settings, type Store } from "./store.ts";
+import { DEFAULT_RETRIES, MAX_RETRIES, NON_WORK_MODES, RELEASE_MODES, type Chat, type ChatAction, type Job, type Run, type Settings, type Store } from "./store.ts";
 import { MAX_INSTRUCTIONS, normalizeFolder } from "./validate.ts";
 
 /**
@@ -338,6 +339,60 @@ function bulkCloseTargets(args: Record<string, unknown>, store: Store) {
   const targets = [...items.values()].filter(({ work }) => (work.closedAt !== null) !== closed);
   if (targets.length === 0) throw new ActionError(`These items are already ${closed ? "closed" : "open"}`);
   return { closed, items: [...items.values()], targets };
+}
+
+/**
+ * Validates and resolves 2+ items from the same repository and base branch for a `batch_items` action card.
+ */
+function batchTargets(args: Record<string, unknown>, store: Store) {
+  const ids = args.runIds;
+  if (!Array.isArray(ids) || ids.length < 2) throw new ActionError("runIds must list at least 2 runs whose items to combine");
+  if (ids.length > MAX_BULK_ITEMS) throw new ActionError(`At most ${MAX_BULK_ITEMS} items at once`);
+  const entries: { runId: number; itemId: number; job: Job; runs: Run[]; latestWork: Run; withChanges: boolean }[] = [];
+  const seen = new Set<number>();
+  for (const id of ids) {
+    const run = findRun({ runId: id }, store);
+    if (seen.has(run.itemId)) continue;
+    seen.add(run.itemId);
+    const job = store.getJob(run.jobId);
+    if (!job) throw new ActionError(`Job #${run.jobId} for run #${run.id} doesn't exist`);
+    if (job.kind === "command" || run.mode === "command") {
+      throw new ActionError(`Run #${run.id} belongs to command ${label(job)}, which can't be combined into a worktree batch`);
+    }
+    const runs = store.itemRuns(run.itemId);
+    if (runs.some((r) => (r.status === "queued" || r.status === "running") && r.mode !== "propose")) {
+      throw new ActionError(`Run #${run.id}'s item already has a run in progress`);
+    }
+    const latestWork = runs.filter((r) => !NON_WORK_MODES.includes(r.mode)).at(-1) ?? runs.at(-1)!;
+    if (RELEASE_MODES.includes(latestWork.mode) && latestWork.status !== "canceled") {
+      throw new ActionError(`Run #${run.id}'s item is already in or past release`);
+    }
+    const withChanges = runs.some((r) => Boolean(r.branch) && (r.commits ?? 0) > 0);
+    entries.push({ runId: run.id, itemId: run.itemId, job, runs, latestWork, withChanges });
+  }
+  if (entries.length < 2) throw new ActionError("Select at least 2 distinct items to combine");
+  const repoKey = directoryKey(entries[0]!.job.repoPath);
+  const branchKey = baseBranch(entries[0]!.job.baseRef);
+  for (const entry of entries.slice(1)) {
+    if (directoryKey(entry.job.repoPath) !== repoKey) {
+      throw new ActionError("batch_items requires items from the same repository");
+    }
+    if (baseBranch(entry.job.baseRef) !== branchKey) {
+      throw new ActionError(`batch_items requires the same base branch (${entries[0]!.job.baseRef} vs ${entry.job.baseRef})`);
+    }
+  }
+  const primary = entries.find((e) => e.withChanges) ?? entries[0]!;
+  if (!primary.job.enabled) throw new ActionError(`${label(primary.job)} is paused; resume it first`);
+  let note: string | undefined;
+  if (args.instructions !== undefined && args.instructions !== null) {
+    if (typeof args.instructions !== "string") throw new ActionError("instructions must be a string");
+    if (args.instructions.trim().length > MAX_INSTRUCTIONS) {
+      throw new ActionError(`instructions: Keep it under ${MAX_INSTRUCTIONS.toLocaleString("en-US")} characters`);
+    }
+    note = args.instructions.trim() || undefined;
+  }
+  const agent = optionalRunAgent(args, primary.job, store);
+  return { entries, primary, note, agent };
 }
 
 const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
@@ -748,6 +803,98 @@ const DEFINITIONS: Record<string, Definition> = {
     outcome: (response) => {
       const run = response as Run;
       return { text: `Approved run #${run.id}`, runId: run.id, jobId: run.jobId };
+    },
+  },
+  propose_run: {
+    help: `propose_run {"runId", "instructions"?, "agent"?}: run a read-only first-look proposal on a waiting run (optional note or agent override).`,
+    plan(args, store) {
+      const run = findRun(args, store);
+      if (run.status !== "awaiting_approval") throw new ActionError(`Run #${run.id} isn't waiting for approval (it is ${run.status})`);
+      const job = store.getJob(run.jobId);
+      if (job?.kind === "command" || run.mode === "command") throw new ActionError("Command jobs don't have an agent to write a proposal");
+      const agent = optionalRunAgent(args, job, store);
+      let note: string | undefined;
+      if (args.instructions !== undefined && args.instructions !== null) {
+        if (typeof args.instructions !== "string") throw new ActionError("instructions must be a string");
+        if (args.instructions.trim().length > MAX_INSTRUCTIONS) {
+          throw new ActionError(`instructions: Keep it under ${MAX_INSTRUCTIONS.toLocaleString("en-US")} characters`);
+        }
+        note = args.instructions.trim() || undefined;
+      }
+      const beforeAgent = run.agentOverride ? run.agent : (job?.agent ?? store.getSettings().defaultAgent);
+      const changes: ChatAction["changes"] = [
+        ...(agent ? [{ field: "agent", before: beforeAgent, after: agent }] : []),
+        ...(note ? [{ field: "instructions", before: null, after: note }] : []),
+      ];
+      return { title: `Run read-only proposal on ${runLabel(run, store)}${agent ? ` with ${agent}` : ""}`, changes, risky: false, basis: null };
+    },
+    request(args, store) {
+      const run = findRun(args, store);
+      const job = store.getJob(run.jobId);
+      const agent = optionalRunAgent(args, job, store);
+      const note = typeof args.instructions === "string" && args.instructions.trim() ? args.instructions.trim() : undefined;
+      return {
+        method: "POST",
+        path: `/api/runs/${run.id}/propose`,
+        ...(agent || note ? { body: { ...(note ? { instructions: note } : {}), ...(agent ? { agent } : {}) } } : {}),
+      };
+    },
+    outcome(response) {
+      const run = response as Run;
+      return { text: `Queued proposal run #${run.id}`, runId: run.id, jobId: run.jobId };
+    },
+  },
+  batch_items: {
+    help: `batch_items {"runIds": [primaryRunId, ...otherRunIds], "instructions"?, "agent"?}: combine 2+ items from the same repository into one worktree run (one branch, check, and release) and settle the bundled siblings.`,
+    plan(args, store) {
+      const { entries, primary, note, agent } = batchTargets(args, store);
+      const repoLabel = path.basename(primary.job.repoPath) || primary.job.repoPath;
+      const beforeAgent = primary.runs.at(-1)!.agentOverride
+        ? primary.runs.at(-1)!.agent
+        : (primary.job.agent ?? store.getSettings().defaultAgent);
+      const changes: ChatAction["changes"] = [
+        {
+          field: "items",
+          before: null,
+          after: entries
+            .map(({ runId, itemId, job, runs, latestWork }) => {
+              const role = itemId === primary.itemId ? "primary" : "bundled";
+              const state = runs.some((r) => r.status === "awaiting_approval") ? "awaiting approval" : workLine(runs, latestWork);
+              return `run #${runId} (${role}) · ${summarizePayload(runs[0]!.payload) ?? job.name} · ${state}`;
+            })
+            .join("\n"),
+        },
+        ...(agent ? [{ field: "agent", before: beforeAgent, after: agent }] : []),
+        ...(note ? [{ field: "instructions", before: null, after: note }] : []),
+      ];
+      return {
+        title: `Combine ${plural(entries.length, "item")} in ${repoLabel} into one run on item #${primary.itemId}${agent ? ` with ${agent}` : ""}`,
+        changes,
+        risky: false,
+        basis: createHash("sha256")
+          .update(entries.map(({ itemId, runs, latestWork }) => `${itemId}:${runs.at(-1)!.id}:${runs.at(-1)!.status}:${latestWork.closedAt !== null}`).join(" "))
+          .digest("hex"),
+      };
+    },
+    request(args, store) {
+      const { entries, note, agent } = batchTargets(args, store);
+      return {
+        method: "POST",
+        path: "/api/items/batch",
+        body: {
+          runIds: entries.map((e) => e.runId),
+          ...(note ? { instructions: note } : {}),
+          ...(agent ? { agent } : {}),
+        },
+      };
+    },
+    outcome(response) {
+      const res = response as { run: Run; primaryItemId: number; bundledItemIds: number[] };
+      return {
+        text: `Started combined run #${res.run.id} on item #${res.primaryItemId} (bundled ${res.bundledItemIds.map((id) => `#${id}`).join(", ")})`,
+        runId: res.run.id,
+        jobId: res.run.jobId,
+      };
     },
   },
   cancel_run: {

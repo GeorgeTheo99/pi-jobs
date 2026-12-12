@@ -356,7 +356,7 @@ export function ItemPage() {
           proposal={proposal}
           onApprove={(instructions, agent) => void act(() => api.approveRun(waiting.id, instructions, agent))}
           onDismiss={() => void act(() => api.cancelRun(waiting.id))}
-          onPropose={(agent) => void act(() => api.proposeRun(waiting.id, agent))}
+          onPropose={(agent, instructions) => void act(() => api.proposeRun(waiting.id, agent, instructions))}
           onChangeAgent={(agent) => void act(() => api.setRunAgent(waiting.id, agent))}
           onHandoff={() => setHandoffOpen(true)}
         />
