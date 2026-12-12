@@ -93,6 +93,14 @@ export function runDelaySummary(
   return null;
 }
 
+/** What a queued run waits for when it is another run, or null: one of its own item, or one working in the same directory. */
+export function queuedBehind(run: { waitReason?: string | null; waitingForRunId?: number | null }): string | null {
+  const other = run.waitingForRunId ? `run #${run.waitingForRunId}` : "another run";
+  if (run.waitReason === "item") return `Waiting for ${other} of this item to finish.`;
+  if (run.waitReason === "directory") return `Waiting for ${other} to finish: commands and releases run one at a time in a directory.`;
+  return null;
+}
+
 export function repoName(repoPath: string): string {
   return repoPath.replace(/\/+$/, "").split("/").pop() || repoPath;
 }

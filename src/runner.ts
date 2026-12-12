@@ -7,11 +7,11 @@ import { readFile, readdir, rm, rmdir, stat } from "node:fs/promises";
 import { agentCommand, buildArgv, commandProgram, piModelOf, resolveExecutable, supportsSessions, withLiveStream, withSession, type StreamProtocol } from "./agents.ts";
 import { RepoState } from "./changes.ts";
 import { PiModels } from "./models.ts";
-import { NETWORK_TIMEOUT_MS, REMOTE, baseBranch, git, isFetchableBranch, isGitRepo, resolvesToCommit } from "./git.ts";
+import { NETWORK_TIMEOUT_MS, REMOTE, baseBranch, directoryKey, git, isFetchableBranch, isGitRepo, resolvesToCommit } from "./git.ts";
 import { Wakefulness, awakeTimeout } from "./awake.ts";
 import { headlessEnv, runInGroup, terminate, type ProcessHandle } from "./process.ts";
 import { PI_NEW_SESSION, agentOutput, buildPrompt, mergeStillToShip, releaseOutcome, stillToShip, type PreviousRun } from "./prompt.ts";
-import { WAITING_STATES, autoReleaseBlocker, listItems } from "./items.ts";
+import { WAITING_STATES, autoReleaseBlocker, listItems, type Wait } from "./items.ts";
 import { explicitVerdict, extractFailureReason, summarizePayload } from "./report.ts";
 import {
   NON_RETRYABLE_FAILURES,
@@ -47,6 +47,8 @@ interface ActiveRun extends ProcessHandle {
   jobId: number;
   itemId: number;
   mode: RunMode;
+  /** The directory the run works in itself (a command's, a release's), or null for work in its own worktree. */
+  dir: string | null;
   /** Random per-run marker inherited by every process the run starts, unique across server instances. */
   token: string;
   stopReason: StopReason | null;
@@ -148,7 +150,7 @@ export interface RunnerEvents {
   autoReleaseFailed: [run: Run, error: string];
   /** A job's watch command started failing (it had worked, or not run, before). */
   watchFailed: [job: Job, error: string];
-  /** A partial release was re-verified (either manually or after another run on the same repo succeeded). */
+  /** A partial or failed release was checked again (by the owner, or after another run on the same repo succeeded). */
   reverified: [result: ReverifyResult];
 }
 
@@ -156,6 +158,8 @@ export interface ReverifyResult {
   run: Run;
   stillToShip: string[];
   error: string | null;
+  /** A failed release was found to be out after all and now counts as released. */
+  settled?: true;
 }
 
 export class Runner extends EventEmitter<RunnerEvents> {
@@ -173,6 +177,8 @@ export class Runner extends EventEmitter<RunnerEvents> {
   private readonly wakefulness: Wakefulness;
   /** Queued runs whose log already says they wait for the machine to stay awake. */
   private readonly held = new Set<number>();
+  /** Queued runs whose log already says which run in their directory they wait for, by that run's id. */
+  private readonly waitingOn = new Map<number, number>();
   /** Jobs whose scheduled watch check waits for the same. */
   private readonly awaitingWake = new Set<number>();
   /** Pumps again when the earliest waiting retry comes due. */
@@ -301,12 +307,31 @@ export class Runner extends EventEmitter<RunnerEvents> {
     return this.live.get(runId)?.snapshot() ?? null;
   }
 
-  /** Why a currently queued run has not started yet, or null if it is not queued. */
-  waitReason(run: Pick<Run, "id" | "status" | "trigger" | "notBefore" | "delayedReason">): "sleep_settle" | "retry_backoff" | "slot" | null {
+  /** Why a currently queued run has not started yet (and the run it waits for, if one), or null if it is not queued. */
+  wait(run: Pick<Run, "id" | "jobId" | "itemId" | "mode" | "status" | "trigger" | "notBefore">): Wait | null {
     if (run.status !== "queued") return null;
-    if (run.notBefore && Date.parse(run.notBefore) > Date.now()) return "retry_backoff";
-    if (run.trigger !== "manual" && (this.held.has(run.id) || this.wakefulness.settlesIn() > 0)) return "sleep_settle";
-    return "slot";
+    if (run.notBefore && Date.parse(run.notBefore) > Date.now()) return { reason: "retry_backoff", runId: null };
+    if (run.trigger !== "manual" && (this.held.has(run.id) || this.wakefulness.settlesIn() > 0)) return { reason: "sleep_settle", runId: null };
+    return this.blocker(run) ?? { reason: "slot", runId: null };
+  }
+
+  /**
+   * The run in progress a queued run waits for, if any: another run of its item (they share a checkout
+   * and a session), or, when it works in its job's directory itself, another run doing so in the same
+   * directory, of any job.
+   */
+  private blocker(run: Pick<Run, "jobId" | "itemId" | "mode">): Wait | null {
+    let dir: string | null | undefined;
+    for (const [id, active] of this.active) {
+      if (active.itemId === run.itemId) return { reason: "item", runId: id };
+      if (active.dir === null || !inDirectory(run.mode)) continue;
+      if (dir === undefined) {
+        const job = this.store.getJob(run.jobId);
+        dir = job ? directoryKey(job.repoPath) : null;
+      }
+      if (active.dir === dir) return { reason: "directory", runId: id };
+    }
+    return null;
   }
 
   /**
@@ -727,8 +752,10 @@ export class Runner extends EventEmitter<RunnerEvents> {
   /**
    * Starts queued runs while slots are free; retries wait for their time. Items of a job run side by side
    * (each in its own worktree), but one run per item at a time, since its runs share a directory and session.
-   * A command job's runs share its directory, and releases of a job push to the same base branch, so each
-   * of those runs one per job at a time. Nothing but a run a person started (Run now, a message, a release)
+   * A command runs in its job's directory as it is, and a release pushes to the repository's base branch
+   * and deploys from it, so those run one per directory at a time, whichever jobs they belong to: a
+   * package job and a release in one repository would otherwise each change what the other is shipping.
+   * Nothing but a run a person started (Run now, a message, a release)
    * starts on a machine that just woke until it has stayed awake: a sleeping Mac wakes for seconds at a
    * time, and a run started then is cut off at once.
    */
@@ -755,7 +782,16 @@ export class Runner extends EventEmitter<RunnerEvents> {
         continue;
       }
       if (this.active.size >= maxConcurrent) break;
-      if ([...this.active.values()].some((a) => a.itemId === run.itemId || (a.jobId === run.jobId && perJob(a.mode) && perJob(run.mode)))) continue;
+      const blocker = this.blocker(run);
+      if (blocker) {
+        if (blocker.reason === "directory" && blocker.runId !== null && this.waitingOn.get(run.id) !== blocker.runId) {
+          this.waitingOn.set(run.id, blocker.runId);
+          const other = this.store.getRun(blocker.runId);
+          const otherJob = other && other.jobId !== run.jobId ? this.store.getJob(other.jobId) : null;
+          this.note(run.id, `Waiting for run #${blocker.runId}${otherJob ? ` of "${otherJob.name}"` : ""} to finish: commands and releases run one at a time in a directory`);
+        }
+        continue;
+      }
       this.start(run);
     }
     if (wakeIn !== Infinity) {
@@ -795,6 +831,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       jobId: run.jobId,
       itemId: run.itemId,
       mode: run.mode,
+      dir: job && inDirectory(run.mode) ? directoryKey(job.repoPath) : null,
       token: randomUUID(),
       child: null,
       killTimer: null,
@@ -805,10 +842,12 @@ export class Runner extends EventEmitter<RunnerEvents> {
         if (active.child) terminate(active, this.killGraceMs);
       },
     };
+    this.waitingOn.delete(run.id);
     this.active.set(run.id, active);
     this.store.updateRun(run.id, { status: "running", startedAt: new Date().toISOString() });
     const execution = this.execute(run, active).finally(() => {
-      this.active.delete(run.id);
+      // Unless a check of the run it just finished as (`reverify`) already holds its place.
+      if (this.active.get(run.id) === active) this.active.delete(run.id);
       this.executions.delete(execution);
       this.pump();
     });
@@ -1114,18 +1153,31 @@ export class Runner extends EventEmitter<RunnerEvents> {
 
       // A release is checked, not taken on the agent's word (agents often exit 0 after stopping at a failed
       // step): its report mustn't say "Not released", the item's result must be on the base branch on
-      // origin, and the job's verify command must pass.
+      // origin, and the job's verify command must pass. An agent that says it didn't release may still
+      // have pushed (it stopped at a later step), so git and the verify command are asked then too: the
+      // run fails either way, but its error says how far the release got, and a release that is out can
+      // be checked again later without releasing again.
       let releaseError: string | null = null;
       let leftToShip: string[] = [];
       if (release && exitCode === 0 && !active.stopReason) {
-        releaseError = releaseOutcome(summaryText, structuredResult) ?? (await this.releasedCheck(job, run.id, baseCommit));
-        if (!releaseError) {
+        const declined = releaseOutcome(summaryText, structuredResult);
+        const notOut = await this.releasedCheck(job, run.id, baseCommit);
+        releaseError = declined ?? notOut;
+        if (!notOut) {
           tracker.setPhase("verify", "Running verify command…", "terminal");
           const verifyPhase = beginPhase("verify");
           const verified = await this.verify(job, run, active, trusted!, releaseEnv(job, run, headCommit, branch), tracker);
-          releaseError = verified.error;
-          endPhase(verifyPhase, releaseError ? "failed" : "succeeded", releaseError ? 1 : 0, releaseError);
+          const verifyError = verified.error;
+          endPhase(verifyPhase, verifyError ? "failed" : "succeeded", verifyError ? 1 : 0, verifyError);
           leftToShip = mergeStillToShip(structuredResult?.stillToShip ?? stillToShip(summaryText), verified.stillToShip);
+          if (declined) {
+            const on = `Its result is on ${baseBranch(job.baseRef)}`;
+            releaseError = `${declined.replace(/[.\s]+$/, "")}. ${
+              verifyError ? `${on}; ${lowerFirst(verifyError)}` : job.verifyCommand ? `${on} and the verify command passes: check what it left undone` : `${on}: it may have gone out`
+            }`;
+          } else {
+            releaseError = verifyError;
+          }
         }
       } else if (release && active.stopReason === "timed_out" && (await this.releasedCheck(job, run.id, baseCommit)) === null) {
         // Cut off by its timeout after its result went out: the owner must check before releasing again.
@@ -1439,15 +1491,34 @@ export class Runner extends EventEmitter<RunnerEvents> {
   }
 
   /**
-   * Re-runs a succeeded release's verify command to see whether what was "Still to ship" has now
-   * gone out (for example after a Mac package release job finished). With `manual: true`, marks it
-   * fully released directly without running a command.
+   * Checks a release again without releasing again. For a partial release, whether what was "Still to
+   * ship" has now gone out (after a Mac package job finished, say). For a failed release that is its
+   * item's newest work, whether it is out after all: its item's result must be on the base branch, and
+   * the verify command must pass; then the run counts as released. Both by the job's verify command,
+   * or, with `manual: true`, on the owner's word (git still decides whether a failed release is out).
    */
-  async reverify(run: Run, options: { triggerRunId?: number; manual?: boolean } = {}): Promise<ReverifyResult> {
-    if (!RELEASE_MODES.includes(run.mode) || run.status !== "succeeded") {
-      throw new ReleaseRefusedError("Only a succeeded release can be re-verified");
+  async reverify(given: Run, options: { triggerRunId?: number; manual?: boolean } = {}): Promise<ReverifyResult> {
+    // One check of a release at a time. A second check by the verify command shares the first's answer;
+    // the owner's word waits for it and then acts on what it left, like any check of a run seen earlier.
+    for (let running = this.reverifying.get(given.id); running; running = this.reverifying.get(given.id)) {
+      if (!options.manual) return running;
+      await running.catch(() => undefined);
     }
-    if (options.manual) {
+    const run = this.store.getRun(given.id) ?? given;
+    const failed = run.status === "failed" || run.status === "timed_out";
+    if (!RELEASE_MODES.includes(run.mode) || (run.status !== "succeeded" && !failed)) {
+      throw new ReleaseRefusedError("Only a finished release can be checked again");
+    }
+    const job = this.store.getJob(run.jobId);
+    if (failed) {
+      const runs = this.store.itemRuns(run.itemId);
+      if (runs.some((r) => ACTIVE_STATUSES.includes(r.status))) throw new ReleaseRefusedError("Wait for the item's runs to finish");
+      if (runs.filter((r) => !NON_WORK_MODES.includes(r.mode)).at(-1)?.id !== run.id) {
+        throw new ReleaseRefusedError("A later run of the item replaced this release");
+      }
+      if (!job || !run.baseCommit) throw new ReleaseRefusedError("This release has nothing to check: its job or its checkout is gone");
+    }
+    if (options.manual && !failed) {
       const updated = this.store.updateRun(run.id, {
         stillToShip: null,
         verifiedAt: new Date().toISOString(),
@@ -1458,16 +1529,15 @@ export class Runner extends EventEmitter<RunnerEvents> {
       this.emit("reverified", result);
       return result;
     }
-    const job = this.store.getJob(run.jobId);
     const command = job?.verifyCommand;
-    if (!job || !command) throw new ReleaseRefusedError("This job has no verify command; mark it released directly instead");
-    const running = this.reverifying.get(run.id);
-    if (running) return running;
+    // Without a verify command, git alone says whether a failed release is out; a partial one has nothing to ask.
+    if (!job || (!command && !options.manual && !failed)) throw new ReleaseRefusedError("This job has no verify command; mark it released directly instead");
     const task = (async (): Promise<ReverifyResult> => {
       const active: ActiveRun = {
         jobId: job.id,
         itemId: run.itemId,
         mode: run.mode,
+        dir: null,
         token: randomUUID(),
         child: null,
         killTimer: null,
@@ -1479,20 +1549,33 @@ export class Runner extends EventEmitter<RunnerEvents> {
         },
       };
       const timer = awakeTimeout(() => active.stop("timed_out"), Math.min(job.timeoutMinutes, 10) * 60_000);
+      const by = options.triggerRunId ? ` after run #${options.triggerRunId}` : "";
+      // Settling a failed release removes its checkout, which the item's next run would reuse: no run
+      // of the item starts while this one is checked (it waits, as for any run of its item).
+      if (failed) this.active.set(run.id, active);
+      const unchanged = (error: string): ReverifyResult => {
+        this.note(run.id, `Checked again${by}: ${error}`);
+        const result: ReverifyResult = { run: this.store.getRun(run.id)!, stillToShip: run.stillToShip ? run.stillToShip.split("\n") : [], error };
+        this.emit("reverified", result);
+        return result;
+      };
       try {
+        if (failed) {
+          const notOut = await this.releasedCheck(job, run.id, run.baseCommit!);
+          if (notOut) return unchanged(notOut);
+          if (options.manual) return await this.settleRelease(job, run, [], `Marked released by owner: its result is on ${baseBranch(job.baseRef)}`, options.triggerRunId);
+          if (!command) {
+            return await this.settleRelease(job, run, [], `Checked again${by}: its result is on ${baseBranch(job.baseRef)} (the job has no verify command). It counts as released`, options.triggerRunId);
+          }
+        }
         const trusted = (await this.resolveBase(job, run.id)).commit;
         const commit = run.headCommit ?? run.baseCommit ?? trusted;
         const verified = await this.verify(job, run, active, trusted, releaseEnv(job, run, commit, run.branch));
-        const by = options.triggerRunId ? ` after run #${options.triggerRunId}` : "";
-        if (verified.error) {
-          this.note(run.id, `Re-verify failed${by}: ${verified.error}`);
-          const result: ReverifyResult = {
-            run: this.store.getRun(run.id)!,
-            stillToShip: run.stillToShip ? run.stillToShip.split("\n") : [],
-            error: verified.error,
-          };
-          this.emit("reverified", result);
-          return result;
+        if (verified.error) return unchanged(verified.error);
+        if (failed) {
+          const left = verified.stillToShip;
+          const how = left.length > 0 ? `the verify command passes, still to ship: ${left.join("; ")}` : "the verify command passes";
+          return await this.settleRelease(job, run, left, `Checked again${by}: its result is on ${baseBranch(job.baseRef)} and ${how}. It counts as released`, options.triggerRunId);
         }
         if (verified.stillToShip.length === 0) {
           const updated = this.store.updateRun(run.id, {
@@ -1515,6 +1598,10 @@ export class Runner extends EventEmitter<RunnerEvents> {
         return result;
       } finally {
         timer.clear();
+        if (failed && this.active.get(run.id) === active) {
+          this.active.delete(run.id);
+          this.pump();
+        }
       }
     })();
     this.reverifying.set(run.id, task);
@@ -1527,23 +1614,89 @@ export class Runner extends EventEmitter<RunnerEvents> {
   }
 
   /**
-   * When a command or release run succeeds on `repoPath`, re-checks any partly-released items of
-   * jobs on the same repository (for example a package-release job completing a triage release).
+   * A failed release found to be out after all becomes a succeeded one, as if its own checks had
+   * passed: its error goes, what is still to ship stays, and its kept worktree and released branches
+   * are removed the way a release that succeeded removes them.
+   */
+  private async settleRelease(job: Job, run: Run, left: string[], note: string, triggerRunId?: number): Promise<ReverifyResult> {
+    // The check took a while: a run queued on the item meanwhile (a message, Release again) is what
+    // counts now. None can have started, but it was asked for with this release as failed.
+    const replaced = (): ReverifyResult | null => {
+      const runs = this.store.itemRuns(run.itemId);
+      const current = runs.find((r) => r.id === run.id);
+      const stale =
+        !current ||
+        (current.status !== "failed" && current.status !== "timed_out") ||
+        runs.some((r) => ACTIVE_STATUSES.includes(r.status)) ||
+        runs.filter((r) => !NON_WORK_MODES.includes(r.mode)).at(-1)?.id !== run.id;
+      return stale ? { run: current ?? run, stillToShip: [], error: "A later run of the item replaced this release" } : null;
+    };
+    const before = replaced();
+    if (before) return before;
+    let { worktree, branch, commits } = run;
+    if (worktree && existsSync(worktree)) {
+      // Only a clean checkout goes (git refuses any other); leftovers stay where the owner can find them.
+      const clean = (await git(worktree, ["status", "--porcelain"]).catch(() => "dirty")) === "";
+      if (clean && (await git(job.repoPath, ["worktree", "remove", worktree]).then(() => true, () => false))) {
+        await rmdir(path.dirname(worktree)).catch(() => undefined);
+        worktree = null;
+      }
+    } else {
+      worktree = null;
+    }
+    const after = replaced();
+    if (after) {
+      if (worktree !== run.worktree) this.store.updateRun(run.id, { worktree });
+      return after;
+    }
+    if (branch && !worktree) {
+      const target = (await isFetchableBranch(job.repoPath, job.baseRef)) ? `refs/remotes/${REMOTE}/${baseBranch(job.baseRef)}` : job.baseRef;
+      const tip = await git(job.repoPath, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]).catch(() => null);
+      if (tip && (await isReleased(job.repoPath, tip, target)) && (await git(job.repoPath, ["branch", "-D", branch]).then(() => true, () => false))) {
+        branch = null;
+        commits = 0;
+      }
+    }
+    const done = left.length === 0;
+    const updated = this.store.updateRun(run.id, {
+      status: "succeeded",
+      error: null,
+      failureKind: null,
+      worktree,
+      branch,
+      commits,
+      stillToShip: done ? null : left.join("\n"),
+      verifiedAt: done ? new Date().toISOString() : null,
+      verifiedByRunId: done ? (triggerRunId ?? null) : null,
+    });
+    this.note(run.id, note);
+    if (triggerRunId) this.note(triggerRunId, `Checked failed release run #${run.id} (item #${run.itemId} of "${job.name}") again: it is out`);
+    await this.pruneItemBranches(job, updated).catch(() => undefined);
+    const result: ReverifyResult = { run: updated, stillToShip: left, error: null, settled: true };
+    this.emit("reverified", result);
+    return result;
+  }
+
+  /**
+   * When a command or release run succeeds on `repoPath`, checks again the releases of jobs on the
+   * same repository that it may have completed: partly-released items (a package-release job finishing
+   * a triage release, say), and failed releases whose result went out but whose verify command failed,
+   * since what it failed on may be what just shipped.
    */
   private reverifyPartialForRepo(repoPath: string, triggerRunId: number): void {
     if (this.stopping) return;
-    const targetRepo = path.resolve(repoPath);
-    const matches = this.store.partialReleases().filter((partial) => {
-      if (partial.id === triggerRunId) return false;
-      const job = this.store.getJob(partial.jobId);
-      if (!job || path.resolve(job.repoPath) !== targetRepo) return false;
+    const targetRepo = directoryKey(repoPath);
+    const matches = [...this.store.partialReleases(), ...this.store.unconfirmedReleases()].filter((release) => {
+      if (release.id === triggerRunId) return false;
+      const job = this.store.getJob(release.jobId);
+      if (!job || directoryKey(job.repoPath) !== targetRepo) return false;
       return Boolean(job.verifyCommand);
     });
     if (matches.length === 0) return;
     const task = (async () => {
-      for (const partial of matches) {
+      for (const release of matches) {
         if (this.stopping) break;
-        await this.reverify(partial, { triggerRunId }).catch(() => undefined);
+        await this.reverify(release, { triggerRunId }).catch(() => undefined);
       }
     })().finally(() => this.executions.delete(task));
     this.executions.add(task);
@@ -1777,6 +1930,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
   private finish(runId: number, patch: Parameters<Store["updateRun"]>[1], retryable = false): Run {
     const run = this.store.updateRun(runId, { summary: this.readSummary(runId), ...patch, finishedAt: new Date().toISOString() });
     this.held.delete(runId);
+    this.waitingOn.delete(runId);
     this.note(runId, `Finished: ${run.status}`);
     const retry = retryable ? this.retry(run) : null;
     this.emit("finished", run, { retrying: retry !== null });
@@ -1982,6 +2136,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
           jobId: job.id ?? 0,
           itemId: 0,
           mode: "change",
+          dir: null,
           token: randomUUID(),
           child: null,
           killTimer: null,
@@ -2096,7 +2251,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       });
     }
 
-    const items = await listItems(this.store, this.repos, undefined, (run) => this.waitReason(run));
+    const items = await listItems(this.store, this.repos, undefined, (run) => this.wait(run));
     const waiting = items.filter((item) => WAITING_STATES.includes(item.state));
     const failedWaiting = waiting.filter((item) => item.state === "failed");
     const defaultOk = agentById.get(settings.defaultAgent)?.ok ?? false;
@@ -2133,8 +2288,11 @@ export class Runner extends EventEmitter<RunnerEvents> {
   }
 }
 
-/** Runs that run one per job at a time: a command job's (they share its directory) and releases (they push to its base branch). */
-const perJob = (mode: RunMode) => mode === "command" || RELEASE_MODES.includes(mode);
+const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
+
+/** Runs that work in their job's directory itself, not a worktree of their own: a command, and a release (it pushes to the base branch and deploys from it). */
+const inDirectory = (mode: RunMode) => mode === "command" || RELEASE_MODES.includes(mode);
+
 
 /**
  * Whether a commit is on the base branch: itself, or (after a rebase gave its commits new ids) every

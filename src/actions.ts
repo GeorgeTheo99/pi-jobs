@@ -3,10 +3,10 @@ import { statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { agentCommand, isBuiltinAgent } from "./agents.ts";
-import { MAX_BULK_ITEMS, closableWork, itemHeadCommit } from "./items.ts";
+import { MAX_BULK_ITEMS, closableWork, itemHeadCommit, reverifyTarget } from "./items.ts";
 import { parseVerdict, summarizePayload } from "./report.ts";
 import { cronError } from "./scheduler.ts";
-import { DEFAULT_RETRIES, MAX_RETRIES, NON_WORK_MODES, RELEASE_MODES, type Chat, type ChatAction, type Job, type Run, type Settings, type Store } from "./store.ts";
+import { DEFAULT_RETRIES, MAX_RETRIES, NON_WORK_MODES, type Chat, type ChatAction, type Job, type Run, type Settings, type Store } from "./store.ts";
 import { MAX_INSTRUCTIONS, normalizeFolder } from "./validate.ts";
 
 /**
@@ -786,19 +786,16 @@ const DEFINITIONS: Record<string, Definition> = {
     },
   },
   reverify_run: {
-    help: `reverify_run {"runId", "manual"?: true}: re-run verifyCommand on a partial release (or manual: true to mark released).`,
+    help: `reverify_run {"runId", "manual"?: true}: check a release again without releasing again: whether a partial release's rest has shipped, or whether a failed release is out after all (its result on the base branch and verifyCommand passing). manual: true marks it released on the owner's word.`,
     plan(args, store) {
       const run = findRun(args, store);
       const manual = boolArg(args, "manual", false);
-      const target =
-        RELEASE_MODES.includes(run.mode) && run.status === "succeeded"
-          ? run
-          : [...store.itemRuns(run.itemId)].reverse().find((r) => RELEASE_MODES.includes(r.mode) && r.status === "succeeded");
-      if (!target) throw new ActionError(`Run #${run.id}'s item has no succeeded release to re-verify`);
+      const target = reverifyTarget(store.itemRuns(run.itemId), run);
+      if (!target) throw new ActionError(`Run #${run.id}'s item has no finished release to check again`);
       const job = store.getJob(target.jobId);
       if (!manual && !job?.verifyCommand) throw new ActionError("This job has no verify command; pass manual: true to mark it released directly");
       return {
-        title: manual ? `Mark ${runLabel(target, store)}'s item fully released` : `Re-verify release of ${runLabel(target, store)}'s item`,
+        title: manual ? `Mark ${runLabel(target, store)}'s item fully released` : `Re-check the release of ${runLabel(target, store)}'s item`,
         changes: [],
         risky: false,
         basis: null,
@@ -810,7 +807,7 @@ const DEFINITIONS: Record<string, Definition> = {
     },
     outcome: (response) => {
       const res = response as { run: Run; stillToShip: string[]; error: string | null };
-      if (res.error) return { text: `Re-verify failed: ${res.error}`, runId: res.run.id, jobId: res.run.jobId };
+      if (res.error) return { text: `Checked again: ${res.error}`, runId: res.run.id, jobId: res.run.jobId };
       if (res.stillToShip.length === 0) return { text: `Verified run #${res.run.id} as fully released`, runId: res.run.id, jobId: res.run.jobId };
       return { text: `Still to ship: ${res.stillToShip.join("; ")}`, runId: res.run.id, jobId: res.run.jobId };
     },

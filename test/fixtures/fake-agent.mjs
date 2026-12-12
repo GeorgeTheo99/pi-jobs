@@ -57,6 +57,11 @@ switch (mode) {
     writeFileSync("feature.txt", "done\n");
     console.log("Implemented the feature.\nVerdict: implemented on this branch");
     break;
+  case "pushed-not-released":
+    // Like a release that pushed and then stopped at a later step: the agent says it didn't release.
+    execFileSync("git", ["push", "-q", "origin", "HEAD:main"]);
+    console.log("**Not released**\nPushed main, but the release status check failed.");
+    break;
   case "not-released":
     console.log("**Not released**\nThe tests failed, so I stopped before pushing.");
     break;

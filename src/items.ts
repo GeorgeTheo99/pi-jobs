@@ -2,6 +2,7 @@ import type { RepoState } from "./changes.ts";
 import type { HandoffSummary } from "./handoff.ts";
 import { ACTIVE_STATUSES, NON_WORK_MODES, RELEASE_MODES, type Job, type Run, type Store } from "./store.ts";
 import { RELEASABLE_VERDICTS, explicitVerdict, extractFailureReason, extractFixCommand, parseVerdict, summaryHeadline, summaryVerdict, type Verdict } from "./report.ts";
+import type { Resolution } from "./resolution.ts";
 import type { LiveStatus } from "./stream.ts";
 
 /**
@@ -33,7 +34,17 @@ export type ItemState = "approval" | "running" | "decision" | "review" | "failed
 /** States that wait on the owner: they head the Inbox and count in its badge. */
 export const WAITING_STATES: readonly ItemState[] = ["approval", "decision", "review", "failed"];
 
-export type WaitReason = "sleep_settle" | "retry_backoff" | "slot";
+/**
+ * Why a queued run hasn't started: the Mac just woke, its retry isn't due, another run of its item or
+ * (for a command or a release) another run in its directory is going, or every runner slot is taken.
+ */
+export type WaitReason = "sleep_settle" | "retry_backoff" | "item" | "directory" | "slot";
+
+/** Why a queued run waits, and the run in progress it waits for, when it is one run. */
+export interface Wait {
+  reason: WaitReason;
+  runId: number | null;
+}
 
 /** A run as the API shows it: with its report's headline, verdict line and verdict, failure diagnosis, live wait reason, and whether it is merged. */
 export type RunView = Run & {
@@ -47,6 +58,10 @@ export type RunView = Run & {
   fixCommand: string | null;
   /** Why a currently queued run has not started yet; null when not queued. */
   waitReason: WaitReason | null;
+  /** The run in progress a queued run waits for (`waitReason` "item" or "directory"); null otherwise. */
+  waitingForRunId: number | null;
+  /** For a failed run: what pi-jobs did about it and what is left to do. Only on a run's or an item's own page. */
+  resolution?: Resolution | null;
   /** Live in-memory progress snapshot while the run is actively executing; null/omitted otherwise. */
   live?: LiveStatus | null;
 };
@@ -55,7 +70,7 @@ export type RunView = Run & {
 const isGenericExitError = (error: string | null) =>
   !error || /^The command exited with (?:code \d+|a signal)$/.test(error);
 
-export function runView(run: Run, merged: boolean, waitReason: WaitReason | null = null, live: LiveStatus | null = null): RunView {
+export function runView(run: Run, merged: boolean, wait: Wait | null = null, live: LiveStatus | null = null): RunView {
   const failed = run.status === "failed" || run.status === "timed_out";
   const extracted = failed ? extractFailureReason(run.summary) : null;
   const failureSummary = failed
@@ -76,14 +91,15 @@ export function runView(run: Run, merged: boolean, waitReason: WaitReason | null
     merged,
     failureSummary,
     fixCommand,
-    waitReason,
+    waitReason: wait?.reason ?? null,
+    waitingForRunId: wait?.runId ?? null,
     ...(live ? { live } : {}),
   };
 }
 
 /** A run for lists: the report itself left out (its headline, verdict line, failure summary and verdict stay). */
-export function listRunView(run: Run, merged: boolean, waitReason: WaitReason | null = null, live: LiveStatus | null = null): Omit<RunView, "summary"> {
-  const { summary: _summary, ...view } = runView(run, merged, waitReason, live);
+export function listRunView(run: Run, merged: boolean, wait: Wait | null = null, live: LiveStatus | null = null): Omit<RunView, "summary"> {
+  const { summary: _summary, ...view } = runView(run, merged, wait, live);
   return view;
 }
 
@@ -182,12 +198,24 @@ function stateOf(runs: ListedRun[], latestWork: ListedRun, verdict: Verdict, wit
   return "closed";
 }
 
+/**
+ * The release Re-check acts on, from an item's runs (oldest first) and the run it was called with:
+ * the item's newest work when that is a release that failed (is it out after all?), else its newest
+ * succeeded release (is what it left to ship out now?).
+ */
+export function reverifyTarget(runs: Run[], run: Run): Run | null {
+  const work = runs.filter((r) => !NON_WORK_MODES.includes(r.mode)).at(-1);
+  if (work && RELEASE_MODES.includes(work.mode) && (work.status === "failed" || work.status === "timed_out")) return work;
+  if (RELEASE_MODES.includes(run.mode) && run.status === "succeeded") return run;
+  return [...runs].reverse().find((r) => RELEASE_MODES.includes(r.mode) && r.status === "succeeded") ?? null;
+}
+
 /** The newest 500 items (one job's, or every job's), newest activity first, as lists show them: without reports. */
 export async function listItems(
   store: Store,
   repos: Pick<RepoState, "mergedRuns">,
   jobId?: number,
-  waitReasonOf?: (run: Run) => WaitReason | null,
+  waitOf?: (run: Run) => Wait | null,
   liveStatusOf?: (run: Run) => LiveStatus | null,
   summarizeHandoffs?: (itemIds: number[]) => Promise<Map<number, HandoffSummary>>,
 ): Promise<ItemView<ListedRun>[]> {
@@ -199,7 +227,7 @@ export async function listItems(
   ]);
   const byItem = new Map<number, ListedRun[]>();
   for (const run of runs) {
-    byItem.set(run.itemId, [...(byItem.get(run.itemId) ?? []), listRunView(run, merged.has(run.id), waitReasonOf?.(run) ?? null, liveStatusOf?.(run) ?? null)]);
+    byItem.set(run.itemId, [...(byItem.get(run.itemId) ?? []), listRunView(run, merged.has(run.id), waitOf?.(run) ?? null, liveStatusOf?.(run) ?? null)]);
   }
   const succeeded = store.succeededItems();
   return ids.flatMap((id) => {

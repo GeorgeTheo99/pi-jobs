@@ -1,7 +1,8 @@
 import { stat } from "node:fs/promises";
 import { HttpError, intParam, readChunk, readJson } from "../http.ts";
-import { MAX_BULK_ITEMS, WAITING_STATES, closableWork, itemView, listItems, listRunView, runView } from "../items.ts";
-import { ACTIVE_STATUSES, RELEASE_MODES, type Run } from "../store.ts";
+import { MAX_BULK_ITEMS, WAITING_STATES, closableWork, itemView, listItems, listRunView, reverifyTarget, runView } from "../items.ts";
+import { resolve } from "../resolution.ts";
+import { ACTIVE_STATUSES, type Run } from "../store.ts";
 import { MAX_INSTRUCTIONS, agentError } from "../validate.ts";
 import type { AppContext, Route } from "./context.ts";
 
@@ -17,7 +18,7 @@ export function runRoutes(ctx: AppContext): Route[] {
         const runs = store.listRuns({ jobId: intParam(url, "jobId"), limit: intParam(url, "limit") });
         const merged = await runner.repos.mergedRuns(runs);
         // Lists carry the first line of each summary, not the whole report.
-        return runs.map((run) => listRunView(run, merged.has(run.id), runner.waitReason(run), runner.liveStatus(run.id)));
+        return runs.map((run) => listRunView(run, merged.has(run.id), runner.wait(run), runner.liveStatus(run.id)));
       },
     ],
     [
@@ -32,7 +33,7 @@ export function runRoutes(ctx: AppContext): Route[] {
           store,
           runner.repos,
           intParam(url, "jobId"),
-          (run) => runner.waitReason(run),
+          (run) => runner.wait(run),
           (run) => runner.liveStatus(run.id),
           (ids) => ctx.handoffs.summarizeByItem(ids),
         );
@@ -48,7 +49,7 @@ export function runRoutes(ctx: AppContext): Route[] {
         const run = store.getRun(Number(id));
         if (!run) throw new HttpError(404, "Run not found");
         const merged = await runner.repos.mergedRuns([run]);
-        return runView(run, merged.has(run.id), runner.waitReason(run), runner.liveStatus(run.id));
+        return { ...runView(run, merged.has(run.id), runner.wait(run), runner.liveStatus(run.id)), resolution: resolve(store, run) };
       },
     ],
     [
@@ -64,7 +65,7 @@ export function runRoutes(ctx: AppContext): Route[] {
         const parsedAgent = await parseRunAgent(body, run.mode === "command" || job?.kind === "command");
         const updated = runner.setWaitingAgent(run.id, parsedAgent ?? null);
         if (!updated) throw new HttpError(409, "This run isn't waiting for approval");
-        return runView(updated, false, runner.waitReason(updated));
+        return runView(updated, false, runner.wait(updated));
       },
     ],
     [
@@ -259,12 +260,8 @@ export function runRoutes(ctx: AppContext): Route[] {
         if (body.manual !== undefined && typeof body.manual !== "boolean") {
           throw new HttpError(400, 'Send {"manual": true} or {}');
         }
-        // Act on the item's newest succeeded release, whether called with the item's root or release run.
-        const target =
-          RELEASE_MODES.includes(run.mode) && run.status === "succeeded"
-            ? run
-            : [...store.itemRuns(run.itemId)].reverse().find((r) => RELEASE_MODES.includes(r.mode) && r.status === "succeeded");
-        if (!target) throw new HttpError(409, "This item has no succeeded release to re-verify");
+        const target = reverifyTarget(store.itemRuns(run.itemId), run);
+        if (!target) throw new HttpError(409, "This item has no finished release to check again");
         const result = await runner.reverify(target, { manual: body.manual === true });
         return { ...result, item: await itemOf(target) };
       },
@@ -306,7 +303,7 @@ export function runRoutes(ctx: AppContext): Route[] {
     const latest = handoffs[0] ?? null;
     return {
       ...itemView(
-        runs.map((r) => runView(r, merged.has(r.id), runner.waitReason(r), runner.liveStatus(r.id))),
+        runs.map((r) => ({ ...runView(r, merged.has(r.id), runner.wait(r), runner.liveStatus(r.id)), resolution: resolve(store, r, runs) })),
         store.getJob(run.jobId),
         store.succeededItems().get(run.jobId) ?? null,
       ),

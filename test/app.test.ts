@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -1157,4 +1158,55 @@ test("jobs support folders on create/patch, bulk organize, and folder rename/mer
   assert.equal(removed.json.changed, 2);
   assert.equal((await app.call("GET", `/api/jobs/${j1.json.id}`)).json.folder, null);
   assert.equal((await app.call("GET", `/api/jobs/${j2.json.id}`)).json.folder, null);
+});
+
+test("a failed run's page says how to resolve it; a failed release that is out is settled by Re-check, and one that isn't stays failed", async (t) => {
+  const app = await startApp(t);
+  const remote = path.join(app.root, "remote.git");
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
+  git(app.repo, "remote", "add", "origin", remote);
+  git(app.repo, "push", "-q", "origin", "main");
+  const ok = path.join(app.root, "ok");
+  const job = app.store.createJob(app.jobInput({ releaseInstructions: "Release it", verifyCommand: `test -f "${ok}" || { echo "status: not live"; exit 1; }` }), null);
+  app.useFakeAgent("commit");
+  const started = app.runner.trigger(job, "manual");
+  assert.ok("run" in started);
+  const changed = await waitForFinish(app.runner, started.run.id);
+  app.useFakeAgent("pushed-not-released");
+  const failed = await waitForFinish(app.runner, (await app.runner.release(changed)).id);
+  assert.equal(failed.status, "failed");
+
+  const shown = await app.call("GET", `/api/runs/${failed.id}`);
+  assert.equal(shown.json.resolution.title, "The release went out, but isn't confirmed");
+  assert.equal(shown.json.resolution.recheck, true);
+  const item = await app.call("GET", `/api/runs/${changed.id}/item`);
+  assert.equal(item.json.state, "failed");
+  assert.equal(item.json.runs.at(-1).resolution.kind, "release");
+  assert.equal(item.json.runs[0].resolution, null, "a run that succeeded has nothing to resolve");
+  assert.equal((await app.call("GET", "/api/items")).json[0].runs.at(-1).resolution, undefined, "lists leave it out");
+
+  // Called with any run of the item, Re-check acts on the failed release.
+  const still = await app.call("POST", `/api/runs/${changed.id}/reverify`, {});
+  assert.equal(still.status, 200);
+  assert.equal(still.json.error, "The verify command failed with code 1: status: not live");
+  assert.equal(still.json.item.state, "failed");
+  writeFileSync(ok, "");
+  const settled = await app.call("POST", `/api/runs/${changed.id}/reverify`, {});
+  assert.equal(settled.json.error, null);
+  assert.equal(settled.json.settled, true);
+  assert.equal(settled.json.run.id, failed.id);
+  assert.equal(settled.json.run.status, "succeeded");
+  assert.equal(settled.json.item.state, "released");
+  assert.ok(settled.json.run.verifiedAt);
+
+  // Git decides whether a failed release is out, even on the owner's word.
+  app.useFakeAgent("edit");
+  const other = app.runner.trigger(job, "manual");
+  assert.ok("run" in other);
+  const second = await waitForFinish(app.runner, other.run.id);
+  app.useFakeAgent("not-released");
+  const unpushed = await waitForFinish(app.runner, (await app.runner.release(second)).id);
+  const marked = await app.call("POST", `/api/runs/${unpushed.id}/reverify`, { manual: true });
+  assert.equal(marked.json.error, "The item's result isn't on origin/main, so it wasn't released");
+  assert.equal(marked.json.item.state, "failed");
 });

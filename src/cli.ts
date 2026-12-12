@@ -10,6 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { RepoState } from "./changes.ts";
 import { loadConfig } from "./config.ts";
 import { listItems, listRunView, runView } from "./items.ts";
+import { resolve, type Resolution } from "./resolution.ts";
 import { jobConsistencyWarnings } from "./result.ts";
 import { ACTIVE_STATUSES, Store, TOKEN_PATTERN, TOKEN_RULE, type Job, type Run, type WatchRunRecord } from "./store.ts";
 import type { DoctorReport, JobPreflightResult } from "./runner.ts";
@@ -252,6 +253,8 @@ type ApiRun = Omit<Run, "summary"> & {
   verdict?: string;
   failureSummary?: string | null;
   waitReason?: string | null;
+  waitingForRunId?: number | null;
+  resolution?: Resolution | null;
 };
 
 interface ApiItem {
@@ -278,6 +281,15 @@ function printRunSummary(run: ApiRun): void {
   if (run.branch) console.log(`  branch: ${run.branch}${run.headCommit ? ` @ ${run.headCommit.slice(0, 12)}` : ""}`);
   if (run.failureKind) console.log(`  failureKind: ${run.failureKind}`);
   if (run.error) console.log(`  error: ${run.error}`);
+  if (run.resolution) {
+    console.log(`  what happened: ${run.resolution.title}`);
+    console.log(`  by itself: ${run.resolution.automatic}`);
+    console.log(`  next: ${run.resolution.next}`);
+    if (run.resolution.sameCause.length > 0) console.log(`  same cause: ${run.resolution.sameCause.map((other) => `run #${other.runId} (${other.jobName})`).join(", ")}`);
+  }
+  if (run.waitReason === "directory" || run.waitReason === "item") {
+    console.log(`  waiting: for ${run.waitingForRunId ? `run #${run.waitingForRunId}` : "another run"} ${run.waitReason === "item" ? "of its item" : "in its directory"} to finish`);
+  }
   if (run.stillToShip) console.log(`  stillToShip: ${run.stillToShip.replace(/\n/g, "; ")}`);
   const headline = run.summaryHeadline ?? run.summary?.split("\n").find((l) => l.trim())?.trim();
   if (headline) console.log(`  report: ${headline}`);
@@ -853,7 +865,7 @@ async function runLocalReadOnly(argv: string[]): Promise<number> {
       if (!run) throw new Error("Run not found");
       const itemRuns = store.itemRuns(run.itemId);
       const merged = await repos.mergedRuns(itemRuns);
-      const views = itemRuns.map((r) => runView(r, merged.has(r.id)));
+      const views = itemRuns.map((r) => ({ ...runView(r, merged.has(r.id)), resolution: resolve(store, r, itemRuns) }));
       if (asJson) console.log(JSON.stringify({ id: run.itemId, jobId: run.jobId, runs: views }, null, 2));
       else for (const v of views) printRunSummary(v);
       return 0;
@@ -882,7 +894,7 @@ async function runLocalReadOnly(argv: string[]): Promise<number> {
       const raw = store.getRun(id);
       if (!raw) throw new Error("Run not found");
       const merged = await repos.mergedRuns([raw]);
-      const view = runView(raw, merged.has(raw.id));
+      const view = { ...runView(raw, merged.has(raw.id)), resolution: resolve(store, raw) };
       const logFile = path.join(cfg.stateDir, "runs", `${id}.log`);
       const log = showLog && existsSync(logFile) ? readFileSync(logFile, "utf8").slice(-65_536) : undefined;
       if (asJson) console.log(JSON.stringify({ ...view, ...(log !== undefined ? { log } : {}) }, null, 2));

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { TRIGGER_LABELS, agentLabel, api, type HandoffRecord, type Job, type Run, type RunPhase } from "@/lib/api";
-import { dateTime, runDelaySummary, runDuration } from "@/lib/format";
+import { dateTime, queuedBehind, runDelaySummary, runDuration } from "@/lib/format";
 import { useNow } from "@/lib/usePoll";
 
 const MAX_LOG_CHARS = 2_000_000;
@@ -36,7 +36,7 @@ export function RunDetails({ run, job, handoff = null }: { run: Run; job: Job | 
             ? "Waiting 1 min after sleep"
             : run.status === "queued" && run.notBefore && Date.parse(run.notBefore) > now
               ? `Retry at ${dateTime(run.notBefore)}`
-              : "Not started",
+              : (queuedBehind(run) ?? "Not started"),
     ],
     ...(delay ? [["Delay", <span key="delay" className="text-amber">{delay}</span>] as [string, ReactNode]] : []),
     ["Duration", dur.slept ? <span key="dur" className="text-amber">{dur.text}</span> : dur.text],

@@ -81,6 +81,7 @@ export function ItemPage() {
   const latestWork = item.latestWork;
   const itemFailed = latestWork.status === "failed" || latestWork.status === "timed_out";
   const failureCause = latestWork.failureSummary ?? latestWork.error;
+  const resolution = itemFailed ? (latestWork.resolution ?? null) : null;
   const fixCommand = latestWork.fixCommand ?? item.root.fixCommand ?? null;
   const autoReleaseNote = latestWork.autoReleaseNote ?? null;
   const rootDelay = runDelaySummary(item.latest, now);
@@ -108,7 +109,7 @@ export function ItemPage() {
     setReverifyNote(null);
     try {
       const res = await api.reverify(latestWork.id, manual);
-      if (res.error) setActionError(res.error);
+      if (res.error) setActionError(`Checked again: ${res.error}`);
       else if (res.stillToShip.length === 0) setReverifyNote("Verified: everything is now shipped.");
       else setReverifyNote(`Still to ship: ${res.stillToShip.join("; ")}`);
       await poll.refresh();
@@ -190,13 +191,31 @@ export function ItemPage() {
             <div className="grid min-w-0 gap-1">
               <p className="flex items-center gap-2 text-[14px] font-semibold text-red">
                 <AlertTriangle aria-hidden className="size-4 shrink-0" />
-                {latestWork.status === "timed_out" ? "Timed out" : "Run failed"}
+                {resolution?.title ?? (latestWork.status === "timed_out" ? "Timed out" : "Run failed")}
               </p>
               <p className="text-[13px] leading-relaxed break-words text-bone">
                 {failureCause ?? "No error line captured; check the log below."}
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
+              {resolution?.recheck && (
+                <>
+                  <button type="button" className="btn btn-primary btn-sm" disabled={reverifying} onClick={() => void reverifyRelease(false)}>
+                    <RefreshCw aria-hidden className="size-3.5" />
+                    {reverifying ? "Checking…" : "Re-check"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    disabled={reverifying}
+                    title="Counts it as released if its result is on the base branch, without running the verify command"
+                    onClick={() => void reverifyRelease(true)}
+                  >
+                    <CheckCircle2 aria-hidden className="size-3.5" />
+                    Mark released
+                  </button>
+                </>
+              )}
               <button type="button" className="btn btn-ghost btn-sm" disabled={diagnosing} onClick={() => void diagnoseInChat()}>
                 <Sparkles aria-hidden className="size-3.5" />
                 {diagnosing ? "Opening chat…" : "Diagnose in Chat"}
@@ -209,6 +228,41 @@ export function ItemPage() {
               )}
             </div>
           </div>
+          {resolution && (
+            <dl className="grid gap-x-3 gap-y-1.5 text-[13px] leading-relaxed sm:grid-cols-[auto_1fr]">
+              <dt className="text-fog">By itself</dt>
+              <dd className="text-bone">
+                {resolution.automatic}
+                {resolution.retryRunId !== null && (
+                  <>
+                    {" "}
+                    <Link to={`/runs/${resolution.retryRunId}`} className="font-semibold underline decoration-steel hover:text-amber">
+                      Open run #{resolution.retryRunId}
+                    </Link>
+                  </>
+                )}
+              </dd>
+              <dt className="text-fog">Next</dt>
+              <dd className="text-bone">{resolution.next}</dd>
+              {resolution.sameCause.length > 0 && (
+                <>
+                  <dt className="text-fog">Same cause</dt>
+                  <dd className="text-bone">
+                    {resolution.sameCause.map((other, index) => (
+                      <span key={other.runId}>
+                        {index > 0 && ", "}
+                        <Link to={`/runs/${other.runId}`} className="font-semibold underline decoration-steel hover:text-amber">
+                          run #{other.runId}
+                        </Link>
+                        {other.jobId !== latestWork.jobId && ` (${other.jobName})`}
+                      </span>
+                    ))}
+                    {" "}failed for the same reason: fixing it once settles them together.
+                  </dd>
+                </>
+              )}
+            </dl>
+          )}
           {fixCommand && (
             <div className="flex items-center justify-between gap-2 rounded-[8px] border border-steel/40 bg-inkwell/70 px-3 py-2">
               <code className="min-w-0 flex-1 overflow-x-auto font-mono text-[12px] text-bone">{fixCommand}</code>

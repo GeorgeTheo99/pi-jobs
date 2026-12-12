@@ -1417,6 +1417,64 @@ export class Store {
     });
   }
 
+  /**
+   * Failed releases whose result went out but whose verify command failed, still their item's newest
+   * work and not closed (newest first, from the newest 50): a later run may have shipped what the
+   * verify command was missing.
+   */
+  unconfirmedReleases(limit = 50): Run[] {
+    const candidates = this.db
+      .prepare(
+        `SELECT * FROM runs
+         WHERE mode = 'release' AND status = 'failed' AND closed_at IS NULL AND phases LIKE '%"verify"%'
+         ORDER BY id DESC LIMIT ?`,
+      )
+      .all(limit)
+      .map((r) => toRun(r as Row));
+    return candidates.filter((run) => {
+      if (!run.phases?.some((phase) => phase.name === "verify" && phase.status === "failed")) return false;
+      const work = this.itemRuns(run.itemId).filter((r) => !NON_WORK_MODES.includes(r.mode));
+      return work.at(-1)?.id === run.id;
+    });
+  }
+
+  /**
+   * Other failed runs still open (their item's newest work, not closed), newest first, from the newest
+   * `limit` failures: what a failure is compared with to find the ones that share its cause.
+   */
+  openFailures(exceptRunId: number, limit = 200): Run[] {
+    const candidates = this.db
+      .prepare(
+        `SELECT * FROM runs
+         WHERE status IN ('failed', 'timed_out') AND closed_at IS NULL AND mode NOT IN ('ask', 'propose') AND id != ?
+         ORDER BY id DESC LIMIT ?`,
+      )
+      .all(exceptRunId, limit)
+      .map((r) => toRun(r as Row));
+    const succeeded = this.succeededItems();
+    const open = new Map<number, number | undefined>();
+    return candidates.filter((run) => {
+      if (!open.has(run.itemId)) {
+        const runs = this.itemRuns(run.itemId);
+        const work = runs.filter((r) => !NON_WORK_MODES.includes(r.mode)).at(-1);
+        // As the Inbox has it: a failure of the job's own recurring work that left no commits stops waiting once a later run of the job succeeded.
+        const superseded =
+          (succeeded.get(run.jobId) ?? 0) > run.itemId &&
+          (runs[0]!.trigger === "schedule" || runs[0]!.trigger === "manual") &&
+          work?.followUpOf === null &&
+          !runs.some((r) => (r.commits ?? 0) > 0);
+        open.set(run.itemId, superseded ? undefined : work?.id);
+      }
+      return open.get(run.itemId) === run.id;
+    });
+  }
+
+  /** The run that retries `runId`, if one was queued. */
+  retryFor(runId: number): Run | null {
+    const row = this.db.prepare("SELECT * FROM runs WHERE retry_of = ? ORDER BY id DESC LIMIT 1").get(runId);
+    return row ? toRun(row as Row) : null;
+  }
+
   /** Release runs whose partial `stillToShip` state was cleared after `runId` completed. */
   verifiedByRun(runId: number): Run[] {
     return this.db

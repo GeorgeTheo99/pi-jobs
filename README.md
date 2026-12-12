@@ -211,7 +211,9 @@ its page. **Approve & release** sends it out when a job has **release instructio
   A release succeeds only if it doesn't report `released: false` / "Not released", the item's result
   is on `origin/<base>` after a fetch (as the same commits, or as the same patches after a rebase),
   and the verify command passes. A release that failed after it pushed, or timed out after its
-  result went out, stays in **Waiting for you** as failed and says it may have gone out. A released
+  result went out, stays in **Waiting for you** as failed and says it may have gone out. An agent
+  that reports it didn't release may have pushed before the step that stopped it, so git and the
+  verify command are asked then too, and the run's error says how far the release got. A released
   item can't be released again until new work lands.
 - **Release automatically** (`autoRelease`, needs release instructions, a check command and a verify command) releases a run at once when its
   check passed and its structured result (or `Verdict:` line) says `implemented` or `fixed`. Proposals, triage notes
@@ -223,6 +225,18 @@ its page. **Approve & release** sends it out when a job has **release instructio
   decide what comes next. **Release again** runs it once more, from the release's own head (it may
   have rebased or committed a version bump). A release a server stop cut off says so if its result
   is already on the base branch.
+- **Checked again without releasing again.** A failed release is often out: it pushed and deployed,
+  and what failed was the verify command, on something another job ships (a package, an app build)
+  or on a problem outside the item. **Re-check** on the item (`POST /api/runs/<id>/reverify`) asks
+  git whether the item's result is on the base branch and runs the verify command again: when both
+  hold, the run counts as released (partly, if the verify command still prints "Still to ship:"),
+  and its worktree and released branches are removed. Otherwise it stays failed, with the reason.
+  **Mark released** (`{"manual": true}`) skips the verify command, not git; a job without a verify
+  command has only git to ask. No run of the item starts while its release is checked, and a
+  message or release queued meanwhile takes over from the check. pi-jobs does the same
+  check by itself for failed releases whose verify command failed, whenever another release or
+  command job in the same directory succeeds, as it does for partly released items; you are
+  notified (`released`) when one settles that way.
 - **When it fails, the agent fixes it.** Send a message on the item: the agent continues the
   conversation. When that run succeeds, release again.
 - **Done.** A succeeded release marks the item **Released** and deletes the item's branches that
@@ -345,9 +359,13 @@ never sends replies, and merges or pushes only in a release you start (or a job'
 automatically).
 
 Jobs are created with `POST /api/jobs` and changed with `PUT` or `PATCH /api/jobs/<id>`: either way
-only the fields sent change. Optional `folder` names group jobs into collapsible folders on the Jobs page (`POST /api/jobs/organize` moves jobs in bulk, and `POST /api/jobs/folders/rename` renames, merges or removes a folder without deleting jobs). Paused jobs ignore their schedule, webhook and watch. A job's items run side by side, one run per item at a time
-(a command job's runs, and a job's releases, one per job at a time), and **Settings** caps how many
-runs happen at once (default 2, at most 10).
+only the fields sent change. Optional `folder` names group jobs into collapsible folders on the Jobs page (`POST /api/jobs/organize` moves jobs in bulk, and `POST /api/jobs/folders/rename` renames, merges or removes a folder without deleting jobs). Paused jobs ignore their schedule, webhook and watch. A job's items run side by side, one run per item at a time,
+and **Settings** caps how many runs happen at once (default 2, at most 10). Work on an item happens in
+a worktree of its own, so it never waits for other work in the repository. A command runs in its
+job's directory as it is, and a release pushes to the repository's base branch and deploys from it,
+so commands and releases run one at a time per directory, whichever jobs they belong to: a package
+job and a release in one repository would otherwise each change what the other is shipping. A run
+that waits for another says which one, on its page and in its log.
 
 Nothing starts on a Mac that just woke until it has stayed awake for a minute. A sleeping Mac
 wakes by itself every quarter of an hour or so, on battery for seconds at a time; schedules that
@@ -364,8 +382,15 @@ chat replies, watch commands and the notify command.
 A run that fails or times out is retried up to the job's **Retries** (default 2, at most 5) as a new
 run with the same trigger and payload, after 1 minute, then 4, 16 and so on. That includes runs the
 server stopped mid-way. Canceled runs, failed checks and failed pushes are not retried: the agent
-already did its work. A waiting retry counts as queued, so it holds back the job's schedule and can
-be canceled.
+already did its work. Nor is a run whose agent isn't signed in, or whose error names a missing
+program or file: it would fail the same way until that is fixed. A waiting retry counts as queued,
+so it holds back the job's schedule and can be canceled.
+
+A failed item's page says how it gets resolved, under the error: what kind of problem it is, what
+pi-jobs did about it by itself (the retry it queued, or why it made none), what is left for you,
+and which other open failures in the same repository have the same cause, so one fix is seen to
+settle several. `GET /api/runs/<id>` and `GET /api/runs/<id>/item` carry the same as `resolution`
+(the CLI's `run get` and `item get` print it), so Chat and scripts read it too.
 
 ```sh
 curl -X POST http://127.0.0.1:8790/api/hooks/1 \

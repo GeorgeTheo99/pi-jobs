@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import { realpathSync } from "node:fs";
+import path from "node:path";
 import { promisify } from "node:util";
 
 const execFileP = promisify(execFile);
@@ -27,6 +29,15 @@ export interface RunChanges {
   patch: string;
   /** The patch was cut at MAX_PATCH bytes. */
   truncated: boolean;
+}
+
+/** One name per directory, however a job spells its path (a symlink, a trailing slash, another case on macOS). */
+export function directoryKey(dir: string): string {
+  try {
+    return realpathSync.native(dir);
+  } catch {
+    return path.resolve(dir);
+  }
 }
 
 /** The branch a base ref names on origin: "main" for both "main" and "origin/main". */

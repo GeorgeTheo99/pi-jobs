@@ -1517,3 +1517,183 @@ test("unattended runs default CI=1 and GIT_TERMINAL_PROMPT=0 and keep run logs o
   assert.equal(run.status, "succeeded", run.error ?? "");
   assert.equal(statSync(ctx.runner.logPath(run.id)).mode & 0o777, 0o600);
 });
+
+test("commands and releases run one at a time in a directory, whichever jobs they belong to", async (t) => {
+  const ctx = setup();
+  t.after(ctx.cleanup);
+  const settings = ctx.store.getSettings();
+  ctx.store.saveSettings({ ...settings, maxConcurrent: 4 });
+  const shared = path.join(ctx.root, "shared");
+  const elsewhere = path.join(ctx.root, "elsewhere");
+  execFileSync("mkdir", ["-p", shared, elsewhere]);
+  const gate = path.join(ctx.root, "gate");
+  const command = (name: string, repoPath: string, script: string) =>
+    ctx.store.createJob(ctx.jobInput({ name, kind: "command", command: script, repoPath, baseRef: "", prompt: "" }), null);
+  const slow = command("Package", shared, `while [ ! -f "${gate}" ]; do sleep 0.05; done; echo packaged`);
+  // The same directory, spelled another way.
+  const second = command("Backup", `${shared}/../shared/`, "echo backed up");
+  const apart = command("Elsewhere", elsewhere, "echo apart");
+
+  const first = ctx.runner.trigger(slow, "manual");
+  const waiting = ctx.runner.trigger(second, "manual");
+  const free = ctx.runner.trigger(apart, "manual");
+  assert.ok("run" in first && "run" in waiting && "run" in free);
+  assert.equal((await waitForFinish(ctx.runner, free.run.id)).status, "succeeded", "another directory's command doesn't wait");
+  const held = ctx.store.getRun(waiting.run.id)!;
+  assert.equal(held.status, "queued");
+  assert.deepEqual(ctx.runner.wait(held), { reason: "directory", runId: first.run.id });
+  const view = runView(held, false, ctx.runner.wait(held));
+  assert.equal(view.waitReason, "directory");
+  assert.equal(view.waitingForRunId, first.run.id);
+  assert.match(readFileSync(ctx.runner.logPath(held.id), "utf8"), new RegExp(`Waiting for run #${first.run.id} of "Package" to finish`));
+
+  writeFileSync(gate, "");
+  assert.equal((await waitForFinish(ctx.runner, first.run.id)).status, "succeeded");
+  const done = await waitForFinish(ctx.runner, waiting.run.id);
+  assert.equal(done.status, "succeeded", done.error ?? "");
+  assert.ok(Date.parse(done.startedAt!) >= Date.parse(ctx.store.getRun(first.run.id)!.finishedAt!), "it started once the first had finished");
+  assert.equal(ctx.runner.wait(done), null);
+});
+
+test("a failed release that is out is checked again without releasing again, by the owner or when another run in the repository succeeds", async (t) => {
+  const ctx = setup();
+  t.after(ctx.cleanup);
+  const remote = path.join(ctx.root, "remote.git");
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
+  git(ctx.repo, "remote", "add", "origin", remote);
+  git(ctx.repo, "push", "-q", "origin", "main");
+  const uploaded = path.join(ctx.root, "uploaded");
+  const packaged = path.join(ctx.root, "packaged");
+  const verifyCommand = `test -f "${uploaded}" || { echo "release-status: ios/ changed since the last upload"; exit 1; }; test -f "${packaged}" || echo "Still to ship: Mac package"`;
+  const triage = ctx.store.createJob(ctx.jobInput({ name: "Triage", releaseInstructions: "Release it", verifyCommand }), null);
+  const upload = ctx.store.createJob(ctx.jobInput({ name: "Upload", kind: "command", command: `touch "${uploaded}"`, baseRef: "", prompt: "" }), null);
+  const { resolve } = await import("../src/resolution.ts");
+
+  const change = async () => {
+    ctx.useFakeAgent("commit");
+    const started = ctx.runner.trigger(triage, "manual");
+    assert.ok("run" in started);
+    return waitForFinish(ctx.runner, started.run.id);
+  };
+
+  // Not pushed: git says it isn't out, and checking again changes nothing.
+  const unpushedItem = await change();
+  ctx.useFakeAgent("not-released");
+  const unpushed = await waitForFinish(ctx.runner, (await ctx.runner.release(unpushedItem)).id);
+  assert.equal(unpushed.error, "The agent reported that it did not release");
+  const stillNot = await ctx.runner.reverify(unpushed);
+  assert.equal(stillNot.error, "The item's result isn't on origin/main, so it wasn't released");
+  assert.equal(stillNot.run.status, "failed");
+  assert.equal(resolve(ctx.store, unpushed)!.title, "The release didn't finish");
+  const replaced = await ctx.runner.release(unpushed);
+  await assert.rejects(ctx.runner.reverify(unpushed), /Wait for the item's runs to finish/);
+  await waitForFinish(ctx.runner, replaced.id);
+  await assert.rejects(ctx.runner.reverify(unpushed), /A later run of the item replaced this release/);
+
+  // Pushed, though the agent says it didn't release: git and the verify command are asked anyway.
+  ctx.useFakeAgent("pushed-not-released");
+  const item = await change();
+  ctx.useFakeAgent("pushed-not-released");
+  const failed = await waitForFinish(ctx.runner, (await ctx.runner.release(item)).id);
+  assert.equal(failed.status, "failed");
+  assert.equal(
+    failed.error,
+    "The agent reported that it did not release. Its result is on main; the verify command failed with code 1: release-status: ios/ changed since the last upload",
+  );
+  assert.equal(failed.failureKind, "release");
+  assert.ok(failed.worktree, "its worktree is kept");
+  assert.deepEqual(ctx.store.unconfirmedReleases().map((r) => r.id), [failed.id]);
+  const resolution = resolve(ctx.store, failed)!;
+  assert.equal(resolution.title, "The release went out, but isn't confirmed");
+  assert.equal(resolution.recheck, true);
+  assert.match(resolution.automatic, /never started again by itself.*checks this one again when another release or command job in the same directory succeeds/);
+
+  // Checked again by the owner while the cause is still there: it stays failed.
+  const again = await ctx.runner.reverify(failed);
+  assert.match(again.error ?? "", /^The verify command failed with code 1: release-status/);
+  assert.equal(again.run.status, "failed");
+
+  // The job that removes the cause succeeds: the release is checked again by itself and counts as released.
+  const settled = new Promise<{ run: Run; settled?: true; stillToShip: string[] }>((done) => {
+    const onReverified = (result: { run: Run; settled?: true; stillToShip: string[] }) => {
+      if (result.run.id !== failed.id || !result.settled) return;
+      ctx.runner.off("reverified", onReverified);
+      done(result);
+    };
+    ctx.runner.on("reverified", onReverified);
+  });
+  const fix = ctx.runner.trigger(upload, "manual");
+  assert.ok("run" in fix);
+  assert.equal((await waitForFinish(ctx.runner, fix.run.id)).status, "succeeded");
+  const result = await settled;
+  assert.deepEqual(result.stillToShip, ["Mac package"]);
+  const now = ctx.store.getRun(failed.id)!;
+  assert.equal(now.status, "succeeded");
+  assert.equal(now.error, null);
+  assert.equal(now.failureKind, null);
+  assert.equal(now.stillToShip, "Mac package");
+  assert.equal(now.worktree, null, "its clean worktree is removed");
+  assert.equal(now.branch, null, "and its released branch");
+  assert.ok(!existsSync(failed.worktree!));
+  assert.equal(itemView(ctx.store.itemRuns(item.itemId).map((r) => runView(r, false)), triage).state, "partial");
+  assert.match(readFileSync(ctx.runner.logPath(failed.id), "utf8"), new RegExp(`Checked again after run #${fix.run.id}: its result is on main and the verify command passes, still to ship: Mac package\\. It counts as released`));
+  assert.deepEqual(ctx.store.unconfirmedReleases(), []);
+  assert.equal(resolve(ctx.store, now), null);
+});
+
+test("checking a failed release again holds its item's runs, yields to one queued meanwhile, and never removes leftovers", async (t) => {
+  const ctx = setup();
+  t.after(ctx.cleanup);
+  const remote = path.join(ctx.root, "remote.git");
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
+  git(ctx.repo, "remote", "add", "origin", remote);
+  git(ctx.repo, "push", "-q", "origin", "main");
+  const ok = path.join(ctx.root, "ok");
+  const slow = path.join(ctx.root, "slow");
+  const gate = path.join(ctx.root, "gate");
+  const verifyCommand = `if [ -f "${slow}" ]; then while [ ! -f "${gate}" ]; do sleep 0.05; done; fi; test -f "${ok}" || { echo "status: not live"; exit 1; }`;
+  const job = ctx.store.createJob(ctx.jobInput({ releaseInstructions: "Release it", verifyCommand }), null);
+  ctx.useFakeAgent("commit");
+  const started = ctx.runner.trigger(job, "manual");
+  assert.ok("run" in started);
+  const changed = await waitForFinish(ctx.runner, started.run.id);
+  ctx.useFakeAgent("pushed-not-released");
+  const failed = await waitForFinish(ctx.runner, (await ctx.runner.release(changed)).id);
+  assert.equal(failed.status, "failed");
+
+  // While the verify command runs, a message on the item is queued: it waits for the check, and the check leaves the release to it.
+  writeFileSync(slow, "");
+  writeFileSync(ok, "");
+  const checking = ctx.runner.reverify(failed);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  ctx.useFakeAgent("edit");
+  const message = ctx.runner.followUp(failed, "One more thing");
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.deepEqual(ctx.runner.wait(ctx.store.getRun(message.id)!), { reason: "item", runId: failed.id });
+  writeFileSync(gate, "");
+  const yielded = await checking;
+  assert.equal(yielded.error, "A later run of the item replaced this release");
+  assert.equal(yielded.run.status, "failed");
+  assert.ok(existsSync(failed.worktree!), "its checkout is still there for the message's run");
+  assert.equal((await waitForFinish(ctx.runner, message.id)).status, "succeeded");
+
+  // Without a verify command git alone decides, and a checkout with leftovers stays, with its branch.
+  const plain = ctx.store.createJob(ctx.jobInput({ name: "Plain", releaseInstructions: "Release it" }), null);
+  ctx.useFakeAgent("edit");
+  const other = ctx.runner.trigger(plain, "manual");
+  assert.ok("run" in other);
+  const second = await waitForFinish(ctx.runner, other.run.id);
+  ctx.useFakeAgent("pushed-not-released");
+  const unsure = await waitForFinish(ctx.runner, (await ctx.runner.release(second)).id);
+  assert.equal(unsure.error, "The agent reported that it did not release. Its result is on main: it may have gone out");
+  writeFileSync(path.join(unsure.worktree!, "leftover.txt"), "not committed\n");
+  const settled = await ctx.runner.reverify(unsure);
+  assert.equal(settled.error, null);
+  assert.equal(settled.settled, true);
+  assert.equal(settled.run.status, "succeeded");
+  assert.equal(settled.run.worktree, unsure.worktree, "a checkout with leftovers is kept");
+  assert.ok(existsSync(path.join(unsure.worktree!, "leftover.txt")));
+  assert.equal(settled.run.branch, unsure.branch);
+  assert.match(readFileSync(ctx.runner.logPath(unsure.id), "utf8"), /Checked again: its result is on main \(the job has no verify command\)\. It counts as released/);
+  assert.equal(ctx.runner.isActive(unsure.id), false);
+});

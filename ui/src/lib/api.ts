@@ -141,7 +141,21 @@ export const TRIGGER_LABELS: Record<Trigger, string> = {
   watch: "Watch",
 };
 
-export type WaitReason = "sleep_settle" | "retry_backoff" | "slot";
+export type WaitReason = "sleep_settle" | "retry_backoff" | "item" | "directory" | "slot";
+
+/** What a failed run needs: the kind of problem, what pi-jobs did about it by itself, and what is left to do. */
+export interface Resolution {
+  kind: FailureKind;
+  title: string;
+  automatic: string;
+  next: string;
+  /** The run retrying it by itself, while that is queued or running. */
+  retryRunId: number | null;
+  /** A failed release that Re-check can settle without releasing again. */
+  recheck: boolean;
+  /** Other failures still open with the same cause, newest first. */
+  sameCause: { runId: number; itemId: number; jobId: number; jobName: string }[];
+}
 
 export type PhaseName = "setup" | "agent" | "checkpoint" | "check" | "verify" | "push";
 export type PhaseStatus = "running" | "succeeded" | "failed" | "timed_out" | "skipped" | "canceled";
@@ -246,6 +260,10 @@ export interface Run {
   fixCommand?: string | null;
   /** Why a currently queued run has not started yet. */
   waitReason?: WaitReason | null;
+  /** The run in progress a queued run waits for (another of its item, or one in its directory). */
+  waitingForRunId?: number | null;
+  /** For a failed run, on its item's page: how it gets resolved. */
+  resolution?: Resolution | null;
   /** Live in-memory progress snapshot while the run is actively executing. */
   live?: LiveStatus | null;
   repliedAt: string | null;
@@ -653,9 +671,13 @@ export const api = {
   release: (id: number, expectedHead?: string) => request<Run>("POST", `/api/runs/${id}/release`, expectedHead ? { expectedHead } : {}),
   /** What releasing the run's item would release, for the confirmation. */
   releasePreview: (id: number) => request<ReleasePreview>("GET", `/api/runs/${id}/release-preview`),
-  /** Re-runs a partly-released item's verify command (or marks it released directly with `manual: true`). */
+  /**
+   * Checks an item's release again without releasing again: whether a partly-released item's rest has
+   * shipped, or whether a failed release is out after all (`settled`). `manual: true` marks it released
+   * on the owner's word.
+   */
   reverify: (id: number, manual = false) =>
-    request<{ run: Run; stillToShip: string[]; error: string | null; item: ItemData }>("POST", `/api/runs/${id}/reverify`, manual ? { manual: true } : {}),
+    request<{ run: Run; stillToShip: string[]; error: string | null; settled?: true; item: ItemData }>("POST", `/api/runs/${id}/reverify`, manual ? { manual: true } : {}),
   /** Every run of the run's item, oldest first, with their reports. */
   thread: (id: number) => request<Run[]>("GET", `/api/runs/${id}/thread`),
   /** Items, newest activity first, optionally one job's or only those waiting on the owner. */

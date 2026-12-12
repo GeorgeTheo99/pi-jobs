@@ -53,6 +53,19 @@ runner.on("awaiting", (runs) => {
 runner.on("autoReleaseFailed", (run, error) => {
   void notifier.send({ event: "review", title: `Ready to review (not released automatically): ${store.getJob(run.jobId)?.name ?? `job #${run.jobId}`}`, message: error.slice(0, 300), path: `/runs/${run.id}`, jobId: run.jobId, runId: run.id });
 });
+// A failed release found to be out after all no longer waits for the owner: they hear that too.
+runner.on("reverified", ({ run, settled, stillToShip }) => {
+  if (!settled) return;
+  const name = store.getJob(run.jobId)?.name ?? `job #${run.jobId}`;
+  void notifier.send({
+    event: "released",
+    title: `${stillToShip.length > 0 ? "Partly released" : "Released"} after all: ${name}`,
+    message: stillToShip.length > 0 ? `Run #${run.id} is out. Still to ship: ${stillToShip.join("; ")}`.slice(0, 300) : `Run #${run.id} had failed, but its result is out: it counts as released now.`,
+    path: `/runs/${run.id}`,
+    jobId: run.jobId,
+    runId: run.id,
+  });
+});
 runner.on("watchFailed", (job, error) => {
   void notifier.send({ event: "watch_failed", title: `Watch failing: ${job.name}`, message: error.slice(0, 300), path: `/jobs/${job.id}`, jobId: job.id });
 });

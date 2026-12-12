@@ -26,6 +26,9 @@ export const NON_RETRYABLE_FAILURES: readonly FailureKind[] = ["auth", "config",
 const AUTH_FAILURE =
   /\b(?:not logged in|please run \/login|authentication failed|invalid api key|api key (?:is )?(?:missing|expired|invalid)|oauth token .*expired|re-authenticate|run `?(?:claude|pi|codex|gh|sf|databricks) (?:auth )?login)\b/i;
 
+/** The shell's own words for a program or file that isn't there (or can't be run), ending the run's error line. */
+const MISSING = /: (?:command not found|No such file or directory|Permission denied)\s*$/;
+
 export function classifyFailureKind(options: {
   output?: string | null;
   error?: string | null;
@@ -42,7 +45,7 @@ export function classifyFailureKind(options: {
   if (options.configError) return "config";
   const combined = `${options.error ?? ""}\n${options.output ?? ""}`;
   if (AUTH_FAILURE.test(combined)) return "auth";
-  if (options.exitCode === 126 || options.exitCode === 127 || /^Could not start \S+:/.test(options.error ?? "")) {
+  if (options.exitCode === 126 || options.exitCode === 127 || /^Could not start \S+:/.test(options.error ?? "") || MISSING.test(options.error ?? "")) {
     return "config";
   }
   if (options.timedOut) return "timeout";

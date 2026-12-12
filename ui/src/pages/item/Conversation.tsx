@@ -5,7 +5,7 @@ import { LiveActivity } from "@/components/LiveActivity";
 import { Markdown } from "@/components/Markdown";
 import { StatusPill } from "@/components/ui";
 import { isActive, isReleaseMode, type Run, type Verdict } from "@/lib/api";
-import { dateTime, relativeTime, runDelaySummary, runDuration } from "@/lib/format";
+import { dateTime, queuedBehind, relativeTime, runDelaySummary, runDuration } from "@/lib/format";
 import { VERDICT_LABELS, splitReply } from "@/lib/report";
 import { useNow } from "@/lib/usePoll";
 
@@ -60,7 +60,7 @@ function queuedMessage(run: Run, now: number): string {
   if (run.notBefore && Date.parse(run.notBefore) > now) {
     return `Retrying at ${dateTime(run.notBefore)} (attempt ${run.attempt}).`;
   }
-  return "Queued for an available runner slot.";
+  return queuedBehind(run) ?? "Queued for an available runner slot.";
 }
 
 export function Turn({ run, selected, latest }: { run: Run; selected: boolean; latest: boolean }) {

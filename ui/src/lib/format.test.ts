@@ -1,4 +1,4 @@
-import { describeSchedule, duration, relativeTime, repoName, runDelaySummary, runDuration, summarizePayload } from "./format";
+import { describeSchedule, duration, queuedBehind, relativeTime, repoName, runDelaySummary, runDuration, summarizePayload } from "./format";
 
 const NOW = Date.parse("2026-11-09T12:00:00Z");
 
@@ -66,6 +66,14 @@ test("runDuration distinguishes awake runtime from wall-clock elapsed time acros
     text: "40s awake (9h 0m elapsed)",
     slept: true,
   });
+});
+
+test("queuedBehind names the run a queued run waits for", () => {
+  expect(queuedBehind({ waitReason: "directory", waitingForRunId: 130 })).toBe(
+    "Waiting for run #130 to finish: commands and releases run one at a time in a directory.",
+  );
+  expect(queuedBehind({ waitReason: "item", waitingForRunId: 7 })).toBe("Waiting for run #7 of this item to finish.");
+  expect(queuedBehind({ waitReason: "slot" })).toBeNull();
 });
 
 test("runDelaySummary explains sleep-settle, catch-up, and queued sleep delays", () => {
