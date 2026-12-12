@@ -45,6 +45,18 @@ const CONTENT_TYPES: Record<string, string> = {
   ".woff2": "font/woff2",
 };
 
+/** Redacts webhookToken strings from API payloads returned to an active Chat subprocess so secrets never enter transcripts. */
+function redactWebhookSecrets(value: unknown): unknown {
+  if (!value || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map(redactWebhookSecrets);
+  const record = value as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(record)) {
+    out[k] = k === "webhookToken" && typeof v === "string" ? "[redacted]" : redactWebhookSecrets(v);
+  }
+  return out;
+}
+
 /** The HTTP status for errors the runner and chats raise: a full queue, or a request that doesn't fit the current state. */
 function domainStatus(error: unknown): number | null {
   if (error instanceof QueueFullError) return 429;
@@ -101,8 +113,23 @@ export function createApp(deps: AppDeps) {
     if (pathname.startsWith("/api/") && !isHook) {
       const secret = bearerToken(req);
       const token = secret ? store.authenticate(secret) : null;
-      if (!token) throw new HttpError(401, "Sign in with an API token");
-      sessions.set(req, token);
+      if (token) {
+        sessions.set(req, token);
+      } else {
+        const chatTurn = secret ? deps.chats.authenticateTurn(secret) : null;
+        if (!chatTurn) throw new HttpError(401, "Sign in with an API token");
+        if (
+          pathname === "/api/tokens" ||
+          pathname.startsWith("/api/tokens/") ||
+          /^\/api\/jobs\/\d+\/webhook-token$/.test(pathname) ||
+          pathname === "/api/chats" ||
+          pathname.startsWith("/api/chats/")
+        ) {
+          throw new HttpError(403, "This endpoint is not available from a Chat CLI subprocess; propose an action card instead");
+        }
+        sessions.set(req, { id: 0, name: `chat:#${chatTurn.chatId}`, createdAt: "", lastUsedAt: null });
+        ctx.chatSessions.set(req, chatTurn);
+      }
     }
     if (isHook || req.method === "GET" || req.method === "HEAD") return;
     // Browsers cannot send cross-origin JSON without a CORS preflight, which this server never grants.
@@ -149,6 +176,9 @@ export function createApp(deps: AppDeps) {
   }
 
   return async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (req.socket?.localPort) {
+      deps.chats.setServerOrigin(`http://127.0.0.1:${req.socket.localPort}`);
+    }
     const url = new URL(req.url ?? "/", "http://localhost");
     const isApi = url.pathname.startsWith("/api/");
     try {
@@ -166,7 +196,7 @@ export function createApp(deps: AppDeps) {
       const result = await route[2](req, params, url);
       const created = req.method === "POST" && (url.pathname === "/api/jobs" || url.pathname === "/api/tokens");
       const status = url.pathname.startsWith("/api/hooks/") ? 202 : created ? 201 : 200;
-      sendJson(res, status, result);
+      sendJson(res, status, ctx.chatSessions.has(req) ? redactWebhookSecrets(result) : result);
     } catch (error) {
       const status = error instanceof HttpError ? error.status : domainStatus(error);
       if (status !== null) {

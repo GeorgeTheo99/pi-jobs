@@ -428,6 +428,8 @@ export interface Chat {
   title: string;
   jobId: number | null;
   runId: number | null;
+  /** Selected items (one run id per item) a multi-item chat is focused on. */
+  runIds?: number[];
   /** About the Inbox: its agent sees everything waiting for the owner. */
   inbox: boolean;
   /** "manage" includes pi-jobs state & action cards; "directory" runs a normal standalone agent session. */
@@ -711,13 +713,23 @@ export const api = {
   /** Closes (or reopens) the items of these runs at once; ones that can't be are skipped with the reason. */
   closeItems: (runIds: number[], value: boolean) =>
     request<{ changed: number[]; skipped: { runId: number; reason: string }[] }>("POST", "/api/items/closed", { runIds, value }),
-  /** Starts a chat: managing pi-jobs (optionally scoped to a job, item, or Inbox) and/or with direct access to `allowedDirs`/`cwd`. */
+  /** Starts a chat: managing pi-jobs (optionally scoped to a job, item, selected items, or Inbox) and/or with direct access to `allowedDirs`/`cwd`. */
   createChat: (
     message: string,
-    about: { jobId?: number; runId?: number; inbox?: boolean; mode?: ChatMode; cwd?: string; allowedDirs?: string[]; agent?: AgentId } = {},
+    about: {
+      jobId?: number;
+      runId?: number;
+      runIds?: number[];
+      inbox?: boolean;
+      grantItemRepos?: boolean;
+      mode?: ChatMode;
+      cwd?: string;
+      allowedDirs?: string[];
+      agent?: AgentId;
+    } = {},
   ) => request<ChatWithTurns>("POST", "/api/chats", { message, ...about }),
-  /** Grants, changes, or revokes folder access or chat mode on an existing chat. */
-  updateChat: (id: number, patch: { allowedDirs?: string[]; cwd?: string | null; mode?: ChatMode }) =>
+  /** Grants, changes, or revokes folder access, chat mode, or agent on an existing chat. */
+  updateChat: (id: number, patch: { allowedDirs?: string[]; cwd?: string | null; mode?: ChatMode; agent?: AgentId | null }) =>
     request<ChatWithTurns>("PATCH", `/api/chats/${id}`, patch),
   sendChat: (id: number, message: string) => request<ChatWithTurns>("POST", `/api/chats/${id}/messages`, { message }),
   cancelChat: (id: number) => request<ChatWithTurns>("POST", `/api/chats/${id}/cancel`),

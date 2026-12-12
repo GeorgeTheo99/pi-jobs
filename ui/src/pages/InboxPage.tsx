@@ -1,13 +1,15 @@
-import { AlertTriangle, Inbox, MessagesSquare, Moon, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { AlertTriangle, Check, Inbox, MessagesSquare, Moon, RefreshCw, SendHorizontal, Sparkles } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
+import { AgentSelect } from "@/components/AgentSelect";
 import { InboxChat } from "@/components/InboxChat";
 import { FailingCard, ItemList, WaitingCard, type Selection } from "@/components/Items";
 import { ErrorNote, PageHeader, Skeleton } from "@/components/ui";
-import { api, type Job } from "@/lib/api";
-import { relativeTime } from "@/lib/format";
+import { agentLabel, api, type AgentId, type Job } from "@/lib/api";
+import { setCachedChat } from "@/lib/chatState";
+import { relativeTime, repoName } from "@/lib/format";
 import { foldPastFailures, groupWaiting, isGroup, itemsOfRuns, sortWaiting, suggestedQuestions } from "@/lib/inbox";
-import { WAITING_STATES, canClose, type Item, type ItemState } from "@/lib/items";
+import { WAITING_STATES, canClose, itemRun, type Item, type ItemState } from "@/lib/items";
 import { useInboxChat } from "@/lib/useInboxChat";
 import { useItems } from "@/lib/useItems";
 import { useNow, usePoll } from "@/lib/usePoll";
@@ -25,6 +27,12 @@ export function InboxPage() {
   const [bulkError, setBulkError] = useState<Error | null>(null);
   const [ticked, setTicked] = useState<ReadonlySet<number>>(new Set());
   const [closing, setClosing] = useState(false);
+  const [bulkActing, setBulkActing] = useState<"approve" | "dismiss" | null>(null);
+  const [selectedAgent, setSelectedAgent] = useState<AgentId | null>(null);
+  const [grantRepos, setGrantRepos] = useState(true);
+  const [commandText, setCommandText] = useState("");
+  const [startingChat, setStartingChat] = useState(false);
+  const commandInputRef = useRef<HTMLInputElement>(null);
   // The runs last closed here, so one click reopens them.
   const [closedRuns, setClosedRuns] = useState<number[] | null>(null);
   // The runs the chat card under the pointer names.
@@ -32,6 +40,8 @@ export function InboxPage() {
   const chat = useInboxChat();
   const now = useNow(30_000);
   const health = usePoll(api.health, (latest) => (latest && (latest.settlesInMs ?? 0) > 0 ? 5000 : 30_000));
+  const { data: settings } = usePoll(api.settings, null);
+  const { data: piModels } = usePoll(api.piModels, null);
   const settlesInSec = Math.ceil((health.data?.settlesInMs ?? 0) / 1000);
 
   const watchJobs = jobList?.filter((job) => job.watchCommand && job.enabled) ?? [];
@@ -66,10 +76,21 @@ export function InboxPage() {
   const pick = (states: readonly ItemState[]) => items?.filter((item) => states.includes(item.state)) ?? [];
   const waiting = useMemo(() => sortWaiting(items?.filter((item) => WAITING_STATES.includes(item.state)) ?? []), [items]);
   const approvals = waiting.filter((item) => item.state === "approval");
-  const closable = waiting.filter(canClose);
-  const selected = useMemo(() => new Set(closable.filter((item) => ticked.has(item.id)).map((item) => item.id)), [closable, ticked]);
+  const selected = useMemo(() => new Set(waiting.filter((item) => ticked.has(item.id)).map((item) => item.id)), [waiting, ticked]);
   // A tick goes with its item when it stops waiting, so one that waits again later comes back unticked.
   if (selected.size !== ticked.size) setTicked(selected);
+  const selectedItems = useMemo(() => waiting.filter((item) => selected.has(item.id)), [waiting, selected]);
+  const selectedClosable = useMemo(() => selectedItems.filter(canClose), [selectedItems]);
+  const selectedApprovals = useMemo(() => selectedItems.filter((item) => item.state === "approval"), [selectedItems]);
+  const selectedStartable = useMemo(
+    () => selectedApprovals.filter((item) => jobs.get(item.root.jobId)?.enabled !== false),
+    [selectedApprovals, jobs],
+  );
+  const selectedRepos = useMemo(
+    () => [...new Set(selectedItems.map((item) => jobs.get(item.root.jobId)?.repoPath).filter((p): p is string => Boolean(p)))],
+    [selectedItems, jobs],
+  );
+  const anySelectedFailed = selectedItems.some((item) => item.state === "failed");
   const pointed = useMemo(() => (pointedRuns && items ? itemsOfRuns(items, pointedRuns) : new Set<number>()), [items, pointedRuns]);
   const selection: Selection = {
     selected,
@@ -128,21 +149,67 @@ export function InboxPage() {
     return () => window.clearTimeout(timer);
   }, [closedRuns]);
 
-  const bulk = async (action: "approve" | "dismiss") => {
+  const bulk = async (action: "approve" | "dismiss", targets: Item[] = approvals, agentOverride?: AgentId | null) => {
     setBulkError(null);
+    setBulkActing(action);
     // One that can't start (its job is paused, say) doesn't stop the rest.
     const failures: string[] = [];
-    for (const item of approvals) {
-      const run = item.runs.find((r) => r.status === "awaiting_approval");
-      if (!run) continue;
-      try {
-        await (action === "approve" ? api.approveRun(run.id) : api.cancelRun(run.id));
-      } catch (err) {
-        failures.push(`#${run.id}: ${err instanceof Error ? err.message : String(err)}`);
+    try {
+      for (const item of targets) {
+        const run = item.runs.find((r) => r.status === "awaiting_approval");
+        if (!run) continue;
+        try {
+          if (action === "approve") {
+            const job = jobs.get(item.root.jobId);
+            const useOverride = agentOverride && job?.kind !== "command" && run.mode !== "command" ? agentOverride : undefined;
+            await api.approveRun(run.id, undefined, useOverride);
+          } else {
+            await api.cancelRun(run.id);
+          }
+        } catch (err) {
+          failures.push(`#${run.id}: ${err instanceof Error ? err.message : String(err)}`);
+        }
       }
+      if (failures.length > 0) setBulkError(new Error(failures.join("; ")));
+      if (targets !== approvals) setTicked(new Set());
+      await refresh();
+    } finally {
+      setBulkActing(null);
     }
-    if (failures.length > 0) setBulkError(new Error(failures.join("; ")));
-    await refresh();
+  };
+
+  const applyPreset = (prompt: string) => {
+    setCommandText(prompt);
+    window.requestAnimationFrame(() => commandInputRef.current?.focus());
+  };
+
+  const startSelectedChat = async (explicitPrompt?: string) => {
+    if (selectedItems.length === 0 || startingChat) return;
+    const runIds = selectedItems.map((item) => itemRun(item).id);
+    const runRefs = runIds.map((id) => `#${id}`).join(", ");
+    const defaultPrompt = anySelectedFailed
+      ? `Diagnose why ${selectedItems.length === 1 ? `run ${runRefs}` : `these ${selectedItems.length} selected items (runs ${runRefs})`} failed, check their logs and repositories, and explain or apply the cleanest fix.`
+      : `Review ${selectedItems.length === 1 ? `selected item ${runRefs}` : `these ${selectedItems.length} selected items (runs ${runRefs})`} and recommend or apply the next step for each.`;
+    const message = (explicitPrompt ?? commandText).trim() || defaultPrompt;
+    setBulkError(null);
+    setStartingChat(true);
+    try {
+      const created = await api.createChat(message, {
+        inbox: true,
+        runIds,
+        ...(grantRepos && selectedRepos.length > 0 ? { grantItemRepos: true } : {}),
+        ...(selectedAgent ? { agent: selectedAgent } : {}),
+      });
+      setCachedChat(created);
+      chat.setChatId(created.id);
+      chat.setOpen(true);
+      setCommandText("");
+      setTicked(new Set());
+    } catch (err) {
+      setBulkError(err instanceof Error ? err : new Error(String(err)));
+    } finally {
+      setStartingChat(false);
+    }
   };
 
   return (
@@ -222,13 +289,13 @@ export function InboxPage() {
                 count={waiting.length}
                 aside={
                   <div className="flex flex-wrap gap-2">
-                    {closable.length > 1 && (
+                    {waiting.length > 1 && (
                       <button
                         type="button"
                         className="btn btn-ghost btn-sm"
-                        onClick={() => selection.select(closable, selected.size < closable.length)}
+                        onClick={() => selection.select(waiting, selected.size < waiting.length)}
                       >
-                        {selected.size < closable.length ? "Select all" : "Select none"}
+                        {selected.size < waiting.length ? "Select all" : "Select none"}
                       </button>
                     )}
                     {approvals.length > 1 && (
@@ -268,19 +335,162 @@ export function InboxPage() {
                   )}
                 </ul>
                 {selected.size > 0 && (
-                  <div role="region" aria-label="Selected items" className="save-bar flex flex-wrap items-center gap-3">
-                    <span className="mr-auto text-[13px] font-semibold text-bone">{selected.size} selected</span>
-                    <button type="button" className="btn btn-ghost" onClick={() => setTicked(new Set())}>
-                      Clear
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      disabled={closing}
-                      onClick={() => void close(closable.filter((item) => selected.has(item.id)))}
-                    >
-                      {closing ? "Closing…" : `Close ${selected.size}`}
-                    </button>
+                  <div role="region" aria-label="Selected items" className="save-bar grid gap-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[13px] font-semibold text-bone">{selected.size} selected</span>
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => setTicked(new Set())}>
+                        Clear
+                      </button>
+                      <div className="ml-auto flex flex-wrap items-center gap-2">
+                        {selectedApprovals.length > 0 && (
+                          <>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              disabled={bulkActing !== null || startingChat}
+                              onClick={() => void bulk("dismiss", selectedApprovals)}
+                            >
+                              {bulkActing === "dismiss" ? "Dismissing…" : `Dismiss ${selectedApprovals.length}`}
+                            </button>
+                            {selectedStartable.length > 0 && (
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                disabled={bulkActing !== null || startingChat}
+                                onClick={() => void bulk("approve", selectedStartable, selectedAgent)}
+                              >
+                                <Check aria-hidden className="size-3.5" />
+                                {bulkActing === "approve" ? "Starting…" : `Start ${selectedStartable.length}`}
+                              </button>
+                            )}
+                          </>
+                        )}
+                        {selectedClosable.length > 0 && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            disabled={closing || startingChat}
+                            onClick={() => void close(selectedClosable)}
+                          >
+                            {closing ? "Closing…" : `Close ${selectedClosable.length}`}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {anySelectedFailed && (
+                          <>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              disabled={startingChat}
+                              onClick={() =>
+                                applyPreset(
+                                  "Diagnose why these selected items failed, fix the root cause in their repo or job config, verify with preflight or checks, and re-run or follow up.",
+                                )
+                              }
+                            >
+                              Fix &amp; re-run
+                            </button>
+                            {selected.size > 1 && (
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                disabled={startingChat}
+                                onClick={() =>
+                                  applyPreset(
+                                    "Group these selected failures by root cause, close duplicates or noise with pi-jobs CLI, and explain or fix what still needs attention.",
+                                  )
+                                }
+                              >
+                                Group &amp; clean up
+                              </button>
+                            )}
+                          </>
+                        )}
+                        {selectedItems.some((i) => i.state !== "failed") && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            disabled={startingChat}
+                            onClick={() =>
+                              applyPreset(
+                                "Review these selected items, inspect any diffs, proposals or payloads, and recommend which to start, release, follow up on, or close.",
+                              )
+                            }
+                          >
+                            Review &amp; advise
+                          </button>
+                        )}
+                      </div>
+                      <div className="ml-auto flex flex-wrap items-center gap-3">
+                        {selectedRepos.length > 0 && (
+                          <label className="inline-flex cursor-pointer items-center gap-1.5 text-[12px] text-fog hover:text-bone">
+                            <input
+                              type="checkbox"
+                              className="accent-amber"
+                              checked={grantRepos}
+                              disabled={startingChat}
+                              onChange={(e) => setGrantRepos(e.target.checked)}
+                            />
+                            Repo access ({selectedRepos.length === 1 ? repoName(selectedRepos[0]!) : `${selectedRepos.length} repos`})
+                          </label>
+                        )}
+                        <AgentSelect
+                          ariaLabel="Agent for selected items"
+                          className="field w-auto max-w-[240px] py-1 text-[12.5px]"
+                          value={selectedAgent}
+                          defaultLabel={settings ? `Default (${agentLabel(settings.defaultAgent)})` : "Default agent"}
+                          settings={settings}
+                          piModels={piModels}
+                          disabled={startingChat}
+                          onChange={setSelectedAgent}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                      <input
+                        ref={commandInputRef}
+                        type="text"
+                        aria-label="Chat command for selected items"
+                        className="field flex-1 text-[13.5px]"
+                        value={commandText}
+                        disabled={startingChat}
+                        onChange={(e) => setCommandText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                            e.preventDefault();
+                            void startSelectedChat();
+                          }
+                        }}
+                        placeholder={
+                          anySelectedFailed
+                            ? "Give a chat command (or click How to fix)…"
+                            : "Give a chat command for the selected items…"
+                        }
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        disabled={startingChat}
+                        onClick={() => void startSelectedChat()}
+                      >
+                        {commandText.trim() ? (
+                          <>
+                            <SendHorizontal aria-hidden className="size-3.5" />
+                            {startingChat ? "Starting…" : "Send to Chat"}
+                          </>
+                        ) : (
+                          <>
+                            <Sparkles aria-hidden className="size-3.5" />
+                            {startingChat ? "Starting…" : anySelectedFailed ? "How to fix" : "Ask in Chat"}
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
                 )}
               </Section>

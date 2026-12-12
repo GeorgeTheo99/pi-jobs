@@ -910,3 +910,123 @@ test("chat sees existing folders and can move, organize, rename, and remove job 
   assert.equal(stale.json.action.status, "failed");
   assert.match(stale.json.action.error ?? "", /changed since this was proposed/);
 });
+
+test("chat has full pi-jobs CLI access via ephemeral per-turn credentials while protecting tokens and tracking sourceChatId", async (t) => {
+  const app = await startApp(t);
+  const cliScript = path.join(app.root, "chat-cli-agent.mjs");
+  writeFileSync(
+    cliScript,
+    [
+      'import { execFileSync } from "node:child_process";',
+      'const run = (args) => execFileSync("pi-jobs", args, { encoding: "utf8" });',
+      'const jobsOut = JSON.parse(run(["jobs", "--json"]));',
+      'const targetId = jobsOut[0].id;',
+      'const docOut = JSON.parse(run(["doctor", "--json"]));',
+      'const preOut = JSON.parse(run(["job", "preflight", String(targetId), "--no-watch", "--json"]));',
+      'const updOut = JSON.parse(run(["job", "update", String(targetId), "--schedule", "0 8 * * *", "--json"]));',
+      'const runOut = JSON.parse(run(["job", "run", String(targetId), "--wait", "--json"]));',
+      "let tokenBlocked = false;",
+      "try { run(['token', 'list']); } catch { tokenBlocked = true; }",
+      'console.log(JSON.stringify({ jobsCount: jobsOut.length, hasWebhookTokenField: "webhookToken" in jobsOut[0], doctorOk: typeof docOut.ok === "boolean", preOk: preOut.ok, schedule: updOut.schedule, startedRunId: runOut.id, runStatus: runOut.status, tokenBlocked, configFile: process.env.PI_JOBS_CLIENT_CONFIG }));',
+    ].join("\n"),
+  );
+  const settings = app.store.getSettings();
+  settings.agents.pi!.command = `${process.execPath} ${cliScript} {prompt}`;
+  app.store.saveSettings(settings);
+
+  await app.call("POST", "/api/jobs", {
+    name: "CLI Managed",
+    kind: "command",
+    command: "true",
+    repoPath: app.repo,
+    webhookEnabled: true,
+  });
+
+  const created = await app.call("POST", "/api/chats", { message: "Check preflight, update schedule, and run." });
+  assert.equal(created.status, 200, JSON.stringify(created.json));
+  const turn = await app.replied(created.json.turns[0].id);
+  assert.equal(turn.status, "succeeded", turn.error ?? "");
+  const report = JSON.parse(turn.reply ?? "{}") as {
+    jobsCount: number;
+    hasWebhookTokenField: boolean;
+    doctorOk: boolean;
+    preOk: boolean;
+    schedule: string;
+    startedRunId: number;
+    runStatus: string;
+    tokenBlocked: boolean;
+    configFile: string;
+  };
+  assert.equal(report.jobsCount, 1);
+  assert.equal(report.hasWebhookTokenField, false, "webhook secrets are never exposed in pi-jobs jobs --json");
+  assert.equal(report.doctorOk, true);
+  assert.equal(report.preOk, true);
+  assert.equal(report.schedule, "0 8 * * *");
+  assert.equal(report.runStatus, "succeeded");
+  assert.equal(report.tokenBlocked, true, "token commands are blocked inside Chat");
+  assert.equal(existsSync(report.configFile), false, "ephemeral per-turn client config is deleted when the turn ends");
+
+  const itemDetail = (await app.call("GET", `/api/runs/${report.startedRunId}/item`)).json;
+  assert.equal(itemDetail.runs[0].sourceChatId, created.json.id, "CLI-started runs link back to the chat");
+  assert.equal(itemDetail.runs[0].requestedBy, `chat:#${created.json.id}`);
+  assert.ok(itemDetail.chats.some((c: { id: number }) => c.id === created.json.id));
+});
+
+test("multi-item Inbox chat populates selectedItems context, grants existing item repos safely, links related chats, and allows switching agent", async (t) => {
+  const app = await startApp(t);
+  const repoB = path.join(app.root, "repo-b");
+  mkdirSync(repoB, { recursive: true });
+  const missingRepo = path.join(app.root, "missing-repo");
+  mkdirSync(missingRepo, { recursive: true });
+
+  const settings = app.store.getSettings();
+  settings.agents["pi-agy"] = { command: `${process.execPath} ${FAKE_CHAT} reply {prompt}` };
+  app.store.saveSettings(settings);
+
+  const jobA = (await app.call("POST", "/api/jobs", { name: "Job A", kind: "command", command: "echo failA >&2; exit 2", repoPath: app.repo, retries: 0 })).json;
+  const jobB = (await app.call("POST", "/api/jobs", { name: "Job B", kind: "command", command: "echo failB >&2; exit 3", repoPath: repoB, retries: 0 })).json;
+  const jobMissing = (await app.call("POST", "/api/jobs", { name: "Job Missing", kind: "command", command: "exit 1", repoPath: missingRepo, retries: 0 })).json;
+
+  const runA = await waitForFinish(app.runner, (await app.call("POST", `/api/jobs/${jobA.id}/run`, {})).json.id);
+  const runB = await waitForFinish(app.runner, (await app.call("POST", `/api/jobs/${jobB.id}/run`, {})).json.id);
+  const runMissing = await waitForFinish(app.runner, (await app.call("POST", `/api/jobs/${jobMissing.id}/run`, {})).json.id);
+  rmSync(missingRepo, { recursive: true, force: true });
+
+  const created = await app.call("POST", "/api/chats", {
+    inbox: true,
+    runIds: [runA.id, runB.id, runMissing.id],
+    grantItemRepos: true,
+    agent: "pi-agy",
+    message: "Diagnose and fix these selected failures.",
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.json));
+  assert.equal(created.json.agent, "pi-agy");
+  assert.deepEqual(created.json.runIds, [runA.id, runB.id, runMissing.id]);
+  assert.deepEqual(created.json.allowedDirs, [app.repo, repoB], "grants existing item repos while skipping missing directories");
+  const turn1 = await app.replied(created.json.turns[0].id);
+  assert.equal(turn1.status, "succeeded", turn1.error ?? "");
+
+  const prompt1 = readFileSync(path.join(app.repo, "prompt-1.txt"), "utf8");
+  assert.match(prompt1, /focused on 3 selected Inbox items/);
+  const state = JSON.parse(prompt1.slice(prompt1.indexOf("```json\n") + 8, prompt1.lastIndexOf("\n```")));
+  assert.equal(state.selectedItems.length, 3);
+  assert.deepEqual(
+    state.selectedItems.map((i: { latestRunId: number }) => i.latestRunId),
+    [runA.id, runB.id, runMissing.id],
+  );
+  // Focused jobs of selected items include full command/prompt details.
+  const jobBState = state.jobs.find((j: { id: number }) => j.id === jobB.id);
+  assert.equal(jobBState.command, "echo failB >&2; exit 3");
+
+  // Multi-item chat links back on both items and jobs.
+  const itemB = (await app.call("GET", `/api/runs/${runB.id}/item`)).json;
+  assert.ok(itemB.chats.some((c: { id: number }) => c.id === created.json.id));
+  const jobBDetail = (await app.call("GET", `/api/jobs/${jobB.id}`)).json;
+  assert.ok(jobBDetail.chats.some((c: { id: number }) => c.id === created.json.id));
+
+  // Switching agent via PATCH rotates sessionId and updates chat.agent.
+  const switched = await app.call("PATCH", `/api/chats/${created.json.id}`, { agent: "pi" });
+  assert.equal(switched.status, 200, JSON.stringify(switched.json));
+  assert.equal(switched.json.agent, "pi");
+  assert.notEqual(switched.json.sessionId, created.json.sessionId);
+});

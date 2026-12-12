@@ -114,7 +114,14 @@ for (const job of store.listJobs()) {
 }
 runner.pump();
 
-const chats = new ChatRunner({ store, stateDir: config.stateDir, nextRun: (jobId) => scheduler.nextRun(jobId), piModels: runner.piModels, repos: runner.repos });
+const chats = new ChatRunner({
+  store,
+  stateDir: config.stateDir,
+  serverOrigin: `http://127.0.0.1:${config.port}`,
+  nextRun: (jobId) => scheduler.nextRun(jobId),
+  piModels: runner.piModels,
+  repos: runner.repos,
+});
 const handle = createApp({ config, store, runner, scheduler, chats, notifier });
 const server = createServer((req, res) => void handle(req, res));
 server.listen(config.port, config.host, () => {

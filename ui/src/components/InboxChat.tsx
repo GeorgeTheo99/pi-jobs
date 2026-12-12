@@ -1,13 +1,15 @@
-import { ExternalLink, Plus, Sparkles, Square, X } from "lucide-react";
+import { ExternalLink, Layers, Plus, Sparkles, Square, X } from "lucide-react";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
+import { AgentSelect } from "@/components/AgentSelect";
 import { ChatComposer, ChatTurnView } from "@/components/Chat";
 import { FolderAccessPicker } from "@/components/FolderAccessPicker";
 import { ErrorNote, Skeleton } from "@/components/ui";
-import { ApiError, api } from "@/lib/api";
+import { ApiError, agentLabel, api, type AgentId } from "@/lib/api";
 import { DockContext, useDockBeside } from "@/lib/dock";
 import { useChat } from "@/lib/useChat";
+import { usePoll } from "@/lib/usePoll";
 
 function Suggestions({ questions, disabled, onAsk }: { questions: string[]; disabled: boolean; onAsk: (question: string) => void }) {
   if (questions.length === 0) return null;
@@ -51,14 +53,28 @@ function Conversation({
     if (gone) onGone();
   }, [gone, onGone]);
   useEffect(() => {
-    endRef.current?.scrollIntoView({ block: "end" });
+    endRef.current?.scrollIntoView?.({ block: "end" });
   }, [turnCount]);
 
   if (!chat) return <div className="p-4">{error && !gone ? <ErrorNote error={error} /> : <Skeleton rows={2} />}</div>;
   const dirs = chat.allowedDirs ?? (chat.cwd ? [chat.cwd] : []);
+  const focusedRunIds = chat.runIds ?? [];
   const send = async (message: string) => setData(await api.sendChat(chat.id, message));
   return (
     <>
+      {focusedRunIds.length > 0 && (
+        <div
+          onMouseEnter={() => onPoint(focusedRunIds)}
+          onMouseLeave={() => onPoint(null)}
+          className="flex flex-wrap items-center gap-2 border-b border-steel/35 bg-inkwell/55 px-4 py-2 text-[12px] text-fog"
+        >
+          <Layers aria-hidden className="size-3.5 shrink-0 text-amber" />
+          <span className="font-semibold text-bone">
+            {focusedRunIds.length} selected item{focusedRunIds.length === 1 ? "" : "s"}
+          </span>
+          <span className="truncate font-mono text-[11.5px]">{focusedRunIds.map((id) => `#${id}`).join(", ")}</span>
+        </div>
+      )}
       <div className="grid min-h-0 flex-1 content-start gap-6 overflow-y-auto overscroll-contain p-4">
         {chat.turns.map((turn) => (
           <ChatTurnView
@@ -85,8 +101,24 @@ function Conversation({
             Stop
           </button>
         ) : (
-          <Suggestions questions={questions.slice(0, 2)} disabled={false} onAsk={(q) => void send(q).catch((err: Error) => setActionError(err.message))} />
+          focusedRunIds.length === 0 && (
+            <Suggestions questions={questions.slice(0, 2)} disabled={false} onAsk={(q) => void send(q).catch((err: Error) => setActionError(err.message))} />
+          )
         )}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[11.5px] font-semibold text-fog">Agent</span>
+          <AgentSelect
+            ariaLabel="Chat agent"
+            className="field w-auto max-w-[240px] py-1 text-[12px]"
+            value={chat.agent}
+            defaultLabel={agentLabel(chat.agent)}
+            disabled={chat.busy}
+            onChange={(next) => {
+              if (!next || next === chat.agent) return;
+              void api.updateChat(chat.id, { agent: next }).then(setData, (err: Error) => setActionError(err.message));
+            }}
+          />
+        </div>
         <FolderAccessPicker
           compact
           dirs={dirs}
@@ -98,11 +130,11 @@ function Conversation({
         <ChatComposer
           compact
           busy={chat.busy}
-          placeholder="Ask a follow-up, or for a change…"
+          placeholder="Ask a follow-up, or give a command…"
           hint={
             dirs.length > 0
-              ? "Inbox items carry outside payloads; the agent can edit files in granted folder(s) and proposes pi-jobs changes as cards."
-              : undefined
+              ? "Has pi-jobs CLI access and direct folder access; can also propose action cards."
+              : "Has pi-jobs CLI access and proposes action cards; grant folder access above to edit repo files."
           }
           onSend={send}
         />
@@ -134,6 +166,9 @@ export function InboxChat({
   const [startError, setStartError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [allowedDirs, setAllowedDirs] = useState<string[]>([]);
+  const [agent, setAgent] = useState<AgentId | null>(null);
+  const { data: settings } = usePoll(api.settings, null);
+  const { data: piModels } = usePoll(api.piModels, null);
   // The dock closes it on Escape, or a click outside, while it is over the page.
   useEffect(() => occupy(onClose), [occupy, onClose]);
   // Nothing stays pointed at once the panel is gone.
@@ -145,7 +180,15 @@ export function InboxChat({
     setStarting(true);
     setStartError(null);
     try {
-      setChatId((await api.createChat(message, { inbox: true, ...(allowedDirs.length > 0 ? { allowedDirs } : {}) })).id);
+      setChatId(
+        (
+          await api.createChat(message, {
+            inbox: true,
+            ...(allowedDirs.length > 0 ? { allowedDirs } : {}),
+            ...(agent ? { agent } : {}),
+          })
+        ).id,
+      );
     } finally {
       setStarting(false);
     }
@@ -172,22 +215,38 @@ export function InboxChat({
       {chatId === null ? (
         <div className="grid min-h-0 flex-1 content-start gap-4 overflow-y-auto p-4">
           <p className="text-[13px] leading-relaxed text-fog">
-            The agent sees what is waiting for you, reads the logs and reports, and proposes what to close, start or follow up. Nothing changes
-            until you apply a card.
+            The agent sees what is waiting for you, reads logs and reports, can use the <code className="font-mono text-bone">pi-jobs</code> CLI, and
+            proposes action cards.
           </p>
           <Suggestions questions={questions} disabled={starting} onAsk={(q) => void start(q).catch((err: Error) => setStartError(err.message))} />
           {startError && <ErrorNote error={startError} />}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label htmlFor="inbox-chat-agent" className="text-[12px] font-semibold text-fog">
+              Agent
+            </label>
+            <AgentSelect
+              id="inbox-chat-agent"
+              ariaLabel="Inbox chat agent"
+              className="field w-auto max-w-[240px] py-1 text-[12px]"
+              value={agent}
+              defaultLabel={settings ? `Default (${agentLabel(settings.defaultAgent)})` : "Default agent"}
+              settings={settings}
+              piModels={piModels}
+              disabled={starting}
+              onChange={setAgent}
+            />
+          </div>
           <FolderAccessPicker compact dirs={allowedDirs} disabled={starting} onChange={setAllowedDirs} />
           {/* Beside the page the message box takes the focus; over it (a phone), that would raise the keyboard over the suggestions. */}
           <ChatComposer
             compact
             autoFocus={beside}
             busy={starting}
-            placeholder="Ask about what's waiting, or say what to clean up…"
+            placeholder="Ask about what's waiting, or say what to fix or clean up…"
             hint={
               allowedDirs.length > 0
-                ? "Inbox items carry outside payloads; the agent can edit files in granted folder(s) and proposes pi-jobs changes as cards."
-                : undefined
+                ? "Has pi-jobs CLI access and direct folder access; can also propose action cards."
+                : "Has pi-jobs CLI access and proposes action cards; grant folder access above to edit repo files."
             }
             onSend={start}
           />

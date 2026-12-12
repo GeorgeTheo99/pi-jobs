@@ -137,7 +137,8 @@ export function runRoutes(ctx: AppContext): Route[] {
         const parsedAgent = await parseRunAgent(body, existing.mode === "command" || job?.kind === "command");
         const run = runner.approve(Number(id), ctx.sessions.get(req)?.name, instructions || null, parsedAgent);
         if (!run) throw new HttpError(409, "This run isn't waiting for approval");
-        return run;
+        const sourceChatId = ctx.chatSessions.get(req)?.chatId;
+        return sourceChatId !== undefined ? store.updateRun(run.id, { sourceChatId }) : run;
       },
     ],
     [
@@ -235,7 +236,11 @@ export function runRoutes(ctx: AppContext): Route[] {
         const job = store.getJob(previous.jobId);
         const parsedAgent = await parseRunAgent(body, previous.mode === "command" || job?.kind === "command");
         const run = runner.followUp(previous, instructions, body.mode === "ask" ? "ask" : "change", parsedAgent);
-        return store.updateRun(run.id, { requestedBy: ctx.sessions.get(req)?.name ?? null });
+        const sourceChatId = ctx.chatSessions.get(req)?.chatId;
+        return store.updateRun(run.id, {
+          requestedBy: ctx.sessions.get(req)?.name ?? null,
+          ...(sourceChatId !== undefined ? { sourceChatId } : {}),
+        });
       },
     ],
     [
@@ -248,7 +253,9 @@ export function runRoutes(ctx: AppContext): Route[] {
         if (body.expectedHead !== undefined && (typeof body.expectedHead !== "string" || !/^[0-9a-f]{40}$/.test(body.expectedHead))) {
           throw new HttpError(400, "expectedHead must be a full commit id");
         }
-        return runner.release(run, { expectedHead: body.expectedHead as string | undefined, requestedBy: ctx.sessions.get(req)?.name });
+        const released = await runner.release(run, { expectedHead: body.expectedHead as string | undefined, requestedBy: ctx.sessions.get(req)?.name });
+        const sourceChatId = ctx.chatSessions.get(req)?.chatId;
+        return sourceChatId !== undefined ? store.updateRun(released.id, { sourceChatId }) : released;
       },
     ],
     [

@@ -84,7 +84,7 @@ test("a job that keeps failing is one card: what most failures say, a tick for a
   expect(await screen.findByRole("button", { name: "Close all 3" })).toBeTruthy();
 });
 
-test("a waiting card has a tick when it can be closed, and shows when a chat card points at it", () => {
+test("every waiting card has a tick (including approvals and failed releases), and shows when a chat card points at it", () => {
   const select = vi.fn();
   const failed = item(3, "failed");
   const { container, rerender } = render(
@@ -98,15 +98,17 @@ test("a waiting card has a tick when it can be closed, and shows when a chat car
   expect(select).toHaveBeenCalledWith([failed], true);
   expect(container.querySelector("li")!.className).toContain("pointed");
 
+  const approvalItem = item(5, "approval", { status: "awaiting_approval", error: null });
+  const failedReleaseItem = item(7, "failed", { mode: "release" });
   rerender(
     <MemoryRouter>
       <ul>
-        <WaitingCard item={item(5, "approval", { status: "awaiting_approval", error: null })} job={job} onChanged={() => {}} selection={selection()} />
-        <WaitingCard item={item(7, "failed", { mode: "release" })} job={job} onChanged={() => {}} selection={selection()} />
+        <WaitingCard item={approvalItem} job={job} onChanged={() => {}} selection={selection({ select })} />
+        <WaitingCard item={failedReleaseItem} job={job} onChanged={() => {}} selection={selection({ select })} />
       </ul>
     </MemoryRouter>,
   );
-  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(screen.getAllByRole("checkbox")).toHaveLength(2);
 });
 
 test("a job's past failures are one row among recent items, listed when opened", () => {

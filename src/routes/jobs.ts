@@ -31,7 +31,11 @@ export function jobRoutes(ctx: AppContext): Route[] {
           initialWatch = await runner.watch(job);
         } else if (job.enabled && body.runAfter === true) {
           const started = startRun(job, "manual", null);
-          initialRun = store.updateRun(started.id, { requestedBy: ctx.sessions.get(req)?.name ?? null });
+          const sourceChatId = ctx.chatSessions.get(req)?.chatId;
+          initialRun = store.updateRun(started.id, {
+            requestedBy: ctx.sessions.get(req)?.name ?? null,
+            ...(sourceChatId !== undefined ? { sourceChatId } : {}),
+          });
         }
         const refreshed = store.getJob(job.id)!;
         return {
@@ -227,7 +231,11 @@ export function jobRoutes(ctx: AppContext): Route[] {
           explicitAgent = candidate as string;
         }
         const run = startRun(job, "manual", payload, explicitAgent);
-        return store.updateRun(run.id, { requestedBy: ctx.sessions.get(req)?.name ?? null });
+        const sourceChatId = ctx.chatSessions.get(req)?.chatId;
+        return store.updateRun(run.id, {
+          requestedBy: ctx.sessions.get(req)?.name ?? null,
+          ...(sourceChatId !== undefined ? { sourceChatId } : {}),
+        });
       },
     ],
     [

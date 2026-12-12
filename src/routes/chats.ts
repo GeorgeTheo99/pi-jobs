@@ -3,12 +3,74 @@ import { stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { applyAction } from "../actions.ts";
-import type { Chat, ChatMode } from "../store.ts";
+import { MAX_BULK_ITEMS } from "../items.ts";
+import type { Chat, ChatMode, Run, Store } from "../store.ts";
 import { HttpError, readChunk, readJson } from "../http.ts";
 import { MAX_INSTRUCTIONS, agentError } from "../validate.ts";
 import { tildePath, type AppContext, type Route } from "./context.ts";
 
 const MAX_ALLOWED_DIRS = 20;
+
+function parseSelectedRunIds(raw: unknown, store: Store): number[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw) || raw.length > MAX_BULK_ITEMS || !raw.every((id) => typeof id === "number" && Number.isInteger(id) && id > 0)) {
+    throw new HttpError(400, "Fix the highlighted fields", {
+      runIds: `Send 1 to ${MAX_BULK_ITEMS} run ids`,
+    });
+  }
+  const seenItems = new Set<number>();
+  const resolved: number[] = [];
+  for (const id of raw as number[]) {
+    const run = store.getRun(id);
+    if (!run) throw new HttpError(404, `Run #${id} not found`);
+    if (seenItems.has(run.itemId)) continue;
+    seenItems.add(run.itemId);
+    resolved.push(run.id);
+  }
+  return resolved;
+}
+
+async function resolveItemRepoDirs(
+  store: Store,
+  jobId: number | null,
+  runId: number | null,
+  runIds: number[],
+): Promise<string[]> {
+  const repoCandidates: string[] = [];
+  const worktreeCandidates: string[] = [];
+  const addFromRun = (run: Run | null) => {
+    if (!run) return;
+    const job = store.getJob(run.jobId);
+    if (job?.repoPath) repoCandidates.push(job.repoPath);
+    for (const r of [...store.itemRuns(run.itemId)].reverse()) {
+      if (r.worktree) {
+        worktreeCandidates.push(r.worktree);
+        break;
+      }
+    }
+  };
+  if (jobId !== null) {
+    const job = store.getJob(jobId);
+    if (job?.repoPath) repoCandidates.push(job.repoPath);
+  }
+  if (runId !== null) addFromRun(store.getRun(runId));
+  for (const id of runIds) addFromRun(store.getRun(id));
+
+  const dirs: string[] = [];
+  const seen = new Set<string>();
+  for (const candidate of [...repoCandidates, ...worktreeCandidates]) {
+    const expanded = candidate.trim().replace(/^~(?=$|\/)/, os.homedir());
+    if (!path.isAbsolute(expanded)) continue;
+    const normalized = path.resolve(expanded);
+    if (seen.has(normalized)) continue;
+    if (await stat(normalized).then((s) => s.isDirectory(), () => false)) {
+      seen.add(normalized);
+      dirs.push(normalized);
+      if (dirs.length >= MAX_ALLOWED_DIRS) break;
+    }
+  }
+  return dirs;
+}
 
 async function parseAllowedDirs(body: Record<string, unknown>): Promise<string[]> {
   const field = body.allowedDirs !== undefined ? "allowedDirs" : "cwd";
@@ -66,10 +128,28 @@ export function chatRoutes(ctx: AppContext): Route[] {
         const jobId = body.jobId == null ? null : findJob(String(body.jobId)).id;
         const runId = body.runId == null ? null : (store.getRun(Number(body.runId))?.id ?? null);
         if (body.runId != null && runId === null) throw new HttpError(404, "Run not found");
+        const runIds = parseSelectedRunIds(body.runIds, store);
         if (body.inbox !== undefined && typeof body.inbox !== "boolean") throw new HttpError(400, "inbox must be true or false");
+        if (body.grantItemRepos !== undefined && typeof body.grantItemRepos !== "boolean") {
+          throw new HttpError(400, "grantItemRepos must be true or false");
+        }
         if (body.inbox === true && (jobId !== null || runId !== null)) throw new HttpError(400, "A chat is about the Inbox, a job or an item: send one of them");
-        const allowedDirs = await parseAllowedDirs(body);
-        const scoped = body.inbox === true || jobId !== null || runId !== null;
+        if (runIds.length > 0 && (jobId !== null || runId !== null)) {
+          throw new HttpError(400, "Send runIds for selected items, or jobId / runId for a single target — not both");
+        }
+        let allowedDirs = await parseAllowedDirs(body);
+        const explicitAllowedDirs = body.allowedDirs !== undefined;
+        if (body.grantItemRepos === true) {
+          const itemDirs = await resolveItemRepoDirs(store, jobId, runId, runIds);
+          const seen = new Set(allowedDirs);
+          for (const dir of itemDirs) {
+            if (!seen.has(dir) && allowedDirs.length < MAX_ALLOWED_DIRS) {
+              seen.add(dir);
+              allowedDirs = [...allowedDirs, dir];
+            }
+          }
+        }
+        const scoped = body.inbox === true || jobId !== null || runId !== null || runIds.length > 0;
         let mode: ChatMode;
         if (body.mode !== undefined) {
           if (body.mode !== "manage" && body.mode !== "directory") throw new HttpError(400, 'mode must be "manage" or "directory"');
@@ -82,10 +162,10 @@ export function chatRoutes(ctx: AppContext): Route[] {
           mode = body.mode;
         } else {
           // Unified chat defaults to "manage" (with optional folder access); legacy `cwd`-only callers without `allowedDirs` keep "directory".
-          mode = body.allowedDirs === undefined && allowedDirs.length > 0 && !scoped ? "directory" : "manage";
+          mode = !explicitAllowedDirs && body.grantItemRepos !== true && allowedDirs.length > 0 && !scoped ? "directory" : "manage";
         }
         const settings = store.getSettings();
-        const agent = body.agent == null ? settings.defaultAgent : body.agent;
+        const agent = body.agent == null || body.agent === "" ? settings.defaultAgent : body.agent;
         const agentProblem = await agentError(agent, settings, runner.piModels);
         if (agentProblem) throw new HttpError(400, "Fix the highlighted fields", { agent: agentProblem });
         const line = message.split("\n")[0]!.trim();
@@ -94,6 +174,7 @@ export function chatRoutes(ctx: AppContext): Route[] {
           title,
           jobId,
           runId,
+          runIds,
           inbox: body.inbox === true,
           mode,
           cwd: allowedDirs[0] ?? null,
@@ -114,15 +195,24 @@ export function chatRoutes(ctx: AppContext): Route[] {
         const body = await readJson(req);
         const updatingDirs = body.allowedDirs !== undefined || body.cwd !== undefined;
         const updatingMode = body.mode !== undefined;
-        if (!updatingDirs && !updatingMode) {
-          throw new HttpError(400, "Send allowedDirs, cwd, or mode to update the chat");
+        const updatingAgent = body.agent !== undefined;
+        if (!updatingDirs && !updatingMode && !updatingAgent) {
+          throw new HttpError(400, "Send allowedDirs, cwd, mode, or agent to update the chat");
+        }
+        const settings = store.getSettings();
+        const candidateAgent = updatingAgent
+          ? (body.agent === null || body.agent === "" ? settings.defaultAgent : body.agent)
+          : null;
+        if (updatingAgent) {
+          const problem = await agentError(candidateAgent, settings, runner.piModels);
+          if (problem) throw new HttpError(400, "Fix the highlighted fields", { agent: problem });
         }
         const parsedDirs = updatingDirs ? await parseAllowedDirs(body) : null;
         // Re-read and re-check synchronously after async stat/body reads so a turn starting concurrently cannot race.
         const chat = findChat(id);
         if (chats.isBusy(chat.id)) throw new HttpError(409, "Wait for the reply, or stop it, before changing chat access or mode");
         const allowedDirs = parsedDirs ?? chat.allowedDirs;
-        const scoped = chat.inbox || chat.jobId !== null || chat.runId !== null;
+        const scoped = chat.inbox || chat.jobId !== null || chat.runId !== null || chat.runIds.length > 0;
         let nextMode: ChatMode;
         if (updatingMode) {
           if (body.mode !== "manage" && body.mode !== "directory") throw new HttpError(400, 'mode must be "manage" or "directory"');
@@ -140,10 +230,13 @@ export function chatRoutes(ctx: AppContext): Route[] {
         const nextCwd = allowedDirs[0] ?? null;
         const cwdChanged = nextCwd !== chat.cwd;
         const modeChanged = nextMode !== chat.mode;
+        const nextAgent = updatingAgent ? (candidateAgent as string) : chat.agent;
+        const agentChanged = nextAgent !== chat.agent;
         const updated = store.updateChat(chat.id, {
           ...(updatingDirs ? { allowedDirs } : {}),
           ...(modeChanged ? { mode: nextMode } : {}),
-          ...(cwdChanged || modeChanged ? { sessionId: randomUUID() } : {}),
+          ...(agentChanged ? { agent: nextAgent } : {}),
+          ...(cwdChanged || modeChanged || agentChanged ? { sessionId: randomUUID() } : {}),
         })!;
         return chatView(updated);
       },

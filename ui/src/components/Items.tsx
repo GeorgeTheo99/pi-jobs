@@ -7,7 +7,7 @@ import { agentLabel, api, isReleaseMode, type Job } from "@/lib/api";
 import { relativeTime, repoName, runDelaySummary } from "@/lib/format";
 import { openHandoffSession } from "@/lib/handoff";
 import { commonFailure, failureText, isGroup, type ItemGroup } from "@/lib/inbox";
-import { ITEM_STATE_LABELS, canClose, isPastFailure, itemFields, itemRun, itemTitle, latestProposal, type Item, type ItemState } from "@/lib/items";
+import { ITEM_STATE_LABELS, isPastFailure, itemFields, itemRun, itemTitle, latestProposal, type Item, type ItemState } from "@/lib/items";
 import { VERDICT_LABELS } from "@/lib/report";
 import { useNow } from "@/lib/usePoll";
 
@@ -192,7 +192,7 @@ export function WaitingCard({ item, job, onChanged, selection }: { item: Item; j
       className={`grid gap-3 rounded-[12px] border p-4 ${failed ? "border-red/50 bg-red/5" : "border-steel/30 bg-inkwell/40"} ${selection?.pointed.has(item.id) ? "pointed" : ""}`}
     >
       <div className="flex flex-wrap items-center gap-2">
-        {selection && canClose(item) && (
+        {selection && (
           <Tick checked={selection.selected.has(item.id)} label={`Select: ${title}`} onChange={(on) => selection.select([item], on)} />
         )}
         <ItemPill item={item} />

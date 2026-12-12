@@ -253,7 +253,7 @@ waiting", "switch Claude Code's command to my config directory". **Chat about it
 item starts one with that context, and **Ask about it** on the Inbox opens one
 [beside the Inbox](#the-inbox).
 
-- **The agent reads, you change.** Turn 1 sends a compact index of pi-jobs (settings, non-focused jobs without their full prompt text, recent runs, the focused job or item in full, and for an Inbox chat up to 100 waiting items), and resumed Pi turns send only the delta of changes since the previous turn. The chat agent can inspect any job, run, item or log on demand with read-only `$PI_JOBS_CLI` commands (`$PI_JOBS_CLI job get <id> --json`, `$PI_JOBS_CLI run get <id> --log`, `$PI_JOBS_CLI items --waiting --json`) without exposing API tokens, and ends its reply with the changes it proposes. Each change is a card; nothing happens until you **Apply** it.
+- **Full `pi-jobs` CLI access + action cards.** Turn 1 sends a compact index of pi-jobs (settings, non-focused jobs without their full prompt text, recent runs, the focused job, item or selected Inbox items in full, and for an Inbox chat up to 100 waiting items), and resumed Pi turns send only the delta of changes since the previous turn. Every chat session has `pi-jobs` on `PATH` (and `$PI_JOBS_CLI`) authenticated with an ephemeral per-turn credential — never exposing permanent API tokens or webhook secrets — so the agent can run `pi-jobs doctor`, `pi-jobs job preflight <id>`, `pi-jobs job get/update/run/watch`, `pi-jobs items`, `pi-jobs item close`, `pi-jobs run get/follow-up/approve/reverify`, and can also propose changes at the end of its reply as cards for you to **Apply**. Unattended job runs keep `pi-jobs` CLI strictly read-only.
 - **Cards are API calls.** Applying a card makes the same request as the matching button, with the
   same validation (field limits and rules are checked when the card is planned too): create, change, organize into folders (`organize_jobs`, `rename_folder`), pause or delete a job, Run now, check a watch, send a
   message on an item, approve, dismiss, cancel, release, re-verify a partial release, close (one item, or many with one card that lists them) or mark replied, change Settings
@@ -271,14 +271,14 @@ item starts one with that context, and **Ask about it** on the Inbox opens one
   or sent to the agent, which hears only that it was created.
 - **One conversation.** With Pi, a chat's messages continue one session, and each turn tells the
   agent what became of the changes it proposed last. Other agents get the conversation so far in
-  the prompt. A chat uses the default agent unless you pick another when starting it. One reply is
+  the prompt. A chat uses the default agent unless you pick another (such as `pi:agy …`) when starting it or switch agents mid-chat. One reply is
   written at a time per chat (at most 4 at once), for up to 15 minutes;
-  **Stop** ends one. Pi's `jobs_*` tools aren't loaded in a chat's agent: it proposes, never acts.
+  **Stop** ends one. Pi's interactive `jobs_*` TUI tools aren't loaded in headless chat turns; the chat uses the `pi-jobs` CLI and action cards instead.
 
 - **Folder & repository access.** Every chat (New chat, job/item chats, the Inbox chat, and active chats mid-conversation) uses one unified chat flow with a **Folder access** bar. With no folder granted, the chat is read-only and proposes pi-jobs changes as action cards. Grant one or more repositories or folders (via search, nested folder tree, or a path) to let the agent work directly in those folders (reading, editing files, running commands, and creating branches/commits) while still proposing pi-jobs changes as cards; unscoped chats with folders receive a compact pi-jobs snapshot so coding turns stay lean. Read-only chats can also propose a **Start session** (`start_session`, marked **Review carefully**) card to launch a new chat with folder access and fix instructions pre-filled. Deleting a chat never touches files in granted folders, and pi-jobs never sweeps unrelated processes by working directory.
 
-The API: `GET`/`POST /api/chats` (`{"message", "jobId"?, "runId"?, "inbox"?: true, "cwd"?, "allowedDirs"?: [...], "mode"?: "manage" | "directory"}`), `GET`/`PATCH`/`DELETE
-/api/chats/<id>` (`PATCH` with `{"allowedDirs"?: [...], "mode"?: "manage" | "directory"}` updates folder access or chat mode), `POST /api/chats/<id>/messages` and `/cancel`, `GET
+The API: `GET`/`POST /api/chats` (`{"message", "jobId"?, "runId"?, "runIds"?: [...], "inbox"?: true, "grantItemRepos"?: true, "agent"?, "cwd"?, "allowedDirs"?: [...], "mode"?: "manage" | "directory"}`), `GET`/`PATCH`/`DELETE
+/api/chats/<id>` (`PATCH` with `{"allowedDirs"?: [...], "mode"?: "manage" | "directory", "agent"?}` updates folder access, chat mode or agent), `POST /api/chats/<id>/messages` and `/cancel`, `GET
 /api/chats/<id>/turns/<turn>/log`, and `POST /api/chats/<id>/turns/<turn>/actions/<index>` with
 `{"decision": "apply" | "dismiss"}` (the response carries a created token's value, once).
 
@@ -317,12 +317,7 @@ When a lot is waiting:
 - **A job that keeps failing is one card.** Three or more failures of one job wait as a single
   card: how many, since when, what most of them say, **See the latest**, and **Close all**. **Show
   all** lists them. Failed releases stay their own cards: each may be half out.
-- **Select and close.** Every card that can be closed has a tick; **Select all** ticks them all,
-  and **Close N** closes the ticked ones at once (`POST /api/items/closed` with `{"runIds": [...],
-  "value": true|false}`, up to 200 run ids, one per item; it answers `{changed, skipped}`:
-  `skipped` gives the reason for items still going or ended by a release and for runs that don't
-  exist, and items already closed, or open, are in neither). **Undo**, for half a minute, reopens
-  what was just closed. Closing never
+- **Select, act, or fix in Chat.** Every waiting card (failures, failed groups, failed releases, approvals, proposals and reviews) has a tick, and **Select all** ticks them all. The sticky selection bar offers direct bulk actions (**Start N** with optional agent override, **Dismiss N**, and **Close N** via `POST /api/items/closed` with `{"runIds": [...], "value": true|false}`, up to 200 run ids, plus **Undo** for half a minute) alongside an agent/model dropdown (e.g. `Pi · agy …`, `pi-claude`, Claude Code, Codex), a **Repo access** toggle (on by default to grant the selected items' repositories and kept worktrees), quick fix presets, and a chat command box (**How to fix** / **Send to Chat**). Launching opens the Chat beside the Inbox focused on those selected items with full `pi-jobs` CLI and repo access. Closing never
   deletes: the items move to **Recent**, where a job's past failures (closed, or followed by a
   success, as below) fold into one row.
 - **Ask about it** opens a chat beside the Inbox, where it stays open across reloads; on a narrow

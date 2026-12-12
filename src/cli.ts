@@ -166,12 +166,29 @@ interface ApiClient {
   request<T>(method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", apiPath: string, body?: unknown, timeoutMs?: number): Promise<T>;
 }
 
+function resolveClientConfigPath(): string {
+  return process.env.PI_JOBS_CLIENT_CONFIG?.trim() || CLIENT_CONFIG;
+}
+
+function hasApiClientConfig(): boolean {
+  if (process.env.PI_JOBS_URL?.trim() && process.env.PI_JOBS_TOKEN?.trim()) return true;
+  const configPath = resolveClientConfigPath();
+  if (!existsSync(configPath)) return false;
+  try {
+    const parsed = JSON.parse(readFileSync(configPath, "utf8")) as { token?: unknown };
+    return typeof parsed.token === "string" && parsed.token.trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+
 function loadApiClient(): ApiClient {
   let baseUrl = process.env.PI_JOBS_URL?.trim() || "";
   let token = process.env.PI_JOBS_TOKEN?.trim() || "";
-  if ((!baseUrl || !token) && existsSync(CLIENT_CONFIG)) {
+  const configPath = resolveClientConfigPath();
+  if ((!baseUrl || !token) && existsSync(configPath)) {
     try {
-      const parsed = JSON.parse(readFileSync(CLIENT_CONFIG, "utf8")) as { url?: unknown; token?: unknown };
+      const parsed = JSON.parse(readFileSync(configPath, "utf8")) as { url?: unknown; token?: unknown };
       if (!baseUrl && typeof parsed.url === "string") baseUrl = parsed.url.trim();
       if (!token && typeof parsed.token === "string") token = parsed.token.trim();
     } catch {
@@ -350,10 +367,16 @@ async function runApiCommand(argv: string[]): Promise<number> {
     return report.ok ? 0 : 1;
   }
 
-  if (command === "jobs" && args.length === 1) {
+  if ((command === "jobs" && args.length === 1) || (command === "job" && sub === "list" && args.length === 2)) {
     const jobs = await client.request<ApiJob[]>("GET", "/api/jobs");
     if (asJson) {
-      console.log(JSON.stringify(jobs, null, 2));
+      console.log(
+        JSON.stringify(
+          jobs.map(({ webhookToken, ...safe }) => ({ ...safe, webhookEnabled: webhookToken !== null })),
+          null,
+          2,
+        ),
+      );
       return 0;
     }
     for (const j of jobs) {
@@ -654,6 +677,16 @@ async function runApiCommand(argv: string[]): Promise<number> {
       }
       return 0;
     }
+    if (sub === "log") {
+      const tailOpt = takeOption(rest, "--tail");
+      const id = parseId(rest.shift(), "runId");
+      if (rest.length > 0) throw new Error(`Unknown option(s): ${rest.join(" ")}`);
+      const tail = tailOpt ? parseId(tailOpt, "--tail") : 65_536;
+      const log = await client.request<{ text: string; done: boolean }>("GET", `/api/runs/${id}/log?tail=${tail}`);
+      if (asJson) console.log(JSON.stringify({ text: log.text, done: log.done }, null, 2));
+      else process.stdout.write(log.text.endsWith("\n") || !log.text ? log.text : `${log.text}\n`);
+      return 0;
+    }
     if (sub === "wait") {
       const timeoutOpt = takeOption(rest, "--timeout");
       const id = parseId(rest.shift(), "runId");
@@ -933,12 +966,25 @@ async function main(argv: string[]): Promise<number> {
     console.log(USAGE);
     return command ? 0 : 2;
   }
-  if (process.env.PI_JOBS_RUN_ID) {
+  const inChat = Boolean(process.env.PI_JOBS_CHAT_ID);
+  if (inChat && (command === "token" || command === "client-config" || command === "connect-local")) {
+    console.error("Token and client-config commands are not available inside Chat; propose create_token or revoke_token cards instead.");
+    return 1;
+  }
+  if (process.env.PI_JOBS_RUN_ID && !inChat) {
     if (!isReadOnlyCliInvocation(argv)) {
-      console.error("pi-jobs CLI is read-only inside a run or chat (PI_JOBS_RUN_ID is set). In Chat, propose a pi-jobs-actions card instead.");
+      console.error("pi-jobs CLI is read-only inside an unattended run (PI_JOBS_RUN_ID is set).");
       return 1;
     }
     if (command === "verify" && !sub) return verify(loadConfig().port);
+    try {
+      return await runLocalReadOnly(argv);
+    } catch (error) {
+      console.error((error as Error).message);
+      return 1;
+    }
+  }
+  if (inChat && API_COMMANDS.has(command) && !hasApiClientConfig() && isReadOnlyCliInvocation(argv) && command !== "doctor") {
     try {
       return await runLocalReadOnly(argv);
     } catch (error) {

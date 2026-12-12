@@ -62,8 +62,25 @@ function useSuggestedRepo(jobId: number | null | undefined, runId: number | null
   return repoPath;
 }
 
-/** What a chat is about, as a link: the Inbox, a job or an item. */
-function About({ jobId, runId, inbox = false }: { jobId: number | null; runId: number | null; inbox?: boolean }) {
+/** What a chat is about, as a link: selected items, the Inbox, a job or an item. */
+function About({
+  jobId,
+  runId,
+  runIds,
+  inbox = false,
+}: {
+  jobId: number | null;
+  runId: number | null;
+  runIds?: number[];
+  inbox?: boolean;
+}) {
+  if (runIds && runIds.length > 0) {
+    return (
+      <Link to={runIds.length === 1 ? `/runs/${runIds[0]}` : "/"} className="chip hover:text-bone">
+        {runIds.length === 1 ? `Selected item · run #${runIds[0]}` : `${runIds.length} selected items`}
+      </Link>
+    );
+  }
   if (inbox)
     return (
       <Link to="/" className="chip hover:text-bone">
@@ -269,7 +286,11 @@ export function ChatsPage() {
                             {dirs.length > 1 ? ` +${dirs.length - 1}` : ""}
                           </span>
                         )}
-                        {chat.inbox && " · the Inbox"}
+                        {(chat.runIds?.length ?? 0) > 0
+                          ? ` · ${chat.runIds!.length} selected item${chat.runIds!.length === 1 ? "" : "s"}`
+                          : chat.inbox
+                            ? " · the Inbox"
+                            : ""}
                         {chat.jobId !== null && ` · job #${chat.jobId}`}
                         {chat.runId !== null && ` · run #${chat.runId}`}
                       </span>
@@ -370,7 +391,7 @@ export function ChatPage() {
               <ArrowLeft aria-hidden className="size-3.5" />
               All chats
             </Link>
-            <About jobId={chat.jobId} runId={chat.runId} inbox={chat.inbox} />
+            <About jobId={chat.jobId} runId={chat.runId} runIds={chat.runIds} inbox={chat.inbox} />
             {dirs.length > 0 ? (
               dirs.map((dir) => (
                 <span key={dir} className="chip max-w-full font-mono" title={dir}>

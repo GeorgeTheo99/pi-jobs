@@ -194,6 +194,8 @@ export interface Chat {
   /** The job or item (any of its runs) the chat started from, for context; null for a general chat. */
   jobId: number | null;
   runId: number | null;
+  /** Selected items (one run id per item) a multi-item chat is focused on; empty otherwise. */
+  runIds: number[];
   /** About the Inbox: the agent sees everything waiting for the owner. */
   inbox: boolean;
   /** "manage" includes pi-jobs state & action cards; "directory" runs a normal standalone agent session. */
@@ -515,6 +517,7 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ["runs", "result_json", "TEXT"],
   ["runs", "agent_override", "INTEGER NOT NULL DEFAULT 0"],
   ["jobs", "folder", "TEXT"],
+  ["chats", "run_ids", "TEXT NOT NULL DEFAULT '[]'"],
 ];
 
 type Row = Record<string, SQLInputValue>;
@@ -624,12 +627,22 @@ function toChat(row: Row): Chat {
     }
   }
   if (allowedDirs.length === 0 && cwd !== null) allowedDirs = [cwd];
+  let runIds: number[] = [];
+  if (typeof row.run_ids === "string" && row.run_ids) {
+    try {
+      const parsed = JSON.parse(row.run_ids);
+      if (Array.isArray(parsed)) runIds = parsed.filter((id): id is number => typeof id === "number" && Number.isInteger(id) && id > 0);
+    } catch {
+      runIds = [];
+    }
+  }
   const mode: ChatMode = row.mode === "directory" || row.mode === "manage" ? row.mode : cwd !== null ? "directory" : "manage";
   return {
     id: Number(row.id),
     title: String(row.title),
     jobId: row.job_id == null ? null : Number(row.job_id),
     runId: row.run_id == null ? null : Number(row.run_id),
+    runIds,
     inbox: Boolean(row.inbox),
     mode,
     cwd: allowedDirs[0] ?? cwd,
@@ -814,6 +827,7 @@ export class Store {
     title: string;
     jobId: number | null;
     runId: number | null;
+    runIds?: number[];
     inbox?: boolean;
     mode?: ChatMode;
     cwd?: string | null;
@@ -822,18 +836,33 @@ export class Store {
     sessionId: string | null;
   }): Chat {
     const ts = now();
+    const runIds = input.runIds ?? [];
     const allowedDirs = input.allowedDirs ?? (input.cwd ? [input.cwd] : []);
     const cwd = allowedDirs[0] ?? null;
-    const mode: ChatMode = input.mode ?? (cwd !== null && input.jobId === null && input.runId === null && !input.inbox ? "directory" : "manage");
+    const mode: ChatMode =
+      input.mode ?? (cwd !== null && input.jobId === null && input.runId === null && runIds.length === 0 && !input.inbox ? "directory" : "manage");
     const result = this.db
       .prepare(
-        "INSERT INTO chats (title, job_id, run_id, inbox, mode, cwd, allowed_dirs, agent, session_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO chats (title, job_id, run_id, run_ids, inbox, mode, cwd, allowed_dirs, agent, session_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
-      .run(input.title, input.jobId, input.runId, input.inbox ? 1 : 0, mode, cwd, JSON.stringify(allowedDirs), input.agent, input.sessionId, ts, ts);
+      .run(
+        input.title,
+        input.jobId,
+        input.runId,
+        JSON.stringify(runIds),
+        input.inbox ? 1 : 0,
+        mode,
+        cwd,
+        JSON.stringify(allowedDirs),
+        input.agent,
+        input.sessionId,
+        ts,
+        ts,
+      );
     return this.getChat(Number(result.lastInsertRowid))!;
   }
 
-  updateChat(id: number, patch: { allowedDirs?: string[]; sessionId?: string | null; mode?: ChatMode }): Chat | null {
+  updateChat(id: number, patch: { allowedDirs?: string[]; sessionId?: string | null; mode?: ChatMode; agent?: AgentId }): Chat | null {
     const sets: string[] = [];
     const values: SQLInputValue[] = [];
     if (patch.allowedDirs !== undefined) {
@@ -847,6 +876,10 @@ export class Store {
     if (patch.mode !== undefined) {
       sets.push("mode = ?");
       values.push(patch.mode);
+    }
+    if (patch.agent !== undefined) {
+      sets.push("agent = ?");
+      values.push(patch.agent);
     }
     if (sets.length > 0) {
       sets.push("updated_at = ?");
@@ -1491,7 +1524,7 @@ export class Store {
     const related: RelatedChat[] = [];
     for (const chat of this.listChats(100)) {
       if (chat.mode === "directory") continue;
-      const direct = (chat.runId !== null && runIds.has(chat.runId)) || sourceChats.has(chat.id);
+      const direct = (chat.runId !== null && runIds.has(chat.runId)) || chat.runIds.some((id) => runIds.has(id)) || sourceChats.has(chat.id);
       const actions: string[] = [];
       for (const turn of this.chatTurns(chat.id)) {
         for (const action of turn.actions) {
@@ -1518,7 +1551,10 @@ export class Store {
     const related: RelatedChat[] = [];
     for (const chat of this.listChats(100)) {
       if (chat.mode === "directory") continue;
-      const direct = chat.jobId === jobId || (chat.runId !== null && runIds.has(chat.runId));
+      const direct =
+        chat.jobId === jobId ||
+        (chat.runId !== null && runIds.has(chat.runId)) ||
+        chat.runIds.some((id) => runIds.has(id));
       const actions: string[] = [];
       for (const turn of this.chatTurns(chat.id)) {
         for (const action of turn.actions) {
