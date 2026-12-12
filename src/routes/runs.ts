@@ -170,6 +170,7 @@ export function runRoutes(ctx: AppContext): Route[] {
         const body = await readJson(req);
         if (typeof body.value !== "boolean") throw new HttpError(400, "Send {\"value\": true} or {\"value\": false}");
         const at = body.value ? new Date().toISOString() : null;
+        if (mark === "closed") store.assertIndependent(run.itemId, false);
         return store.updateRun(run.id, mark === "replied" ? { repliedAt: at } : { closedAt: at });
       },
     ],
@@ -197,6 +198,15 @@ export function runRoutes(ctx: AppContext): Route[] {
     ],
     [
       "POST",
+      /^\/api\/items\/(\d+)\/batch\/(accept|split)$/,
+      async (req, [id, decision]) => {
+        const body = await readJson(req);
+        if (!Number.isInteger(body.expectedRunId)) throw new HttpError(400, "Supply the latest reviewed run id as expectedRunId");
+        return runner.decideBatch(Number(id), decision === "accept" ? "accepted" : "split", Number(body.expectedRunId));
+      },
+    ],
+    [
+      "POST",
       /^\/api\/items\/closed$/,
       async (req) => {
         // Closes (or reopens) the items of these runs at once, as Close item does for one. An item that
@@ -219,6 +229,11 @@ export function runRoutes(ctx: AppContext): Route[] {
           }
           if (seen.has(run.itemId)) continue;
           seen.add(run.itemId);
+          const batch = store.batchFor(run.itemId);
+          if (batch && (batch.id === run.itemId || batch.outcome !== "split")) {
+            skipped.push({ runId: id, reason: `Review batch #${batch.id} instead` });
+            continue;
+          }
           const target = closableWork(store.itemRuns(run.itemId));
           if ("reason" in target) {
             skipped.push({ runId: id, reason: target.reason });
@@ -340,6 +355,7 @@ export function runRoutes(ctx: AppContext): Route[] {
         runs.map((r) => ({ ...runView(r, merged.has(r.id), runner.wait(r), runner.liveStatus(r.id)), resolution: resolve(store, r, runs) })),
         store.getJob(run.jobId),
         store.succeededItems().get(run.jobId) ?? null,
+        store.batchFor(run.itemId),
       ),
       latestHandoff: latest
         ? {

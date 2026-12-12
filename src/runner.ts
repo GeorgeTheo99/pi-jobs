@@ -11,7 +11,7 @@ import { NETWORK_TIMEOUT_MS, REMOTE, baseBranch, directoryKey, git, isFetchableB
 import { Wakefulness, awakeTimeout } from "./awake.ts";
 import { headlessEnv, runInGroup, terminate, type ProcessHandle } from "./process.ts";
 import { PI_NEW_SESSION, agentOutput, buildBatchInstructions, buildPrompt, mergeStillToShip, releaseOutcome, stillToShip, type PreviousRun } from "./prompt.ts";
-import { WAITING_STATES, autoReleaseBlocker, closableWork, listItems, type Wait } from "./items.ts";
+import { WAITING_STATES, autoReleaseBlocker, listItems, type Wait } from "./items.ts";
 import { explicitVerdict, extractFailureReason, summarizePayload } from "./report.ts";
 import {
   NON_RETRYABLE_FAILURES,
@@ -24,7 +24,7 @@ import {
   type RunPhase,
   type StructuredRunResult,
 } from "./result.ts";
-import { ACTIVE_STATUSES, INTERRUPTED, NON_WORK_MODES, RELEASE_MODES, WAITING_STATUSES, type Job, type JobInput, type Run, type RunMode, type RunStatus, type Store, type Trigger } from "./store.ts";
+import { ACTIVE_STATUSES, BatchRefusedError, INTERRUPTED, NON_WORK_MODES, RELEASE_MODES, WAITING_STATUSES, type Job, type JobInput, type Run, type RunMode, type RunStatus, type Store, type Trigger } from "./store.ts";
 import { LiveTracker, StreamParser, type LiveStatus } from "./stream.ts";
 import { WATCH_TIMEOUT_MS, executeWatchCommand, parseWatchOutput, type WatchResult } from "./watch.ts";
 
@@ -61,8 +61,7 @@ export class JobPausedError extends Error {}
 export class ReleaseRefusedError extends Error {}
 /** Command jobs' runs can't be followed up: there is no agent or result to continue. */
 export class FollowUpRefusedError extends Error {}
-/** Why two or more items can't be combined into a single batch run right now. */
-export class BatchRefusedError extends Error {}
+export { BatchRefusedError } from "./store.ts";
 /** A run's agent is no longer in Settings: retrying can't help. */
 class AgentMissingError extends Error {}
 
@@ -359,6 +358,10 @@ export class Runner extends EventEmitter<RunnerEvents> {
    * Queues a release of the item's newest result using the job's release instructions.
    */
   async release(of: Run, { auto = false, expectedHead, requestedBy }: { auto?: boolean; expectedHead?: string; requestedBy?: string } = {}): Promise<Run> {
+    this.store.assertIndependent(of.itemId);
+    if (this.store.batchFor(of.itemId)?.id === of.itemId && (auto || !expectedHead)) {
+      throw new ReleaseRefusedError("Review coverage of every batch member and confirm the exact commit before releasing");
+    }
     const job = this.store.getJob(of.jobId);
     if (job?.kind === "command") throw new ReleaseRefusedError("A command job's runs have nothing to release");
     if (!job?.releaseInstructions) throw new ReleaseRefusedError("This job has no release instructions");
@@ -453,6 +456,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
   setWaitingAgent(runId: number, explicitAgent: string | null): Run | null {
     const run = this.store.getRun(runId);
     if (run?.status !== "awaiting_approval") return null;
+    this.store.assertIndependent(run.itemId);
     const job = this.store.getJob(run.jobId);
     if (!job || job.kind === "command" || run.mode === "command") {
       throw new FollowUpRefusedError("Command jobs don't use an agent");
@@ -470,6 +474,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
   approve(runId: number, requestedBy?: string, instructions?: string | null, explicitAgent?: string | null): Run | null {
     const run = this.store.getRun(runId);
     if (run?.status !== "awaiting_approval") return null;
+    this.store.assertIndependent(run.itemId);
     const job = this.store.getJob(run.jobId);
     if (!job?.enabled) throw new JobPausedError("Job is paused; resume it to approve its runs");
     // Cancel any read-only proposal pass still running for this item so the approved run starts cleanly.
@@ -505,6 +510,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
   propose(runId: number, explicitAgent?: string | null, instructions?: string | null): Run | null {
     let run = this.store.getRun(runId);
     if (run?.status !== "awaiting_approval") return null;
+    this.store.assertIndependent(run.itemId);
     const job = this.store.getJob(run.jobId);
     if (!job || job.kind === "command" || run.mode === "command") {
       throw new FollowUpRefusedError("Command jobs don't have an agent to write a proposal");
@@ -528,8 +534,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
   }
 
   /**
-   * Combines two or more agent items from the same repository and base branch into one worktree run on
-   * the primary item, settling the bundled sibling items so everything runs in one branch, check, and release.
+   * Queue a dedicated combined item. Originals remain untouched unless accepted or released.
    */
   batchItems(
     runIds: number[],
@@ -540,145 +545,72 @@ export class Runner extends EventEmitter<RunnerEvents> {
       sourceChatId,
     }: { instructions?: string | null; agent?: string | null; requestedBy?: string; sourceChatId?: number } = {},
   ): { run: Run; primaryItemId: number; bundledItemIds: number[] } {
-    const entries: { itemId: number; job: Job; runs: Run[]; awaiting: Run | null; withChanges: Run | null }[] = [];
-    const seen = new Set<number>();
-    for (const id of runIds) {
-      const run = this.store.getRun(id);
-      if (!run) throw new BatchRefusedError(`Run #${id} not found`);
-      if (seen.has(run.itemId)) continue;
-      seen.add(run.itemId);
-      const job = this.store.getJob(run.jobId);
-      if (!job) throw new BatchRefusedError(`Job #${run.jobId} for run #${id} no longer exists`);
-      if (job.kind === "command" || run.mode === "command") {
-        throw new BatchRefusedError(`Run #${id} belongs to command job "${job.name}", which doesn't use worktrees`);
-      }
-      const runs = this.store.itemRuns(run.itemId);
-      if (runs.some((r) => (r.status === "queued" || r.status === "running") && r.mode !== "propose")) {
-        throw new BatchRefusedError(`Item #${run.itemId} already has a run in progress`);
-      }
-      const latestWork = runs.filter((r) => !NON_WORK_MODES.includes(r.mode)).at(-1) ?? runs.at(-1)!;
-      if (RELEASE_MODES.includes(latestWork.mode) && latestWork.status !== "canceled") {
-        throw new BatchRefusedError(
-          latestWork.status === "succeeded"
-            ? `Item #${run.itemId} is already released`
-            : `Item #${run.itemId} has an unfinished release (#${latestWork.id}); check or settle its release first`,
-        );
-      }
-      const awaiting = runs.find((r) => r.status === "awaiting_approval") ?? null;
-      const withChanges = [...runs].reverse().find((r) => Boolean(r.branch) && (r.commits ?? 0) > 0) ?? null;
-      entries.push({ itemId: run.itemId, job, runs, awaiting, withChanges });
-    }
-    if (entries.length < 2) {
-      throw new BatchRefusedError("Select at least two distinct items to combine into one batch run");
-    }
-    const repoKey = directoryKey(entries[0]!.job.repoPath);
-    const branchKey = baseBranch(entries[0]!.job.baseRef);
-    for (const entry of entries.slice(1)) {
-      if (directoryKey(entry.job.repoPath) !== repoKey) {
-        throw new BatchRefusedError("Combined batch runs require items from the same repository");
-      }
-      if (baseBranch(entry.job.baseRef) !== branchKey) {
-        throw new BatchRefusedError(`Items use different base branches (${entries[0]!.job.baseRef} vs ${entry.job.baseRef})`);
-      }
-    }
-    // Prefer an item that already left commits on a branch so the combined run builds straight on top of them.
-    const primary = entries.find((e) => e.withChanges !== null) ?? entries[0]!;
-    if (!primary.job.enabled) {
-      throw new JobPausedError(`Job "${primary.job.name}" is paused; resume it to combine and start its items`);
-    }
-    if (this.store.countRuns(primary.job.id, WAITING_STATUSES) >= MAX_QUEUED_PER_JOB && primary.awaiting === null) {
-      throw new QueueFullError(`Job already has ${MAX_QUEUED_PER_JOB} runs waiting to start`);
-    }
-
-    const siblings = entries.filter((e) => e.itemId !== primary.itemId);
-    for (const entry of entries) {
-      for (const r of entry.runs) {
-        if (r.mode === "propose" && (r.status === "queued" || r.status === "running")) {
-          this.cancel(r.id);
+    const started = this.store.transaction(() => {
+      const entries = runIds.map((id) => {
+        const run = this.store.getRun(id);
+        if (!run) throw new BatchRefusedError(`Run #${id} not found`);
+        this.store.assertIndependent(run.itemId, false);
+        const runs = this.store.itemRuns(run.itemId);
+        const work = runs.filter((r) => !NON_WORK_MODES.includes(r.mode)).at(-1);
+        if (!work || work.mode !== "change" || work.closedAt || work.status === "canceled" || runs.some((r) => RELEASE_MODES.includes(r.mode))) {
+          throw new BatchRefusedError(`Select open change items without release attempts (item #${run.itemId})`);
         }
+        if (runs.some((r) => r.status === "running" || r.status === "queued") ||
+            (run.id !== runs.at(-1)!.id && !(work.status === "awaiting_approval" && work.id === id))) {
+          throw new BatchRefusedError(`Item #${run.itemId} changed or is busy; refresh and select again`);
+        }
+        return { work, runs };
+      });
+      const members = entries.map((entry) => entry.work);
+      if (members.length < 2 || new Set(members.map((r) => r.itemId)).size !== members.length) {
+        throw new BatchRefusedError("Select at least two distinct items (no duplicates)");
       }
-    }
-
-    const combinedInstructions = buildBatchInstructions({
-      ownerNote: instructions,
-      primaryItemId: primary.itemId,
-      isFollowUp: primary.awaiting === null,
-      bundled: siblings.map((s) => {
-        const latest = s.runs.at(-1)!;
-        const prior =
-          [...s.runs]
-            .reverse()
-            .find((r) => (r.summary && r.summary.trim()) || r.error) ?? null;
-        return {
-          itemId: s.itemId,
-          latestRunId: latest.id,
-          jobName: s.job.name,
-          payload: s.runs[0]!.payload,
-          priorNote: prior ? (prior.summary?.trim() || prior.error) : null,
-          branchWithCommits: s.withChanges?.branch ?? null,
-        };
-      }),
+      const first = members[0]!;
+      if (members.some((r) => r.jobId !== first.jobId)) {
+        throw new BatchRefusedError("Use items from one job in the same repository so every member has the same check and release policy");
+      }
+      const job = this.store.getJob(first.jobId);
+      if (!job?.enabled) throw new JobPausedError("Resume this job before combining items");
+      if (!members.some((r) => r.status === "awaiting_approval") && this.store.countRuns(job.id, WAITING_STATUSES) >= MAX_QUEUED_PER_JOB) {
+        throw new QueueFullError(`Job already has ${MAX_QUEUED_PER_JOB} runs waiting to start`);
+      }
+      const combined = buildBatchInstructions({
+        ownerNote: instructions,
+        bundled: entries.map(({ work, runs }) => {
+          const prior = runs.findLast((r) => r.summary?.trim() || r.error);
+          return {
+            itemId: work.itemId, latestRunId: runs.at(-1)!.id, jobName: job.name, payload: work.payload,
+            priorNote: prior?.summary?.trim() || prior?.error || null,
+            branchWithCommits: runs.findLast((r) => r.branch && (r.commits ?? 0) > 0)?.branch ?? null,
+          };
+        }),
+      });
+      const override = explicitAgent === undefined ? (first.agentOverride ? first.agent : null) : explicitAgent;
+      const agent = override ?? job.agent ?? this.store.getSettings().defaultAgent;
+      const created = this.store.createRun(job.id, "manual", agent, first.payload, "queued", "change", { agentOverride: !!override });
+      this.store.linkBatch(created.id, members);
+      return this.store.updateRun(created.id, { instructions: combined, requestedBy: requestedBy ?? null, sourceChatId: sourceChatId ?? null });
     });
-
-    const defaultAgent = primary.job.agent ?? this.store.getSettings().defaultAgent;
-    let started: Run;
-    if (primary.awaiting) {
-      const agentPatch =
-        explicitAgent !== undefined
-          ? { agent: explicitAgent ?? defaultAgent, agentOverride: explicitAgent !== null }
-          : {};
-      started = this.store.updateRun(primary.awaiting.id, {
-        status: "queued",
-        requestedBy: requestedBy ?? null,
-        instructions: combinedInstructions,
-        ...(sourceChatId !== undefined ? { sourceChatId } : {}),
-        ...agentPatch,
-      });
-      const agentTag = started.agentOverride ? ` (agent: ${started.agent})` : "";
-      this.note(
-        started.id,
-        `${requestedBy ? `Approved by ${requestedBy}` : "Approved"}${agentTag} as combined batch with item(s) ${siblings.map((s) => `#${s.itemId}`).join(", ")}; queued`,
-      );
-    } else {
-      const previous = primary.runs.at(-1)!;
-      const agentOverride = explicitAgent === undefined ? Boolean(previous.agentOverride) : explicitAgent !== null;
-      const agent = explicitAgent === undefined ? (previous.agentOverride ? previous.agent : defaultAgent) : (explicitAgent ?? defaultAgent);
-      const created = this.store.createFollowUp(previous, agent, combinedInstructions, "change", agentOverride);
-      started = this.store.updateRun(created.id, {
-        requestedBy: requestedBy ?? null,
-        ...(sourceChatId !== undefined ? { sourceChatId } : {}),
-      });
-      this.note(
-        started.id,
-        `Queued (combined batch follow-up on run #${previous.id} folding in item(s) ${siblings.map((s) => `#${s.itemId}`).join(", ")}, agent: ${agent})`,
-      );
-    }
-
-    const settledAt = new Date().toISOString();
-    const summaryText = `Bundled into combined run #${started.id} (item #${primary.itemId}).`;
-    for (const sibling of siblings) {
-      if (sibling.awaiting) {
-        this.store.updateRun(sibling.awaiting.id, {
-          status: "canceled",
-          summary: summaryText,
-          finishedAt: settledAt,
-          ...(sourceChatId !== undefined ? { sourceChatId } : {}),
-        });
-        this.note(sibling.awaiting.id, summaryText);
-      } else {
-        const target = closableWork(this.store.itemRuns(sibling.itemId));
-        const work = "work" in target ? target.work : sibling.runs.at(-1)!;
-        this.store.updateRun(work.id, { closedAt: settledAt });
-        this.note(work.id, `${summaryText} Marked closed.`);
-      }
-    }
-
+    const bundledItemIds = this.store.batchFor(started.id)!.members.map((m) => m.itemId);
+    this.note(started.id, `Combined items ${bundledItemIds.join(", ")}; manual review required`);
     this.pump();
-    return {
-      run: this.store.getRun(started.id)!,
-      primaryItemId: primary.itemId,
-      bundledItemIds: siblings.map((s) => s.itemId),
-    };
+    return { run: this.store.getRun(started.id)!, primaryItemId: started.id, bundledItemIds };
+  }
+
+  decideBatch(id: number, decision: "accepted" | "split", expectedRunId: number) {
+    return this.store.transaction(() => {
+      const batch = this.store.batchFor(id);
+      if (batch?.id !== id || batch.outcome !== "active") throw new BatchRefusedError("Select an active batch");
+      const runs = this.store.itemRuns(id);
+      const work = runs.findLast((r) => !NON_WORK_MODES.includes(r.mode))!;
+      if (runs.at(-1)!.id !== expectedRunId || runs.some((r) => ACTIVE_STATUSES.includes(r.status))) {
+        throw new BatchRefusedError("The batch changed or is busy; review its latest result first");
+      }
+      if (runs.some((r) => RELEASE_MODES.includes(r.mode))) throw new BatchRefusedError("Reconcile this release first; it may already be out");
+      if (decision === "accepted" && work.status !== "succeeded") throw new BatchRefusedError("Only successful work can be accepted");
+      this.store.settleBatch(batch, work, decision);
+      return this.store.batchFor(id)!;
+    });
   }
 
   /**
@@ -889,6 +821,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     const run = this.store.getRun(runId);
     if (!run) return null;
     if (run.status === "awaiting_approval") {
+      this.store.assertIndependent(run.itemId);
       for (const sibling of this.store.itemRuns(run.itemId)) {
         if (sibling.mode === "propose" && (sibling.status === "queued" || sibling.status === "running")) {
           this.cancel(sibling.id);
@@ -1875,6 +1808,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
    * proposal or a triage note waiting for the owner).
    */
   private async autoRelease(job: Job, run: Run): Promise<void> {
+    if (this.store.batchFor(run.itemId)?.id === run.itemId) return;
     if (!job.autoRelease || !job.enabled || !job.releaseInstructions) return;
     const blocker = autoReleaseBlocker(job, run);
     if (blocker) {

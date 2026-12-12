@@ -320,7 +320,7 @@ When a lot is waiting:
 - **Select, multi-triage, combine, or act.** Every waiting card (failures, failed groups, failed releases, approvals, proposals and reviews) has a tick, **Select all** ticks them all, and per-repository quick-select pills (e.g. `my-ai · 3`, plus `+N more in <repo>` once an item is ticked) select a repository's waiting items in one click. Type an optional natural-language note, choose an agent/model (`Pi · agy …`, `pi-claude`, Claude Code, Codex), and pick how to proceed:
   - **Triage** opens a read-only multi-item triage beside the Inbox (`intent: "triage"`): the agent inspects the selected items, logs and repository files without mutating anything, spots duplicates or overlapping changes in the same repo, incorporates your note, and proposes ready-to-apply Action Cards (`batch_items`, `approve_run` with notes, `propose_run`, `follow_up`, `cancel_run`, `close_items`).
   - **Action** opens a direct execution session beside the Inbox (`intent: "action"`): the agent carries out your note immediately across the selected items via `pi-jobs` CLI and granted repository/worktree access.
-  - **Direct batch actions** in the bar act without a chat turn: **Combine N** (`POST /api/items/batch` / `pi-jobs item batch`) folds 2+ same-repository items and your note into a single worktree run (one branch, one check, one release) while settling the bundled siblings; **Start N** approves waiting runs with your note and model override; **Dismiss N** cancels waiting runs; and **Close N** (`POST /api/items/closed`, with 30s **Undo**) moves finished items to **Recent**, where a job's past failures fold into one row.
+  - **Direct batch actions** in the bar act without a chat turn: **Combine N** (`POST /api/items/batch` / `pi-jobs item batch`) holds 2+ open items of one job for a combined worktree run (one branch, one check, manual review); **Start N** approves waiting runs with your note and model override; **Dismiss N** cancels waiting runs; and **Close N** (`POST /api/items/closed`, with 30s **Undo**) moves finished items to **Recent**, where a job's past failures fold into one row.
 - **Ask about it** opens a chat beside the Inbox, where it stays open across reloads; on a narrow
   screen it opens over the Inbox, and Escape closes it. Either way it continues the same chat. Its
   agent sees the items waiting for you (the oldest 100 when more are waiting: state, verdict,
@@ -550,6 +550,22 @@ approval keep waiting.
 | `PI_JOBS_ALLOWED_HOSTS` | (none; comma-separated extra host names) |
 | `PI_JOBS_REPO_ROOTS` | `~/local_code` (`:`-separated directories whose child checkouts remote clients can match) |
 
+## Recoverable batches
+
+**Combine** creates a separate review item, leaving each original branch and history intact. Only open items of the same job without release attempts are eligible. Wait for in-progress proposals to finish first. The batch page links the originals. No batch auto-releases: review coverage of each member and the exact commit before releasing.
+
+- Continue failed work with a follow-up, or **Split batch** to restore the original items and keep the combined commits for inspection. CLI: `pi-jobs item split <latestBatchRunId>`.
+- **Accept without release** resolves the items without deploying. CLI: `pi-jobs item accept <latestBatchRunId>`. Only a successful result can be accepted.
+- After a release attempt, reconcile the release instead of splitting. A partial or uncertain release keeps the originals together until the release is confirmed complete. Finish or split active batches before downgrading.
+
+## Local startup diagnostics (macOS)
+
+`pi-jobs doctor --local [--json]` checks the on-disk LaunchAgent independently of the live API, compares loaded settings and revisions, and exits nonzero on failed checks. Missing revision evidence is reported as unknown. Set `PI_JOBS_LOCAL_PROXY_URL` to an optional loopback proxy base URL. Plain `pi-jobs doctor` checks the configured server, agents and jobs.
+
+The installer validates startup configuration before replacing it and keeps a private `.plist.last-good` copy beside the LaunchAgent. If settings can't be recovered, inspect the file and backup rather than deleting custom settings. Configuration rollback does not roll back code or the database.
+
+Optional independent alerting: from the installed checkout, run `node src/monitor.ts install` once. A separate login agent checks at login and every five minutes while awake, notifying on failure and recovery. It never repairs or restarts the server. To remove it, boot out `gui/$(id -u)/com.local.pi-jobs-monitor` with `launchctl bootout` and remove only its `~/Library/LaunchAgents/com.local.pi-jobs-monitor.plist` file.
+
 ## Development
 
 Node 24+ runs the TypeScript server directly; there is no server build step. The UI is React 19,
@@ -561,6 +577,6 @@ Vite and Tailwind 4 in a dark navy and amber theme.
 | `npm --prefix ui run dev` | Vite dev server, proxying `/api` to :8790 |
 | `npm run check` | Typecheck, server tests, UI lint and tests, UI build |
 
-Not built yet: releasing several items as one batch. Merging and pushing happen only
+Merging and pushing happen only
 in a release, which you start (or a job's Release automatically), on purpose: pushing a base
 branch deploys some apps.

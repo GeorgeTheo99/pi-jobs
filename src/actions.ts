@@ -360,11 +360,13 @@ function batchTargets(args: Record<string, unknown>, store: Store) {
       throw new ActionError(`Run #${run.id} belongs to command ${label(job)}, which can't be combined into a worktree batch`);
     }
     const runs = store.itemRuns(run.itemId);
-    if (runs.some((r) => (r.status === "queued" || r.status === "running") && r.mode !== "propose")) {
+    const batch = store.batchFor(run.itemId);
+    if (batch && (batch.id === run.itemId || batch.outcome !== "split")) throw new ActionError(`Review batch #${batch.id} instead`);
+    if (runs.some((r) => r.status === "queued" || r.status === "running")) {
       throw new ActionError(`Run #${run.id}'s item already has a run in progress`);
     }
     const latestWork = runs.filter((r) => !NON_WORK_MODES.includes(r.mode)).at(-1) ?? runs.at(-1)!;
-    if (RELEASE_MODES.includes(latestWork.mode) && latestWork.status !== "canceled") {
+    if (runs.some((r) => RELEASE_MODES.includes(r.mode)) || latestWork.closedAt || latestWork.status === "canceled") {
       throw new ActionError(`Run #${run.id}'s item is already in or past release`);
     }
     const withChanges = runs.some((r) => Boolean(r.branch) && (r.commits ?? 0) > 0);
@@ -377,11 +379,12 @@ function batchTargets(args: Record<string, unknown>, store: Store) {
     if (directoryKey(entry.job.repoPath) !== repoKey) {
       throw new ActionError("batch_items requires items from the same repository");
     }
+    if (entry.job.id !== entries[0]!.job.id) throw new ActionError("Combine items from one job so check and release policies match");
     if (baseBranch(entry.job.baseRef) !== branchKey) {
       throw new ActionError(`batch_items requires the same base branch (${entries[0]!.job.baseRef} vs ${entry.job.baseRef})`);
     }
   }
-  const primary = entries.find((e) => e.withChanges) ?? entries[0]!;
+  const primary = entries[0]!;
   if (!primary.job.enabled) throw new ActionError(`${label(primary.job)} is paused; resume it first`);
   let note: string | undefined;
   if (args.instructions !== undefined && args.instructions !== null) {
@@ -845,7 +848,7 @@ const DEFINITIONS: Record<string, Definition> = {
     },
   },
   batch_items: {
-    help: `batch_items {"runIds": [primaryRunId, ...otherRunIds], "instructions"?, "agent"?}: combine 2+ items from the same repository into one worktree run (one branch, check, and release) and settle the bundled siblings.`,
+    help: `batch_items {"runIds": [primaryRunId, ...otherRunIds], "instructions"?, "agent"?}: hold 2+ open items of one job for one combined worktree run and manual review.`,
     plan(args, store) {
       const { entries, primary, note, agent } = batchTargets(args, store);
       const repoLabel = path.basename(primary.job.repoPath) || primary.job.repoPath;
@@ -868,7 +871,7 @@ const DEFINITIONS: Record<string, Definition> = {
         ...(note ? [{ field: "instructions", before: null, after: note }] : []),
       ];
       return {
-        title: `Combine ${plural(entries.length, "item")} in ${repoLabel} into one run on item #${primary.itemId}${agent ? ` with ${agent}` : ""}`,
+        title: `Combine ${plural(entries.length, "item")} in ${repoLabel} into a new batch for manual review${agent ? ` with ${agent}` : ""}`,
         changes,
         risky: false,
         basis: createHash("sha256")

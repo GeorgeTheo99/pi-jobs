@@ -509,7 +509,7 @@ export function buildChatPrompt({ chat, turn, earlier, state, resumed, intent = 
     if (selectedIds.length > 0) {
       lines.push(
         "",
-        `Selected Inbox items: the owner explicitly selected ${selectedIds.length} item${selectedIds.length === 1 ? "" : "s"} (detailed in "selectedItems" below). Focus on these selected items first: inspect their payloads, existing proposals/reports, failure summaries and repositories. When 2+ selected items belong to the same repository and overlap, duplicate each other, or fit cleanly into one branch/check/release cycle, prefer combining them with \`batch_items\` (or \`pi-jobs item batch\`) so they run together in one worktree instead of colliding across separate runs.`,
+        `Selected Inbox items: the owner explicitly selected ${selectedIds.length} item${selectedIds.length === 1 ? "" : "s"} (detailed in "selectedItems" below). Focus on these selected items first: inspect their payloads, existing proposals/reports, failure summaries and repositories. When 2+ selected items belong to the same job and overlap, duplicate each other, or fit cleanly into one branch/check/release cycle, prefer combining them with \`batch_items\` (or \`pi-jobs item batch\`) so they run together in one worktree instead of colliding across separate runs.`,
       );
       if (isTriage) {
         lines.push(
@@ -519,7 +519,7 @@ export function buildChatPrompt({ chat, turn, earlier, state, resumed, intent = 
       } else if (isAction) {
         lines.push(
           "",
-          `Multi-item action mode: the owner clicked Action to carry out their note above across the selected items directly. Execute the appropriate \`pi-jobs\` CLI commands right now (\`pi-jobs item batch <primaryRunId> <otherRunIds...> --note '...'\` to combine same-repo items into one worktree run, \`pi-jobs run approve <id> --note '...'\`, \`pi-jobs run cancel <id>\` for dismissed waiting runs, \`pi-jobs item close <id...>\` for finished duplicates/noise, \`pi-jobs run follow-up <id> '...'\`, and direct repo/worktree fixes when granted and needed), then summarize concisely what you executed. Keep \`release\` and \`delete_job\` as proposed \`\`\`${ACTIONS_FENCE} cards unless the owner explicitly asked to release.`,
+          `Multi-item action mode: the owner clicked Action to carry out their note above across the selected items directly. Execute the appropriate \`pi-jobs\` CLI commands right now (\`pi-jobs item batch <primaryRunId> <otherRunIds...> --note '...'\` to combine items of the same job into one worktree run for review, \`pi-jobs run approve <id> --note '...'\`, \`pi-jobs run cancel <id>\` for dismissed waiting runs, \`pi-jobs item close <id...>\` for finished duplicates/noise, \`pi-jobs run follow-up <id> '...'\`, and direct repo/worktree fixes when granted and needed), then summarize concisely what you executed. Keep \`release\` and \`delete_job\` as proposed \`\`\`${ACTIONS_FENCE} cards unless the owner explicitly asked to release.`,
         );
       }
     }

@@ -135,6 +135,7 @@ export function InboxPage() {
     for (const item of selectedItems) {
       const job = jobs.get(item.root.jobId);
       const run = itemRun(item);
+      if (item.root.jobId !== selectedItems[0].root.jobId || (item.batch && (item.batch.id === item.id || item.batch.outcome !== "split"))) return false;
       if (!job || job.kind === "command" || job.enabled === false || run.mode === "command" || isReleaseMode(item.latestWork.mode)) {
         return false;
       }

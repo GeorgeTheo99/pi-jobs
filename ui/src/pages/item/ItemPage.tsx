@@ -64,7 +64,10 @@ export function ItemPage() {
   if (!run || !item) return <Skeleton rows={4} />;
 
   const activeRun = item.runs.find((r) => isActive(r.status) && r.status !== "awaiting_approval") ?? null;
-  const waiting = item.runs.find((r) => r.status === "awaiting_approval") ?? null;
+  const batch = item.batch;
+  const inBatch = !!batch && (batch.id === item.id || batch.outcome !== "split");
+  const held = inBatch && (batch.id !== item.id || batch.outcome !== "active");
+  const waiting = held ? null : item.runs.find((r) => r.status === "awaiting_approval") ?? null;
   const itemFinished = !item.runs.some((r) => isActive(r.status));
   let replyIndex = -1;
   item.runs.forEach((r, index) => {
@@ -160,7 +163,7 @@ export function ItemPage() {
                 {runningAgain ? "Starting…" : "Run again"}
               </button>
             )}
-            {itemFinished && item.state !== "merged" && item.state !== "released" && item.state !== "partial" && (
+            {!inBatch && itemFinished && item.state !== "merged" && item.state !== "released" && item.state !== "partial" && (
               <button
                 type="button"
                 className="btn btn-ghost"
@@ -182,6 +185,31 @@ export function ItemPage() {
       {rootDelay && (
         <section aria-label="Schedule delay" className="rounded-[10px] border border-amber/40 bg-amber/10 px-3.5 py-2.5 text-[13px] text-amber">
           {rootDelay}
+        </section>
+      )}
+
+      {batch && (
+        <section aria-label="Batch membership" className="grid gap-2 text-[13px]">
+          <p>
+            <Link className="font-semibold text-amber hover:underline" to={`/runs/${batch.id}`}>Batch #{batch.id}</Link>
+            {` (${batch.outcome}) · Items: `}
+            {batch.members.map(({ itemId }) => (
+              <Link key={itemId} to={`/runs/${itemId}`} className="mr-2 text-amber hover:underline">#{itemId}</Link>
+            ))}
+          </p>
+          {!held && batch.id === item.id && itemFinished && !item.runs.some((r) => r.mode === "release") && (
+            <>
+              <p>Review every member before releasing. Splitting restores the originals and keeps the combined branch.</p>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className="btn btn-ghost" onClick={() => void act(() => api.decideBatch(item.id, item.latest.id, "split"))}>Split batch</button>
+                {item.latestWork.status === "succeeded" && (
+                  <button type="button" className="btn btn-ghost" onClick={() => {
+                    if (window.confirm("Resolve all members without releasing the combined branch?")) void act(() => api.decideBatch(item.id, item.latest.id, "accept"));
+                  }}>Accept without release</button>
+                )}
+              </div>
+            </>
+          )}
         </section>
       )}
 
@@ -362,7 +390,7 @@ export function ItemPage() {
         />
       )}
 
-      {!waiting && (
+      {!held && !waiting && (
         <section aria-label="Conversation" className="grid gap-7">
           {item.runs.map((r) => (
             <Turn key={r.id} run={r} selected={r.id === run.id} latest={r.id === item.latest.id} />
@@ -397,7 +425,7 @@ export function ItemPage() {
         />
       )}
 
-      {!waiting && (
+      {!held && !waiting && (
         hasResumableWorktree ? (
           <Composer key={`composer-${item.root.id}`} item={item} job={job} busy={activeRun} onStarted={() => void poll.refresh()} />
         ) : (

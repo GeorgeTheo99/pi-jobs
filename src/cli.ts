@@ -20,7 +20,8 @@ import type { WatchResult } from "./watch.ts";
 export const CLIENT_CONFIG = path.join(os.homedir(), ".config", "pi-jobs", "client.json");
 
 const USAGE = `Usage:
-  pi-jobs doctor [--json]                         Check LaunchAgent, server health, agents, jobs & failing items
+  pi-jobs doctor [--json]                         Check server health, agents, jobs & failing items
+  pi-jobs doctor --local [--json]                 Check local LaunchAgent, API, optional proxy and revisions
   pi-jobs verify                                  Read-only check: LaunchAgent loaded and /api/health answers
 
   pi-jobs jobs [--json]                           List all jobs with schedule/watch status and warnings
@@ -40,6 +41,7 @@ const USAGE = `Usage:
   pi-jobs items [--waiting] [--job <id>] [--limit <n>] [--json]
   pi-jobs item get <runId> [--json]
   pi-jobs item batch <runId...> [--note '<text>'] [--agent '<agent>'] [--wait] [--json]
+  pi-jobs item split|accept <latestBatchRunId> [--json]
   pi-jobs item close <runId...> [--json]
   pi-jobs item reopen <runId...> [--json]
 
@@ -633,6 +635,13 @@ async function runApiCommand(argv: string[]): Promise<number> {
       }
       return 0;
     }
+    if ((sub === "split" || sub === "accept") && args.length === 3) {
+      const expectedRunId = parseId(args[2]!, "latestBatchRunId");
+      const run = await client.request<ApiRun>("GET", `/api/runs/${expectedRunId}`);
+      const batch = await client.request<{ id: number; outcome: string }>("POST", `/api/items/${run.itemId}/batch/${sub}`, { expectedRunId });
+      console.log(asJson ? JSON.stringify(batch, null, 2) : `Batch #${batch.id}: ${batch.outcome}`);
+      return 0;
+    }
     if (sub === "batch") {
       const rest = args.slice(2);
       const wait = takeFlag(rest, "--wait");
@@ -1008,6 +1017,22 @@ async function main(argv: string[]): Promise<number> {
   if (!command || command === "--help" || command === "-h" || command === "help") {
     console.log(USAGE);
     return command ? 0 : 2;
+  }
+  if (command === "doctor" && argv.includes("--local")) {
+    const args = argv.slice(1);
+    const asJson = takeFlag(args, "--json");
+    if (args.length !== 1 || args[0] !== "--local") {
+      console.error("Usage: pi-jobs doctor --local [--json]");
+      return 2;
+    }
+    const { localDoctor } = await import("./local-doctor.ts");
+    const report = await localDoctor(resolveClientConfigPath());
+    if (asJson) console.log(JSON.stringify(report, null, 2));
+    else {
+      for (const check of report.checks) console.log(`${check.ok ? "✓" : "✗"} ${check.name}: ${check.message}`);
+      for (const [name, revision] of Object.entries(report.revisions)) console.log(`${name}: ${revision}`);
+    }
+    return report.ok ? 0 : 1;
   }
   const inChat = Boolean(process.env.PI_JOBS_CHAT_ID);
   if (inChat && (command === "token" || command === "client-config" || command === "connect-local")) {

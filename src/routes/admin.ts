@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { checkoutRevision } from "../local-doctor.ts";
 import { cronError, nextRuns } from "../scheduler.ts";
 import { listDirectory, listRepos, resolveCheckout } from "../repos.ts";
 import { HttpError, readJson } from "../http.ts";
@@ -10,11 +12,15 @@ import type { AppContext, Route } from "./context.ts";
 export const API_VERSION = 1;
 const PACKAGE_VERSION = (JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string }).version;
 
+// A package update can move HEAD while the previous process is still serving requests.
+const revision = checkoutRevision(fileURLToPath(new URL("../../", import.meta.url))) ?? "unknown";
+
 export function adminRoutes(ctx: AppContext): Route[] {
   const { config, store, runner, sessions, checkouts, settingsView } = ctx;
   return [
     ["GET", /^\/api\/health$/, async () => ({ ok: true, apiVersion: API_VERSION, version: PACKAGE_VERSION, settlesInMs: runner.settlesInMs() })],
-    ["GET", /^\/api\/doctor$/, async () => runner.doctor()],
+    ["GET", /^\/api\/doctor$/, async (_, __, url) =>
+      url.searchParams.get("revision") === "1" ? { revision } : { ...await runner.doctor(), revision }],
     ["GET", /^\/api\/session$/, async (req) => ({ token: sessions.get(req) })],
     ["GET", /^\/api\/tokens$/, async () => store.listTokens()],
     [

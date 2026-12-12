@@ -382,6 +382,17 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 CREATE INDEX IF NOT EXISTS runs_by_job ON runs(job_id, id DESC);
 CREATE INDEX IF NOT EXISTS runs_by_status ON runs(status);
+CREATE TABLE IF NOT EXISTS batch_members (
+  batch_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  member_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  work_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  original_head TEXT,
+  outcome TEXT NOT NULL DEFAULT 'active',
+  resolved_by INTEGER REFERENCES runs(id) ON DELETE CASCADE,
+  PRIMARY KEY(batch_id, member_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS active_batch ON batch_members(member_id) WHERE outcome = 'active';
+CREATE INDEX IF NOT EXISTS member_history ON batch_members(member_id, batch_id DESC);
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -754,6 +765,15 @@ function toRun(row: Row): Run {
     startedAt: row.started_at as string | null,
     finishedAt: row.finished_at as string | null,
   };
+}
+
+export class BatchRefusedError extends Error {}
+
+export interface Batch {
+  id: number;
+  outcome: "active" | "accepted" | "released" | "split";
+  resolvedBy: number | null;
+  members: { itemId: number; workId: number; originalHead: string | null }[];
 }
 
 export class Store {
@@ -1181,7 +1201,53 @@ export class Store {
       .run(jobId, itemId, runId, now());
   }
 
+  /** Original items are held, not rewritten. The combined item owns its own branch and session. */
+  linkBatch(id: number, members: Run[]): void {
+    const link = this.db.prepare("INSERT INTO batch_members(batch_id, member_id, work_id, original_head) VALUES (?, ?, ?, ?)");
+    for (const run of members) link.run(id, run.itemId, run.id, run.headCommit);
+  }
+
+  batchFor(itemId: number): Batch | null {
+    const rows = this.db.prepare(
+      `SELECT batch_id AS id, outcome, resolved_by AS resolvedBy, member_id AS itemId, work_id AS workId, original_head AS originalHead
+       FROM batch_members WHERE batch_id = COALESCE(
+         (SELECT batch_id FROM batch_members WHERE member_id = ? ORDER BY batch_id DESC LIMIT 1), ?
+       ) ORDER BY member_id`,
+    ).all(itemId, itemId) as (Omit<Batch, "members"> & Batch["members"][number])[];
+    if (!rows.length) return null;
+    const { id, outcome, resolvedBy } = rows[0]!;
+    return { id, outcome, resolvedBy, members: rows.map(({ itemId, workId, originalHead }) => ({ itemId, workId, originalHead })) };
+  }
+
+  /** Check again at write time, including after asynchronous release previews. */
+  assertIndependent(itemId: number, allowCombined = true): void {
+    const batch = this.batchFor(itemId);
+    if (!batch) return;
+    if (batch.id === itemId && batch.outcome === "active" && allowCombined) return;
+    if (batch.id !== itemId && batch.outcome === "split") return;
+    throw new BatchRefusedError(`Item belongs to batch #${batch.id} (${batch.outcome}). Open the batch to review it.`);
+  }
+
+  /** Called within the same transaction as the release result or explicit decision. */
+  settleBatch(batch: Batch, run: Run, outcome: Exclude<Batch["outcome"], "active">): void {
+    if (batch.id !== run.itemId || batch.outcome !== "active") throw new BatchRefusedError("Batch is no longer active");
+    this.db.prepare("UPDATE batch_members SET outcome = ?, resolved_by = ? WHERE batch_id = ?").run(outcome, run.id, batch.id);
+    const time = now();
+    if (outcome !== "released") this.db.prepare("UPDATE runs SET closed_at = ? WHERE id = ?").run(time, run.id);
+    if (outcome === "split") return;
+    for (const { workId } of batch.members) {
+      this.db.prepare(`UPDATE runs SET closed_at = ?,
+        finished_at = CASE WHEN status = 'awaiting_approval' THEN ? ELSE finished_at END,
+        summary = CASE WHEN status = 'awaiting_approval' THEN ? ELSE summary END,
+        status = CASE WHEN status = 'awaiting_approval' THEN 'canceled' ELSE status END WHERE id = ?`)
+        .run(time, time, `Resolved by batch #${batch.id} (run #${run.id}).`, workId);
+    }
+  }
+
   deleteJob(id: number): void {
+    if (this.db.prepare("SELECT 1 FROM batch_members b JOIN runs r ON r.id = b.batch_id WHERE r.job_id = ? AND b.outcome = 'active'").get(id)) {
+      throw new BatchRefusedError("Resolve or split this job's active batches first");
+    }
     this.db.prepare("DELETE FROM jobs WHERE id = ?").run(id);
   }
 
@@ -1217,6 +1283,7 @@ export class Store {
 
   /** Queues a read-only triage/proposal run for a run waiting on approval, in the same item. */
   createProposal(target: Run, agent: AgentId, trigger: Trigger = target.trigger, agentOverride = false, instructions: string | null = null): Run {
+    this.assertIndependent(target.itemId);
     const result = this.db
       .prepare(
         `INSERT INTO runs (job_id, trigger, status, agent, agent_override, payload, follow_up_of, instructions, mode, item_id, created_at)
@@ -1228,6 +1295,7 @@ export class Store {
 
   /** Queues a run that continues `of` (a finished run) with new instructions, keeping its payload and item. */
   createFollowUp(of: Run, agent: AgentId, instructions: string, mode: RunMode = "change", agentOverride = false): Run {
+    this.assertIndependent(of.itemId);
     const result = this.db
       .prepare(
         `INSERT INTO runs (job_id, trigger, status, agent, agent_override, payload, follow_up_of, instructions, mode, item_id, created_at)
@@ -1244,6 +1312,7 @@ export class Store {
     instructions: string,
     agentOverride = false,
   ): Run {
+    this.assertIndependent(of.itemId);
     const result = this.db
       .prepare(
         `INSERT INTO runs (job_id, trigger, status, agent, agent_override, payload, follow_up_of, instructions, mode, item_id, created_at)
@@ -1354,12 +1423,26 @@ export class Store {
   countRuns(jobId: number, statuses: readonly RunStatus[]): number {
     const placeholders = statuses.map(() => "?").join(", ");
     const row = this.db
-      .prepare(`SELECT COUNT(*) AS n FROM runs WHERE job_id = ? AND status IN (${placeholders})`)
+      .prepare(`SELECT COUNT(*) AS n FROM runs WHERE job_id = ? AND status IN (${placeholders})
+        AND NOT EXISTS (SELECT 1 FROM batch_members WHERE member_id = runs.item_id AND outcome = 'active')`)
       .get(jobId, ...statuses) as { n: number };
     return Number(row.n);
   }
 
   updateRun(id: number, patch: RunPatch): Run {
+    if (patch.status === "succeeded" || patch.stillToShip === null) {
+      const run = this.getRun(id)!;
+      const batch = run && RELEASE_MODES.includes(run.mode) ? this.batchFor(run.itemId) : null;
+      if (batch?.outcome === "active") return this.transaction(() => {
+        const updated = this.writeRun(id, patch);
+        if (updated.status === "succeeded" && !updated.stillToShip) this.settleBatch(batch, updated, "released");
+        return updated;
+      });
+    }
+    return this.writeRun(id, patch);
+  }
+
+  private writeRun(id: number, patch: RunPatch): Run {
     const entries = Object.entries(patch).filter(([, value]) => value !== undefined) as [keyof RunPatch, unknown][];
     if (entries.length > 0) {
       const sets = entries.map(([key]) => `${RUN_COLUMNS[key]} = ?`).join(", ");

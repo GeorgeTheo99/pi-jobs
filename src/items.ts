@@ -119,6 +119,7 @@ export interface ItemView<R extends Omit<RunView, "summary">> {
   id: number;
   jobId: number;
   state: ItemState;
+  batch?: import("./store.ts").Batch;
   /** What its newest finished work concluded. */
   verdict: Verdict;
   /** Oldest first. */
@@ -142,7 +143,7 @@ const isOpen = (run: Pick<Run, "status">) => ACTIVE_STATUSES.includes(run.status
  * or Run now, with its retries) that left no commits stops waiting for the owner once a later one
  * succeeded, since the job works again. A failed follow-up still waits: it was the owner's own request.
  */
-export function itemView<R extends Omit<RunView, "summary">>(runs: R[], job: Job | null, succeededItem: number | null = null): ItemView<R> {
+export function itemView<R extends Omit<RunView, "summary">>(runs: R[], job: Job | null, succeededItem: number | null = null, batch: import("./store.ts").Batch | null = null): ItemView<R> {
   const latest = runs.at(-1)!;
   // Questions and pre-approval proposals don't produce commits or change what the item's work concluded.
   const work = runs.filter((run) => !NON_WORK_MODES.includes(run.mode));
@@ -152,7 +153,7 @@ export function itemView<R extends Omit<RunView, "summary">>(runs: R[], job: Job
   const withChanges = [...runs].reverse().find((run) => (run.commits ?? 0) > 0) ?? null;
   const verdict = finished?.verdict ?? "unknown";
   const releasable = Boolean(job?.releaseInstructions);
-  return {
+  const view: ItemView<R> = {
     id: runs[0]!.itemId,
     jobId: runs[0]!.jobId,
     state: stateOf(
@@ -173,6 +174,17 @@ export function itemView<R extends Omit<RunView, "summary">>(runs: R[], job: Job
       withChanges !== null &&
       (RELEASE_MODES.includes(latestWork.mode) ? latestWork.status !== "succeeded" : latestWork.status === "succeeded"),
   };
+  if (!batch) return view;
+  view.batch = batch;
+  if (batch.id !== view.id && batch.outcome === "split") return view;
+  if (batch.id !== view.id || batch.outcome !== "active") {
+    view.state = batch.outcome === "released" ? "released" : batch.outcome === "active" ? "decision" : "closed";
+    view.canRelease = false;
+  } else if (view.state === "closed" || view.state === "merged") {
+    // Cancellation, a no-change verdict or a later scheduled success must not hide an open batch.
+    view.state = "decision";
+  }
+  return view;
 }
 
 /** Triggers that repeat the job's own work; a webhook's or a watch's run is about its own report. */
@@ -233,7 +245,9 @@ export async function listItems(
   return ids.flatMap((id) => {
     const itemRuns = byItem.get(id);
     if (!itemRuns) return [];
-    const view = itemView(itemRuns, store.getJob(itemRuns[0]!.jobId), succeeded.get(itemRuns[0]!.jobId) ?? null);
+    const batch = store.batchFor(id);
+    if (batch?.outcome === "active" && batch.id !== id) return [];
+    const view = itemView(itemRuns, store.getJob(itemRuns[0]!.jobId), succeeded.get(itemRuns[0]!.jobId) ?? null, batch);
     const handoff = latestHandoffs.get(id) ?? null;
     return [handoff ? { ...view, latestHandoff: handoff } : view];
   });

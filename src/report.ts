@@ -1,4 +1,5 @@
 /** What an agent's report says, read from its text, and what a webhook or watch payload is about. */
+import { stripVTControlCharacters } from "node:util";
 
 /** A payload's title, description or first text field, for a one-line summary; null when it has none. */
 export function summarizePayload(payload: string | null): string | null {
@@ -104,15 +105,20 @@ const ERROR_LINE =
  */
 export function extractFailureReason(output: string | null | undefined, maxLen = 280): string | null {
   if (!output) return null;
+  output = stripVTControlCharacters(output);
   const clip = (s: string) => {
-    const clean = s.replace(/\s+/g, " ").trim();
+    // JSON strings may contain escaped terminal codes that only appear after parsing.
+    const clean = stripVTControlCharacters(s).replace(/\s+/g, " ").trim();
     if (!clean) return null;
     return clean.length > maxLen ? `${clean.slice(0, maxLen - 1)}…` : clean;
   };
-  const lines = output.split("\n").map((l) => l.trim()).filter(Boolean);
+  // Even the statistics can look like errors ("Test Files  1 failed (1)").
+  const lines = output.split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line && !/^(?:Duration|Start at|Test Files|Tests)\b\s*:?\s*\d/i.test(line));
   if (lines.length === 0) return null;
 
-  // 1. Look for a trailing JSON block with a "failures" or "error" field (common for sync scripts).
+  // Look for a trailing JSON block with a "failures" or "error" field (common for sync scripts).
   const jsonStart = output.lastIndexOf("\n{");
   const candidateJson = jsonStart >= 0 ? output.slice(jsonStart + 1).trim() : output.trim().startsWith("{") ? output.trim() : null;
   if (candidateJson && candidateJson.endsWith("}")) {
@@ -138,18 +144,38 @@ export function extractFailureReason(output: string | null | undefined, maxLen =
   const RUNTIME_NOISE =
     /^(?:[{}\[\],"]+|Traceback\b.*|Node\.js\s+v\d+\.\d+\.\d+.*|at\s+\S.*(?:\([^)]+:\d+:\d+\)|file:\/\/|\S+:\d+:\d+)|File\s+"[^"]+",\s+line\s+\d+.*|\^+|~+)$/i;
 
-  // 2. Scan backwards for an explicit error/exception line (ignoring JSON punctuation, stack frames or runtime footers).
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i]!;
-    if (RUNTIME_NOISE.test(line)) continue;
-    if (ERROR_LINE.test(line)) {
-      // Strip leading timestamp like "2026-11-30 15:11:23 " and JSON string quotes if present.
-      const stripped = line.replace(/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\s+/, "").replace(/^"(.*)",?$/, "$1");
-      return clip(stripped);
+  // Vitest prints each FAIL heading before its exception. Keep mixed failures visible
+  // even when the last exception alone would look like a transient timeout.
+  let heading: string | undefined;
+  let lastError: string | undefined;
+  let namedError: string | undefined;
+  let assertion: string | undefined;
+  let timeout: string | undefined;
+  for (const line of lines) {
+    if (/^(?:FAIL|×|✗)\s+\S/.test(line)) {
+      heading = line;
+      continue;
     }
+    if (!ERROR_LINE.test(line) || RUNTIME_NOISE.test(line)) continue;
+    lastError = line;
+    const reason = heading ? `${heading} — ${line}` : line;
+    const detailed = heading?.startsWith("FAIL");
+    if (/^AssertionError\b/i.test(line)) assertion ??= reason;
+    else if (/^(?:TimeoutError\b|(?:Error:|Test|Hook)\s+.*\btimed out\b)/i.test(line)) timeout ??= reason;
+    // Prefer the detailed FAIL block over the initial × progress entry.
+    if (heading && (detailed || !namedError)) namedError = reason;
+    heading = undefined;
   }
+  if (assertion && timeout) return clip(`Mixed assertion and timeout failures: ${assertion}; ${timeout}`);
+  if (namedError) return clip(namedError);
 
-  // 3. Fall back to the last non-noise, non-JSON-punctuation line when short/readable.
+  if (lastError) {
+    // Strip leading timestamp like "2026-11-30 15:11:23 " and JSON string quotes if present.
+    return clip(lastError.replace(/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\s+/, "").replace(/^"(.*)",?$/, "$1"));
+  }
+  if (heading) return clip(heading);
+
+  // Fall back to the last readable line, skipping test runner statistics.
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i]!;
     if (RUNTIME_NOISE.test(line) || /^"[a-zA-Z0-9_]+":\s*/.test(line)) continue;

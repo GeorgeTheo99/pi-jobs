@@ -101,6 +101,7 @@ export interface HandoffSummary {
 
 /** An item as the server sends it: its runs (oldest first) and what it needs next. */
 export interface ItemData {
+  batch?: { id: number; outcome: "active" | "accepted" | "split" | "released"; resolvedBy: number | null; members: { itemId: number }[] };
   id: number;
   jobId: number;
   state: ItemState;
@@ -671,7 +672,9 @@ export const api = {
       ...(instructions?.trim() ? { instructions: instructions.trim() } : {}),
       ...(agent !== undefined ? { agent } : {}),
     }),
-  /** Combines 2+ same-repository agent items into one worktree run and settles the bundled siblings. */
+  decideBatch: (id: number, expectedRunId: number, decision: "accept" | "split") =>
+    request("POST", `/api/items/${id}/batch/${decision}`, { expectedRunId }),
+  /** Hold original items for review in a new worktree. */
   batchItems: (runIds: number[], options: { instructions?: string; agent?: AgentId | null } = {}) =>
     request<{ run: Run; primaryItemId: number; bundledItemIds: number[] }>("POST", "/api/items/batch", {
       runIds,

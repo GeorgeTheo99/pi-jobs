@@ -1113,20 +1113,32 @@ test("multi-item triage enforces read-only CLI while proposing batch_items / pro
   assert.equal(turn.actions[1]!.type, "propose_run");
   assert.equal(turn.actions[1]!.status, "proposed");
 
-  // Apply the batch_items card: starts one combined run on hook1's item and settles hook2's item out of Waiting.
-  const doneBatchPromise = waitForFinish(app.runner, hook1.id);
+  // The batch has its own branch and item; originals remain available for a split.
   const appliedBatch = await app.call("POST", `/api/chats/${created.json.id}/turns/${turn.id}/actions/0`, { decision: "apply" });
   assert.equal(appliedBatch.status, 200, JSON.stringify(appliedBatch.json));
   assert.equal(appliedBatch.json.action.status, "applied");
-  const finishedBatch = await doneBatchPromise;
+  const id = appliedBatch.json.action.resultRunId;
+  assert.ok(id > otherHook.id);
+  const finishedBatch = await waitForFinish(app.runner, id);
   assert.equal(finishedBatch.status, "succeeded");
   assert.equal(finishedBatch.sourceChatId, created.json.id);
   assert.match(finishedBatch.instructions ?? "", /Keep Full control Settings-only and fix dns-sd buffering together/);
   assert.match(finishedBatch.instructions ?? "", /MY-102/);
 
   const bundledSibling = (await app.call("GET", `/api/runs/${hook2.id}/item`)).json;
-  assert.equal(bundledSibling.state, "closed");
-  assert.match(bundledSibling.runs[0].summary ?? "", new RegExp(`Bundled into combined run #${hook1.id}`));
+  assert.equal(bundledSibling.batch.id, id);
+  assert.equal(bundledSibling.batch.outcome, "active");
+  assert.equal(bundledSibling.runs[0].status, "awaiting_approval");
+  for (const action of ["approve", "cancel", "propose"]) {
+    assert.equal((await app.call("POST", `/api/runs/${hook2.id}/${action}`, {})).status, 409);
+  }
+  assert.equal((await app.call("POST", "/api/items/batch", { runIds: [hook1.id, hook2.id] })).status, 409);
+  assert.equal((await app.call("POST", `/api/items/${id}/batch/split`, { expectedRunId: hook1.id })).status, 409);
+  assert.equal((await app.call("POST", `/api/items/${id}/batch/split`, { expectedRunId: id })).status, 200);
+  assert.equal(app.store.getRun(id)!.headCommit, finishedBatch.headCommit);
+  for (const original of [hook1, hook2]) {
+    assert.equal((await app.call("GET", `/api/runs/${original.id}/item`)).json.state, "approval");
+  }
 
   // Apply propose_run with owner note on hook3.
   const doneProposalPromise = new Promise<number>((resolve) => {
@@ -1190,11 +1202,15 @@ test("multi-item action turn can run `pi-jobs item batch` directly via CLI with 
   const turn = await app.replied(created.json.turns[0].id);
   assert.equal(turn.status, "succeeded", turn.error ?? "");
   const parsed = JSON.parse(turn.reply ?? "{}") as { id: number; status: string };
-  assert.equal(parsed.id, h1.id);
+  assert.ok(parsed.id > h2.id);
   assert.equal(parsed.status, "succeeded");
 
   const waiting = (await app.call("GET", "/api/items?waiting=1")).json;
   assert.equal(waiting.length, 1, "the two waiting approvals collapse into one combined item ready to review");
-  assert.equal(waiting[0].id, h1.itemId);
+  assert.equal(waiting[0].id, parsed.id);
   assert.equal(waiting[0].state, "review");
+  const accepted = await app.call("POST", `/api/items/${parsed.id}/batch/accept`, { expectedRunId: parsed.id });
+  assert.equal(accepted.status, 200);
+  assert.equal(app.store.batchFor(h2.id)?.outcome, "accepted");
+  assert.equal((await app.call("GET", "/api/items?waiting=1")).json.length, 0);
 });
