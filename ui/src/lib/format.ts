@@ -54,7 +54,7 @@ export function runDuration(
 }
 
 /**
- * Describes why and how long a run was delayed before starting (e.g. while the laptop was asleep).
+ * Describes why and how long a run was delayed before starting (server downtime, Mac sleep, or queue waits).
  * Returns null if the run started promptly.
  */
 export function runDelaySummary(
@@ -67,6 +67,7 @@ export function runDelaySummary(
     caughtUp?: boolean;
     delayedReason?: string | null;
     waitReason?: string | null;
+    requestedBy?: string | null;
   },
   now = Date.now(),
 ): string | null {
@@ -74,21 +75,31 @@ export function runDelaySummary(
   const reference = run.scheduledFor ?? run.createdAt;
   const end = run.startedAt ? Date.parse(run.startedAt) : run.status === "queued" ? now : null;
   const delayMs = end !== null ? Math.max(0, end - Date.parse(reference)) : 0;
-  // Report a sleep/catch-up delay when explicitly recorded or when a scheduled run sat queued > 2 min.
-  const sleepHeld = run.delayedReason === "sleep_settle" || (run.trigger === "schedule" && run.startedAt !== null && Date.parse(run.startedAt) - Date.parse(run.createdAt) > 120_000);
-  if (run.caughtUp && run.scheduledFor) {
-    return `Delayed ${durationMs(delayMs)} (scheduled ${dateTime(run.scheduledFor)}, Mac asleep/offline)`;
-  }
   if (run.caughtUp) {
+    const why =
+      run.delayedReason === "server_down"
+        ? "pi-jobs wasn't running"
+        : run.delayedReason === "sleep"
+          ? "Mac was asleep"
+          : "server was down or Mac asleep";
+    if (run.scheduledFor) {
+      return `Delayed ${durationMs(delayMs)} (scheduled ${dateTime(run.scheduledFor)}, ${why})`;
+    }
     return delayMs > 120_000
-      ? `Caught up after sleep/offline (delayed ${durationMs(delayMs)})`
-      : "Caught up after sleep or downtime";
-  }
-  if (sleepHeld && delayMs > 120_000) {
-    return `Delayed ${durationMs(delayMs)} while Mac was asleep`;
+      ? `Caught up — ${why} (delayed ${durationMs(delayMs)})`
+      : `Caught up (${why})`;
   }
   if (run.delayedReason === "sleep_settle") {
-    return "Waited for Mac to stay awake after sleep";
+    return delayMs > 120_000
+      ? `Delayed ${durationMs(delayMs)} while Mac was asleep`
+      : "Waited for Mac to stay awake after sleep";
+  }
+  const queuedMs = run.startedAt !== null ? Date.parse(run.startedAt) - Date.parse(run.createdAt) : 0;
+  if (queuedMs > 120_000) {
+    if (run.delayedReason === "directory") return `Delayed ${durationMs(delayMs)} waiting for another run in this directory`;
+    if (run.delayedReason === "item") return `Delayed ${durationMs(delayMs)} waiting for another run of this item`;
+    if (run.delayedReason === "slot") return `Delayed ${durationMs(delayMs)} waiting for a run slot`;
+    if (run.trigger === "schedule" && !run.requestedBy) return `Delayed ${durationMs(delayMs)} in queue`;
   }
   return null;
 }

@@ -251,10 +251,11 @@ test("HTTP API & CLI: payload run guard, preflight drift/baseline detection, doc
     JSON.stringify({ url: `http://127.0.0.1:${port}`, token: secret }),
     { mode: 0o600 },
   );
+  const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("PI_JOBS_")));
   const runCli = async (...args: string[]): Promise<{ status: number; stdout: string; stderr: string }> => {
     try {
       const { stdout, stderr } = await execFileP(process.execPath, [CLI, ...args], {
-        env: { ...process.env, HOME: cliHome },
+        env: { ...cleanEnv, HOME: cliHome },
       });
       return { status: 0, stdout, stderr };
     } catch (err) {
@@ -322,7 +323,7 @@ test("HTTP API & CLI: payload run guard, preflight drift/baseline detection, doc
   const runReadOnlyCli = async (...args: string[]): Promise<{ status: number; stdout: string; stderr: string }> => {
     try {
       const { stdout, stderr } = await execFileP(process.execPath, [CLI, ...args], {
-        env: { ...process.env, HOME: tokenlessHome, PI_JOBS_RUN_ID: "chat-turn-1", PI_JOBS_STATE_DIR: stateDir },
+        env: { ...cleanEnv, HOME: tokenlessHome, PI_JOBS_RUN_ID: "chat-turn-1", PI_JOBS_STATE_DIR: stateDir },
       });
       return { status: 0, stdout, stderr };
     } catch (err) {

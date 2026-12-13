@@ -289,7 +289,7 @@ export interface Run {
   scheduledFor?: string | null;
   /** True when a scheduled run caught up after sleep or downtime. */
   caughtUp?: boolean;
-  /** Why a run waited before starting (e.g. "sleep_settle"). */
+  /** Why a run started late or waited before starting (e.g. "server_down", "sleep", "sleep_settle", "directory", "item", "slot"). */
   delayedReason?: string | null;
   /** Milliseconds spent running while awake (vs wall-clock duration). */
   awakeMs?: number | null;

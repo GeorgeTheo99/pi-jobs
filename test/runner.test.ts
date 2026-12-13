@@ -1583,6 +1583,7 @@ test("commands and releases run one at a time in a directory, whichever jobs the
   assert.equal((await waitForFinish(ctx.runner, free.run.id)).status, "succeeded", "another directory's command doesn't wait");
   const held = ctx.store.getRun(waiting.run.id)!;
   assert.equal(held.status, "queued");
+  assert.equal(held.delayedReason, "directory");
   assert.deepEqual(ctx.runner.wait(held), { reason: "directory", runId: first.run.id });
   const view = runView(held, false, ctx.runner.wait(held));
   assert.equal(view.waitReason, "directory");
@@ -1593,8 +1594,28 @@ test("commands and releases run one at a time in a directory, whichever jobs the
   assert.equal((await waitForFinish(ctx.runner, first.run.id)).status, "succeeded");
   const done = await waitForFinish(ctx.runner, waiting.run.id);
   assert.equal(done.status, "succeeded", done.error ?? "");
+  assert.equal(done.delayedReason, "directory");
   assert.ok(Date.parse(done.startedAt!) >= Date.parse(ctx.store.getRun(first.run.id)!.finishedAt!), "it started once the first had finished");
   assert.equal(ctx.runner.wait(done), null);
+});
+
+test("missed schedules record why they were caught up without blaming Mac sleep for server downtime", async (t) => {
+  const ctx = setup();
+  t.after(ctx.cleanup);
+  const job = ctx.store.createJob(ctx.jobInput({ name: "Backup", kind: "command", command: "true", repoPath: ctx.root, baseRef: "", prompt: "", schedule: "0 6 * * *" }), null);
+
+  const down = ctx.runner.fireSchedule(job, true, "2026-12-12T11:30:00.000Z", "server_down");
+  assert.ok("run" in down);
+  const finishedDown = await waitForFinish(ctx.runner, down.run.id);
+  assert.equal(finishedDown.caughtUp, true);
+  assert.equal(finishedDown.delayedReason, "server_down");
+  assert.match(readFileSync(ctx.runner.logPath(finishedDown.id), "utf8"), /caught up after server downtime/);
+
+  const slept = ctx.runner.fireSchedule(job, true, "2026-12-12T12:30:00.000Z", "sleep");
+  assert.ok("run" in slept);
+  const finishedSlept = await waitForFinish(ctx.runner, slept.run.id);
+  assert.equal(finishedSlept.caughtUp, true);
+  assert.equal(finishedSlept.delayedReason, "sleep");
 });
 
 test("a failed release that is out is checked again without releasing again, by the owner or when another run in the repository succeeds", async (t) => {

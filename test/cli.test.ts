@@ -14,9 +14,10 @@ function sandbox(t: TestContext) {
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const state = path.join(home, "state");
   const clientFile = path.join(home, ".config", "pi-jobs", "client.json");
+  const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("PI_JOBS_")));
   const run = (args: string[], input?: string) =>
     spawnSync(process.execPath, [CLI, ...args], {
-      env: { ...process.env, HOME: home, PI_JOBS_STATE_DIR: state, PI_JOBS_PORT: "8799" },
+      env: { ...cleanEnv, HOME: home, PI_JOBS_STATE_DIR: state, PI_JOBS_PORT: "8799" },
       input,
       encoding: "utf8",
     });

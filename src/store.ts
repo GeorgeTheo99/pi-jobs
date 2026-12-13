@@ -160,7 +160,7 @@ export interface Run {
   scheduledFor: string | null;
   /** True when a scheduled run caught up after the Mac was asleep or the server was down. */
   caughtUp: boolean;
-  /** Why a run waited before starting (e.g. "sleep_settle" when held until the Mac stayed awake after sleep). */
+  /** Why a run started late or waited before starting (e.g. "server_down", "sleep", "sleep_settle", "directory", "item", "slot"). */
   delayedReason: string | null;
   /** How many milliseconds the run spent running while the Mac was awake (null for legacy runs). */
   awakeMs: number | null;
@@ -1258,11 +1258,11 @@ export class Store {
     payload: string | null,
     status: "queued" | "awaiting_approval" = "queued",
     mode: "change" | "command" = "change",
-    schedule?: { scheduledFor?: string | null; caughtUp?: boolean; agentOverride?: boolean },
+    schedule?: { scheduledFor?: string | null; caughtUp?: boolean; delayedReason?: string | null; agentOverride?: boolean },
   ): Run {
     const result = this.db
       .prepare(
-        "INSERT INTO runs (job_id, trigger, status, agent, agent_override, payload, mode, scheduled_for, caught_up, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO runs (job_id, trigger, status, agent, agent_override, payload, mode, scheduled_for, caught_up, delayed_reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
       .run(
         jobId,
@@ -1274,6 +1274,7 @@ export class Store {
         mode,
         schedule?.scheduledFor ?? null,
         schedule?.caughtUp ? 1 : 0,
+        schedule?.delayedReason ?? null,
         now(),
       );
     const id = Number(result.lastInsertRowid);

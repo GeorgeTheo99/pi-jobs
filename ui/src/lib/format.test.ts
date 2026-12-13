@@ -76,7 +76,7 @@ test("queuedBehind names the run a queued run waits for", () => {
   expect(queuedBehind({ waitReason: "slot" })).toBeNull();
 });
 
-test("runDelaySummary explains sleep-settle, catch-up, and queued sleep delays", () => {
+test("runDelaySummary distinguishes sleep, server downtime, and queue waits", () => {
   expect(
     runDelaySummary({
       trigger: "schedule",
@@ -90,12 +90,62 @@ test("runDelaySummary explains sleep-settle, catch-up, and queued sleep delays",
     runDelaySummary({
       trigger: "schedule",
       status: "succeeded",
+      createdAt: "2026-11-09T11:00:00Z",
+      startedAt: "2026-11-09T11:00:00Z",
+      scheduledFor: "2026-11-09T04:00:00Z",
+      caughtUp: true,
+      delayedReason: "server_down",
+    }, NOW),
+  ).toContain("pi-jobs wasn't running");
+  expect(
+    runDelaySummary({
+      trigger: "schedule",
+      status: "succeeded",
+      createdAt: "2026-11-09T11:00:00Z",
+      startedAt: "2026-11-09T11:00:00Z",
+      scheduledFor: "2026-11-09T04:00:00Z",
+      caughtUp: true,
+      delayedReason: "sleep",
+    }, NOW),
+  ).toContain("Mac was asleep");
+  expect(
+    runDelaySummary({
+      trigger: "schedule",
+      status: "succeeded",
       createdAt: "2026-11-09T04:00:00Z",
       startedAt: "2026-11-09T11:00:00Z",
       scheduledFor: "2026-11-09T04:00:00Z",
       caughtUp: true,
     }, NOW),
-  ).toContain("Delayed 7h 0m");
+  ).toContain("server was down or Mac asleep");
+  expect(
+    runDelaySummary({
+      trigger: "schedule",
+      status: "succeeded",
+      createdAt: "2026-11-09T08:30:00Z",
+      startedAt: "2026-11-09T08:48:35Z",
+      scheduledFor: "2026-11-09T08:30:00Z",
+      delayedReason: "directory",
+    }, NOW),
+  ).toBe("Delayed 18m 35s waiting for another run in this directory");
+  expect(
+    runDelaySummary({
+      trigger: "schedule",
+      status: "succeeded",
+      createdAt: "2026-11-09T08:30:00Z",
+      startedAt: "2026-11-09T08:48:35Z",
+      scheduledFor: "2026-11-09T08:30:00Z",
+    }, NOW),
+  ).toBe("Delayed 18m 35s in queue");
+  expect(
+    runDelaySummary({
+      trigger: "schedule",
+      status: "succeeded",
+      createdAt: "2026-11-09T08:30:00Z",
+      startedAt: "2026-11-09T08:48:35Z",
+      requestedBy: "admin",
+    }, NOW),
+  ).toBeNull();
   expect(
     runDelaySummary({
       trigger: "schedule",

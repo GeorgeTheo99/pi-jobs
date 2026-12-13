@@ -234,8 +234,9 @@ export class Runner extends EventEmitter<RunnerEvents> {
       announce = true,
       scheduledFor = null,
       caughtUp = false,
+      delayedReason = null,
       agent: explicitAgent,
-    }: { pump?: boolean; announce?: boolean; scheduledFor?: string | null; caughtUp?: boolean; agent?: string | null } = {},
+    }: { pump?: boolean; announce?: boolean; scheduledFor?: string | null; caughtUp?: boolean; delayedReason?: string | null; agent?: string | null } = {},
   ): TriggerResult {
     if (trigger === "schedule" && this.store.countRuns(job.id, ACTIVE_STATUSES) > 0) {
       return { skipped: "a run of this job is already queued or running" };
@@ -256,12 +257,16 @@ export class Runner extends EventEmitter<RunnerEvents> {
       payload,
       approval ? "awaiting_approval" : "queued",
       command ? "command" : "change",
-      { scheduledFor, caughtUp, agentOverride },
+      { scheduledFor, caughtUp, delayedReason, agentOverride },
     );
     const delayTag = caughtUp
-      ? scheduledFor
-        ? `, caught up from ${scheduledFor}`
-        : ", caught up after sleep or downtime"
+      ? delayedReason === "server_down"
+        ? scheduledFor
+          ? `, caught up after server downtime (due ${scheduledFor})`
+          : ", caught up after server downtime"
+        : scheduledFor
+          ? `, caught up from ${scheduledFor}`
+          : ", caught up after sleep or downtime"
       : "";
     if (autoPropose) {
       const proposal = this.store.createProposal(run, agent, trigger, agentOverride);
@@ -280,7 +285,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
    * job catches up. A job with a watch command checks it instead of starting a run; like a run, the
    * check waits until the machine is awake to stay (the job may have changed by then).
    */
-  fireSchedule(job: Job, missed: boolean, scheduledFor: string | null = null): FireResult {
+  fireSchedule(job: Job, missed: boolean, scheduledFor: string | null = null, delayedReason: string | null = null): FireResult {
     this.store.markFired(job.id);
     if (missed && !job.catchUp) return { skipped: "its time was missed and catch-up is off" };
     if (job.watchCommand) {
@@ -295,7 +300,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
         }),
       };
     }
-    return this.trigger(job, "schedule", null, { scheduledFor, caughtUp: missed });
+    return this.trigger(job, "schedule", null, { scheduledFor, caughtUp: missed, delayedReason: missed ? delayedReason : null });
   }
 
   /** How long the runner is currently holding scheduled/watch runs to let the Mac stay awake after sleep (0 when awake). */
@@ -869,20 +874,24 @@ export class Runner extends EventEmitter<RunnerEvents> {
       if (settlesIn > 0 && run.trigger !== "manual") {
         if (!this.held.has(run.id)) {
           this.held.add(run.id);
-          if (run.delayedReason !== "sleep_settle") this.store.updateRun(run.id, { delayedReason: "sleep_settle" });
+          if (!run.delayedReason) this.store.updateRun(run.id, { delayedReason: "sleep_settle" });
           this.note(run.id, `Waiting to start until the Mac has stayed awake for ${Math.round(this.wakefulness.settleMs / 1000)} s: it just woke, and asleep it wakes for seconds at a time`);
         }
         continue;
       }
-      if (this.active.size >= maxConcurrent) break;
       const blocker = this.blocker(run);
       if (blocker) {
+        if (!run.delayedReason) this.store.updateRun(run.id, { delayedReason: blocker.reason });
         if (blocker.reason === "directory" && blocker.runId !== null && this.waitingOn.get(run.id) !== blocker.runId) {
           this.waitingOn.set(run.id, blocker.runId);
           const other = this.store.getRun(blocker.runId);
           const otherJob = other && other.jobId !== run.jobId ? this.store.getJob(other.jobId) : null;
           this.note(run.id, `Waiting for run #${blocker.runId}${otherJob ? ` of "${otherJob.name}"` : ""} to finish: commands and releases run one at a time in a directory`);
         }
+        continue;
+      }
+      if (this.active.size >= maxConcurrent) {
+        if (!run.delayedReason) this.store.updateRun(run.id, { delayedReason: "slot" });
         continue;
       }
       this.start(run);
