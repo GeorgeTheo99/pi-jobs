@@ -24,6 +24,7 @@ interface FieldMeta {
 
 const FIELD_META: Record<string, FieldMeta> = {
   name: { label: "Name", kind: "scalar" },
+  description: { label: "Description", kind: "scalar" },
   folder: { label: "Folder", kind: "scalar" },
   jobs: { label: "Jobs", kind: "scalar" },
   moves: { label: "Folder moves", kind: "prose" },

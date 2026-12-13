@@ -28,6 +28,7 @@ import { useItems } from "@/lib/useItems";
 
 const EMPTY_DRAFT: JobDraft = {
   name: "",
+  description: "",
   folder: "",
   kind: "agent",
   repoPath: "",
@@ -71,12 +72,14 @@ export function JobPage() {
 
   useEffect(() => {
     if (jobId === null) return;
-    api.job(jobId).then(setJob, setLoadError);
+    let obsolete = false;
+    api.job(jobId).then((value) => !obsolete && setJob(value), (err) => !obsolete && setLoadError(err));
+    return () => { obsolete = true; };
   }, [jobId]);
 
   if (jobId === null) return <JobEditor key={`new:${initialFolder}`} job={null} initialFolder={initialFolder} onSaved={setJob} />;
   if (loadError) return <ErrorNote error={loadError} />;
-  if (!job) return <Skeleton rows={6} />;
+  if (!job || job.id !== jobId) return <Skeleton rows={6} />;
   return <JobEditor key={job.id} job={job} onSaved={setJob} />;
 }
 
@@ -87,6 +90,7 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
   const [fields, setFields] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [editing, setEditing] = useState(!job);
   const [savedAt, setSavedAt] = useState<number | null>(null);
   const [checkingWatch, setCheckingWatch] = useState(false);
   const [watchBanner, setWatchBanner] = useState<string | null>(null);
@@ -149,6 +153,8 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
       const saved = job ? await api.patchJob(job.id, changes) : await api.createJob({ ...draft, ...changes });
       onSaved(saved);
       setSavedAt(Date.now());
+      if (job) setEditing(false);
+      setDraft(jobToDraft(saved));
       if (!job) navigate(`/jobs/${saved.id}`, { replace: true });
     } catch (err) {
       if (err instanceof ApiError) setFields(err.fields);
@@ -275,45 +281,54 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
         actions={
           job && (
             <>
-              <button type="button" className="btn btn-ghost" onClick={() => setHandoffOpen(true)}>
-                <Terminal aria-hidden className="size-3.5" />
-                Prompt &amp; Pi handoff
+              <button type="button" className="btn btn-ghost" aria-expanded={editing} disabled={saving} onClick={() => setEditing(!editing)}>
+                {editing ? "View job" : "Edit job"}
               </button>
-              <Link to={`/chats?jobId=${job.id}`} className="btn btn-ghost">
-                <MessagesSquare aria-hidden className="size-3.5" />
-                Chat
-              </Link>
-              <label className="flex items-center gap-2 text-[13px] text-fog">
-                {job.enabled ? "Enabled" : "Paused"}
-                <Switch
-                  checked={job.enabled}
-                  label={job.enabled ? `Pause ${job.name}` : `Resume ${job.name}`}
-                  onChange={(value) =>
-                    void api.patchJob(job.id, { enabled: value }).then(onSaved, (err: Error) => setError(err.message))
-                  }
-                />
-              </label>
-              {job.watchCommand && (
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={!job.enabled || checkingWatch}
-                  onClick={() => void checkWatchNow()}
-                >
-                  <RadioTower aria-hidden className="size-3.5" />
-                  {checkingWatch ? "Checking…" : "Check watch"}
-                </button>
+              {!editing && (
+                <>
+                  <button type="button" className="btn btn-ghost" onClick={() => setHandoffOpen(true)}>
+                    <Terminal aria-hidden className="size-3.5" />
+                    Prompt &amp; Pi handoff
+                  </button>
+                  <Link to={`/chats?jobId=${job.id}`} className="btn btn-ghost">
+                    <MessagesSquare aria-hidden className="size-3.5" />
+                    Chat
+                  </Link>
+                  <label className="flex items-center gap-2 text-[13px] text-fog">
+                    {job.enabled ? "Enabled" : "Paused"}
+                    <Switch
+                      checked={job.enabled}
+                      label={job.enabled ? `Pause ${job.name}` : `Resume ${job.name}`}
+                      onChange={(value) =>
+                        void api.patchJob(job.id, { enabled: value }).then(onSaved, (err: Error) => setError(err.message))
+                      }
+                    />
+                  </label>
+                  {job.watchCommand && (
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={!job.enabled || checkingWatch}
+                      onClick={() => void checkWatchNow()}
+                    >
+                      <RadioTower aria-hidden className="size-3.5" />
+                      {checkingWatch ? "Checking…" : "Check watch"}
+                    </button>
+                  )}
+                  <button type="button" className="btn btn-ghost" onClick={() => void runNow()}>
+                    <Play aria-hidden className="size-3.5" />
+                    {expectsPayload ? "Run with payload…" : "Run now"}
+                  </button>
+                </>
               )}
-              <button type="button" className="btn btn-ghost" onClick={() => void runNow()}>
-                <Play aria-hidden className="size-3.5" />
-                {expectsPayload ? "Run with payload…" : "Run now"}
-              </button>
             </>
           )
         }
       />
 
-      {job && showPayloadBox && (
+      {job && !editing && savedAt && <p role="status" className="mb-3 text-[13px] text-green">Changes saved.</p>}
+      {job && !editing && error && <ErrorNote error={error} />}
+      {job && !editing && showPayloadBox && (
         <div className="mb-6 grid max-w-[760px] gap-3 rounded-[12px] border border-steel/50 bg-inkwell/60 p-4">
           <div className="text-[13px] text-bone">Payload for manual run:</div>
           <textarea
@@ -349,8 +364,13 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
       )}
 
       <div className="grid gap-8">
-        {job && <JobItems job={job} />}
-        <EditSection open={!job}>
+        {job && !editing && (
+          <>
+            <JobOverview job={job} />
+            <JobItems job={job} />
+          </>
+        )}
+        {editing && (
           <form onSubmit={(e) => void submit(e)} className="grid max-w-[760px] gap-7" noValidate>
             <Section title="Task">
               {!job && (
@@ -398,6 +418,19 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
                   )}
                 </Field>
               </div>
+              <Field label="Description (optional)" error={fields.description} hint="For people reading this job. This doesn’t change what runs.">
+                {(p) => (
+                  <textarea
+                    {...p}
+                    rows={2}
+                    maxLength={1000}
+                    className="field resize-y"
+                    value={draft.description}
+                    onChange={(e) => set("description", e.target.value)}
+                    placeholder={isCommand ? "Backs up the project before the team starts work." : "Checks new support reports and proposes fixes for review."}
+                  />
+                )}
+              </Field>
               {isCommand ? (
                 <>
                   <Field label="Directory" error={fields.repoPath}>
@@ -755,7 +788,7 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
               )}
             </div>
           </form>
-        </EditSection>
+        )}
         {job && job.handoffs && job.handoffs.length > 0 && <JobHandoffs handoffs={job.handoffs} />}
         {job && job.chats && job.chats.length > 0 && <JobChats job={job} />}
       </div>
@@ -773,22 +806,8 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
 function JobItems({ job }: { job: Job }) {
   const { items, jobs, error } = useItems(4000, job.id);
   const byId = jobs.size > 0 ? jobs : new Map([[job.id, job]]);
-  const now = useNow(30_000);
-  const facts = [
-    job.enabled ? null : "Paused",
-    job.kind === "command" ? `Command in ${repoName(job.repoPath)}` : `${agentLabel(job.effectiveAgent)} · ${repoName(job.repoPath)} @ ${job.baseRef}`,
-    job.schedule
-      ? `${job.watchCommand ? "Watches" : "Runs"} ${describeSchedule(job.schedule).toLowerCase()}${job.nextRunAt ? ` (next ${relativeTime(job.nextRunAt, now)})` : ""}`
-      : job.watchCommand
-        ? "Manual watch"
-        : "Manual",
-    job.webhookToken ? "Webhook" : null,
-    job.approveRuns ? (job.proposeBeforeApproval ? "Propose + approve" : "Approve first") : null,
-    job.releaseInstructions ? (job.autoRelease ? "Auto-release" : "Manual release") : null,
-  ].filter(Boolean);
   return (
     <section className="grid gap-3">
-      <p className="text-[13px] text-fog">{facts.join(" · ")}</p>
       {job.watchError && <p className="text-[13px] text-red">Watch failed: {job.watchError}</p>}
       {job.warnings && job.warnings.length > 0 && (
         <div className="grid gap-1 rounded-[10px] border border-amber/40 bg-amber/10 px-3.5 py-2.5 text-[12px] text-amber">
@@ -800,7 +819,7 @@ function JobItems({ job }: { job: Job }) {
           ))}
         </div>
       )}
-      <h2 className="section-label mt-2">Items</h2>
+      <h2 className="section-heading">Task history</h2>
       <ErrorNote error={error} />
       {items === null ? (
         <Skeleton />
@@ -815,15 +834,71 @@ function JobItems({ job }: { job: Job }) {
   );
 }
 
-function EditSection({ open, children }: { open: boolean; children: ReactNode }) {
-  if (open) return <>{children}</>;
+/** Explain saved settings, not the unsaved draft or a guess about the job's purpose. */
+export function JobOverview({ job }: { job: Job }) {
+  const agent = job.kind === "agent";
+  const scheduled = describeSchedule(job.schedule);
+  const when = scheduled === job.schedule ? `on cron schedule ${scheduled}` : scheduled.toLowerCase();
+  const trigger = [
+    job.schedule && `${job.watchCommand ? "Checks for new items" : "Runs"} ${when}.`,
+    job.watchCommand && !job.schedule && "Checks for new items on demand.",
+    job.webhookToken && "A webhook can trigger a run.",
+    !job.schedule && !job.webhookToken && !job.watchCommand && "Runs only when started manually.",
+    job.enabled && job.nextRunAt && `Next: ${dateTime(job.nextRunAt)}.`,
+  ].filter(Boolean).join(" ");
+  const gate = job.approveRuns
+    ? job.proposeBeforeApproval ? "The agent prepares a proposal and waits for your approval." : "New items wait for your approval."
+    : "New items start automatically.";
+  const results = [
+    job.checkCommand && "Runs checks before review.",
+    job.pushBranch && "Pushes the working branch.",
+    job.releaseInstructions
+      ? job.autoRelease ? "Releases eligible changes automatically." : "Requires your approval to release."
+      : "Leaves changes on a branch for review.",
+    job.verifyCommand && "Verifies the release afterwards.",
+  ].filter(Boolean).join(" ");
+  const details = [
+    ["Directory", job.repoPath], ["Schedule", job.schedule], ["Watch command", job.watchCommand],
+    ["Setup", job.setupCommand], [agent ? "Agent instructions" : "Command", agent ? job.prompt : job.command],
+    ["Checks", job.checkCommand], ["Release instructions", job.releaseInstructions], ["Verification", job.verifyCommand],
+  ];
   return (
-    <details className="group rounded-[12px] border border-steel/30">
-      <summary className="flex min-h-12 cursor-pointer items-center px-4 text-[14px] font-semibold text-bone hover:text-amber">
-        Edit job
-      </summary>
-      <div className="border-t border-steel/30 px-4 py-5 sm:px-5">{children}</div>
-    </details>
+    <section aria-label="Job overview" className="grid min-w-0 gap-4">
+      {job.description && <p className="max-w-[72ch] text-[16px] leading-relaxed break-words whitespace-pre-line text-bone">{job.description}</p>}
+      <dl className="grid gap-3 border-y border-steel/40 py-4 text-[14px] leading-relaxed sm:grid-cols-[8rem_minmax(0,1fr)] sm:gap-x-5 sm:gap-y-2">
+        {[
+          ["When", (job.enabled ? "" : "Paused. ") + trigger],
+          ["Work", agent ? `${agentLabel(job.effectiveAgent)} works in ${repoName(job.repoPath)} from ${job.baseRef}.` : `Runs a shell command in ${repoName(job.repoPath)}.`],
+          ...(job.schedule || job.watchCommand || job.webhookToken ? [["Approval", gate]] : []),
+          ...(agent ? [["Results", results]] : []),
+        ].map(([label, text]) => (
+          <div key={label} className="grid gap-0.5 sm:contents">
+            <dt className="text-[13px] font-medium text-fog">{label}</dt>
+            <dd className="min-w-0 break-words text-bone">{text}</dd>
+          </div>
+        ))}
+      </dl>
+      <details className="min-w-0 text-[13px]">
+        <summary className="cursor-pointer font-semibold text-bone hover:text-amber">
+          {agent ? "View instructions and configuration" : "View command and configuration"}
+        </summary>
+        <dl className="mt-4 grid gap-4">
+          {details.map(([label, value]) => value && (
+            <div className="grid min-w-0 gap-1" key={label}>
+              <dt className="text-fog">{label}</dt>
+              <dd className="max-h-64 overflow-auto rounded-md bg-abyss/70 px-3 py-2 font-mono text-[12px] break-words whitespace-pre-wrap">{value}</dd>
+            </div>
+          ))}
+          <div>
+            <dt className="text-fog">Run limits</dt>
+            <dd>{job.timeoutMinutes} min timeout · {job.retries} {job.retries === 1 ? "retry" : "retries"}
+              {job.checkCommand && job.checkTimeoutMinutes ? ` · ${job.checkTimeoutMinutes} min check timeout` : ""}
+              {job.schedule && (job.catchUp ? " · Catches up missed runs" : " · Skips missed runs")}
+            </dd>
+          </div>
+        </dl>
+      </details>
+    </section>
   );
 }
 

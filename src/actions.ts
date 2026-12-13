@@ -33,6 +33,7 @@ export const MAX_ACTIONS = 20;
 /** Fields an action may set on a job, in the order cards show them. */
 const JOB_FIELDS = [
   "name",
+  "description",
   "folder",
   "kind",
   "repoPath",
@@ -120,6 +121,7 @@ function findRun(args: Record<string, unknown>, store: Store): Run {
 export function jobBody(job: Job): Record<JobField, unknown> {
   return {
     name: job.name,
+    description: job.description ?? "",
     folder: job.folder ?? "",
     kind: job.kind,
     repoPath: job.repoPath,
@@ -167,6 +169,9 @@ function checkJobFieldsSync(sent: Partial<Record<JobField, unknown>>, existing: 
   const name = text("name");
   if (!name) problems.push("name: Name is required");
   else if (name.length > 80) problems.push("name: Keep the name under 80 characters");
+
+  if (body.description != null && typeof body.description !== "string") problems.push("description: Expected text");
+  else if (text("description").length > 1000) problems.push("description: Use up to 1,000 characters");
 
   const { error: folderError } = normalizeFolder(body.folder);
   if (folderError) problems.push(`folder: ${folderError}`);

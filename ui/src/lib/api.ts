@@ -314,6 +314,7 @@ export interface Run {
 
 export interface Job {
   id: number;
+  description?: string | null;
   name: string;
   /** Optional folder name for organizing jobs; null means unfiled. */
   folder: string | null;
@@ -365,6 +366,7 @@ export interface Job {
 
 export interface JobDraft {
   name: string;
+  description: string;
   folder: string;
   kind: JobKind;
   repoPath: string;
@@ -785,6 +787,7 @@ export const isActive = (status: RunStatus) =>
 export function jobToDraft(job: Job): JobDraft {
   return {
     name: job.name,
+    description: job.description ?? "",
     folder: job.folder ?? "",
     kind: job.kind,
     repoPath: job.repoPath,

@@ -104,6 +104,14 @@ history:
 The API takes `"kind": "command"` and `"command"` in the job body (`repoPath` is the directory);
 `baseRef` and `prompt` come back empty.
 
+## Job descriptions and history
+
+Use **Description** when creating or editing a job to explain what it does and why. This
+optional, searchable text (up to 1,000 characters) is separate from the agent instructions
+or command. Update it with `pi-jobs job update <id> --description "…"` or the API's
+`description` field. Open a job to see its saved schedule, approval and release behavior,
+read its configuration and browse past tasks without entering **Edit job**.
+
 ## Triggers
 
 | Trigger | Notes |
@@ -250,7 +258,7 @@ its page. **Approve & release** sends it out when a job has **release instructio
 **Chat** manages pi-jobs by asking, from any browser: "set up a nightly job that checks
 model-gateway for new models", "why did run #41 fail?", "pause the triage jobs", "approve what's
 waiting", "switch Claude Code's command to my config directory". **Chat about it** on a job or an
-item starts one with that context, and **Ask about it** on the Inbox opens one
+item starts one with that context, and **Inbox chat** on the Inbox opens one
 [beside the Inbox](#the-inbox).
 
 - **Full `pi-jobs` CLI access + action cards.** Turn 1 sends a compact index of pi-jobs (settings, non-focused jobs without their full prompt text, recent runs, the focused job, item or selected Inbox items in full, and for an Inbox chat up to 100 waiting items), and resumed Pi turns send only the delta of changes since the previous turn. Every chat session has `pi-jobs` on `PATH` (and `$PI_JOBS_CLI`) authenticated with an ephemeral per-turn credential — never exposing permanent API tokens or webhook secrets — so the agent can run `pi-jobs doctor`, `pi-jobs job preflight <id>`, `pi-jobs job get/update/run/watch`, `pi-jobs items`, `pi-jobs item batch/close`, `pi-jobs run get/follow-up/approve/propose/reverify`, and can also propose changes at the end of its reply as cards for you to **Apply** (`batch_items`, `approve_run`, `propose_run`, `follow_up`, `close_items`, etc.). Read-only **Triage** turns enforce read-only CLI queries and propose action cards; unattended job runs keep `pi-jobs` CLI strictly read-only.
@@ -318,7 +326,7 @@ to `/api/handoffs/return` to return one or more items together.
 The home page groups runs into **items**: a run started by a trigger, with its retries, follow-ups
 and releases (a support report's triage, your questions about it, the run that implements it and
 its release are one item). **Waiting for you** holds failures (a release that didn't finish first),
-runs to approve (**Start**, or **Start all** and **Dismiss all**), proposals that need your decision
+runs to approve (**Start**, or **Select all** → **Actions** for bulk approval or dismissal), proposals that need your decision
 (**Implement it** opens the composer with that instruction filled in), and changes ready to review.
 Then **In progress** and **Recent** (released, merged, closed). **Check now** checks every watch at
 once (`POST /api/watches/check`). The nav badge and the tab title count what is waiting for you.
@@ -334,10 +342,10 @@ When a lot is waiting:
     their branches or starting any job. One repo opens there; mixed repos use a separate directory.
     Pi is instructed to inspect and recommend first, but this is an interactive shell, not a sandbox.
     Return the items individually or together from the selection bar when you're ready.
-  - **Triage** opens a read-only multi-item triage beside the Inbox (`intent: "triage"`): the agent inspects the selected items, logs and repository files without mutating anything, spots duplicates or overlapping changes in the same repo, incorporates your note, and proposes ready-to-apply Action Cards (`batch_items`, `approve_run` with notes, `propose_run`, `follow_up`, `cancel_run`, `close_items`).
-  - **Action** opens a direct execution session beside the Inbox (`intent: "action"`): the agent carries out your note immediately across the selected items via `pi-jobs` CLI and granted repository/worktree access.
-  - **Direct batch actions** in the bar act without a chat turn: **Combine N** (`POST /api/items/batch` / `pi-jobs item batch`) holds 2+ open items of one job for a combined worktree run (one branch, one check, manual review); **Start N** approves waiting runs with your note and model override; **Dismiss N** cancels waiting runs; and **Close N** (`POST /api/items/closed`, with 30s **Undo**) moves finished items to **Recent**, where a job's past failures fold into one row.
-- **Ask about it** opens a chat beside the Inbox, where it stays open across reloads; on a narrow
+  - **Ask in chat** opens a read-only multi-item triage beside the Inbox (`intent: "triage"`): the agent inspects the selected items, logs and repository files without mutating anything, spots duplicates or overlapping changes in the same repo, incorporates your note, and proposes ready-to-apply Action Cards (`batch_items`, `approve_run` with notes, `propose_run`, `follow_up`, `cancel_run`, `close_items`).
+  - **Actions → Act in chat** opens a direct execution session beside the Inbox (`intent: "action"`): the agent carries out your note immediately across the selected items via `pi-jobs` CLI and granted repository/worktree access.
+  - **Direct batch actions** under **Actions** act without a chat turn: **Combine N** (`POST /api/items/batch` / `pi-jobs item batch`) holds 2+ open items of one job for a combined worktree run (one branch, one check, manual review); **Start N** approves waiting runs with your note and model override; **Dismiss N** cancels waiting runs; and **Close N** (`POST /api/items/closed`, with 30s **Undo**) moves finished items to **Recent**, where a job's past failures fold into one row.
+- **Inbox chat** opens a chat beside the Inbox. Reloading keeps the conversation but hides the panel until you choose **Resume chat**. On a narrow
   screen it opens over the Inbox, and Escape closes it. Either way it continues the same chat. Its
   agent sees the items waiting for you (the oldest 100 when more are waiting: state, verdict,
   error, report headline), reads their logs and reports, and proposes what to close, start or

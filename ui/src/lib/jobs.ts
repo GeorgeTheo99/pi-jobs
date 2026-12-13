@@ -94,7 +94,7 @@ export function filterJobs(jobs: Job[], filters: JobFilters): Job[] {
     if (filters.status === "active" && !hasActiveRun(job)) return false;
     if (filters.kind !== "all" && job.kind !== filters.kind) return false;
     if (tokens.length > 0) {
-      const haystack = [job.name, job.folder ?? "", job.repoPath, job.baseRef, job.schedule ?? "", job.command ?? "", job.prompt]
+      const haystack = [job.name, job.description ?? "", job.folder ?? "", job.repoPath, job.baseRef, job.schedule ?? "", job.command ?? "", job.prompt]
         .join(" ")
         .toLowerCase();
       if (!tokens.every((token) => haystack.includes(token))) return false;

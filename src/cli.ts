@@ -27,7 +27,7 @@ const USAGE = `Usage:
   pi-jobs jobs [--json]                           List all jobs with schedule/watch status and warnings
   pi-jobs job get <id> [--json]                   Show a job's full settings and recent watch checks
   pi-jobs job create --json '<obj>' | --file <f> [--check-watch] [--run] [--json]
-  pi-jobs job update <id> [flags] [--json]        Update job fields (--folder, --check-command, --release-instructions,
+  pi-jobs job update <id> [flags] [--json]        Update job fields (--description, --folder, --check-command, --release-instructions,
                                                   --setup-command, --check-timeout, --watch-command, --prompt,
                                                   --verify-command, --schedule, --timeout, --retries, --agent,
                                                   --auto-release true|false, --approve-runs true|false,
@@ -414,6 +414,7 @@ async function runApiCommand(argv: string[]): Promise<number> {
         console.log(JSON.stringify({ ...safe, webhookEnabled: job.webhookToken !== null }, null, 2));
       } else {
         console.log(`Job #${job.id}: ${job.name} (${job.kind}, ${job.enabled ? "enabled" : "paused"})`);
+        if (job.description) console.log(`  description: ${job.description}`);
         if (job.folder) console.log(`  folder: ${job.folder}`);
         console.log(`  path: ${job.repoPath}${job.kind === "agent" ? ` @ ${job.baseRef}` : ""}`);
         if (job.kind === "agent") console.log(`  agent: ${job.effectiveAgent}${job.agent === null ? " (default)" : ""}`);
@@ -459,6 +460,7 @@ async function runApiCommand(argv: string[]): Promise<number> {
       if (patchJson) Object.assign(patch, JSON.parse(patchJson) as Record<string, unknown>);
       const strOpts: [string, string][] = [
         ["--name", "name"],
+        ["--description", "description"],
         ["--repo-path", "repoPath"],
         ["--base-ref", "baseRef"],
         ["--prompt", "prompt"],
@@ -891,6 +893,7 @@ async function runLocalReadOnly(argv: string[]): Promise<number> {
       if (asJson) console.log(JSON.stringify(safe, null, 2));
       else {
         console.log(`Job #${safe.id}: ${safe.name} (${safe.kind}, ${safe.enabled ? "enabled" : "paused"})`);
+        if (safe.description) console.log(`  description: ${safe.description}`);
         if (safe.folder) console.log(`  folder: ${safe.folder}`);
         console.log(`  path: ${safe.repoPath}${safe.kind === "agent" ? ` @ ${safe.baseRef}` : ""}`);
         if (safe.kind === "agent") console.log(`  agent: ${safe.effectiveAgent}${safe.agent === null ? " (default)" : ""}`);

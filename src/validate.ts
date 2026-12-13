@@ -53,6 +53,10 @@ export async function validateJob(request: Record<string, unknown>, settings: Se
   if (!name) fields.name = "Name is required";
   else if (name.length > 80) fields.name = "Keep the name under 80 characters";
 
+  const description = text("description") || null;
+  if (body.description != null && typeof body.description !== "string") fields.description = "Description must be text";
+  else if (description && description.length > 1000) fields.description = "Use up to 1,000 characters";
+
   const { folder, error: folderError } = normalizeFolder(body.folder);
   if (folderError) fields.folder = folderError;
 
@@ -159,6 +163,7 @@ export async function validateJob(request: Record<string, unknown>, settings: Se
   if (Object.keys(fields).length > 0) throw new HttpError(400, "Fix the highlighted fields", fields);
   return {
     name,
+    description,
     folder,
     kind: kind as JobInput["kind"],
     repoPath,

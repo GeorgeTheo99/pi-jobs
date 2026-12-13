@@ -113,28 +113,35 @@ function Conversation({
             <Suggestions questions={questions.slice(0, 2)} disabled={false} onAsk={(q) => void send(q).catch((err: Error) => setActionError(err.message))} />
           )
         )}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-[11.5px] font-semibold text-fog">Agent</span>
-          <AgentSelect
-            ariaLabel="Chat agent"
-            className="field w-auto max-w-[240px] py-1 text-[12px]"
-            value={chat.agent}
-            defaultLabel={agentLabel(chat.agent)}
-            disabled={chat.busy}
-            onChange={(next) => {
-              if (!next || next === chat.agent) return;
-              void api.updateChat(chat.id, { agent: next }).then(setData, (err: Error) => setActionError(err.message));
-            }}
-          />
-        </div>
-        <FolderAccessPicker
-          compact
-          dirs={dirs}
-          disabled={chat.busy}
-          onChange={async (next) => {
-            setData(await api.updateChat(chat.id, { allowedDirs: next }));
-          }}
-        />
+        <details className="min-w-0 text-[12px] text-bone/80">
+          <summary className="cursor-pointer truncate py-1 font-medium hover:text-amber">
+            {agentLabel(chat.agent)} · {dirs.length || "No"} {dirs.length === 1 ? "folder" : "folders"} · Settings
+          </summary>
+          <div className="grid gap-2 pt-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11.5px] font-semibold text-fog">Agent</span>
+              <AgentSelect
+                ariaLabel="Chat agent"
+                className="field w-auto max-w-[240px] py-1 text-[12px]"
+                value={chat.agent}
+                defaultLabel={agentLabel(chat.agent)}
+                disabled={chat.busy}
+                onChange={(next) => {
+                  if (!next || next === chat.agent) return;
+                  void api.updateChat(chat.id, { agent: next }).then(setData, (err: Error) => setActionError(err.message));
+                }}
+              />
+            </div>
+            <FolderAccessPicker
+              compact
+              dirs={dirs}
+              disabled={chat.busy}
+              onChange={async (next) => {
+                setData(await api.updateChat(chat.id, { allowedDirs: next }));
+              }}
+            />
+          </div>
+        </details>
         <ChatComposer
           compact
           busy={chat.busy}
@@ -207,7 +214,7 @@ export function InboxChat({
   return createPortal(
     <>
       <header className="flex items-center gap-1 border-b border-steel/40 py-2.5 pr-2 pl-4 pt-[calc(10px+var(--safe-top))] md:pt-2.5">
-        <h2 className="mr-auto text-[14px] font-bold text-bone">Ask about the inbox</h2>
+        <h2 className="mr-auto text-[14px] font-bold text-bone">Inbox chat</h2>
         {chatId !== null && (
           <>
             <button type="button" className="icon-btn" aria-label="New chat" title="New chat" onClick={() => setChatId(null)}>
@@ -223,44 +230,57 @@ export function InboxChat({
         </button>
       </header>
       {chatId === null ? (
-        <div className="grid min-h-0 flex-1 content-start gap-4 overflow-y-auto p-4">
-          <p className="text-[13px] leading-relaxed text-fog">
-            The agent sees what is waiting for you, reads logs and reports, can use the <code className="font-mono text-bone">pi-jobs</code> CLI, and
-            proposes action cards.
-          </p>
-          <Suggestions questions={questions} disabled={starting} onAsk={(q) => void start(q).catch((err: Error) => setStartError(err.message))} />
-          {startError && <ErrorNote error={startError} />}
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <label htmlFor="inbox-chat-agent" className="text-[12px] font-semibold text-fog">
-              Agent
-            </label>
-            <AgentSelect
-              id="inbox-chat-agent"
-              ariaLabel="Inbox chat agent"
-              className="field w-auto max-w-[240px] py-1 text-[12px]"
-              value={agent}
-              defaultLabel={settings ? `Default (${agentLabel(settings.defaultAgent)})` : "Default agent"}
-              settings={settings}
-              piModels={piModels}
-              disabled={starting}
-              onChange={setAgent}
+        <>
+          <div className="grid min-h-0 flex-1 content-start gap-4 overflow-y-auto p-4">
+            <div className="grid gap-1">
+              <h3 className="text-[16px] font-semibold text-bone">Ask about the whole Inbox</h3>
+              <p className="text-[13px] leading-relaxed text-bone/75">
+                For a specific report or group, select items in the Inbox and choose Ask in chat.
+              </p>
+            </div>
+            <Suggestions questions={questions} disabled={starting} onAsk={(q) => void start(q).catch((err: Error) => setStartError(err.message))} />
+          </div>
+          <div className="grid gap-2 border-t border-steel/40 p-4 pb-[calc(16px+var(--safe-bottom))]">
+            {startError && <ErrorNote error={startError} />}
+            <details className="min-w-0 text-[12px] text-bone/80">
+              <summary className="cursor-pointer truncate py-1 font-medium hover:text-amber">
+                {agentLabel(agent ?? settings?.defaultAgent ?? "pi")} · {allowedDirs.length || "No"} {allowedDirs.length === 1 ? "folder" : "folders"} · Settings
+              </summary>
+              <div className="grid gap-2 pt-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label htmlFor="inbox-chat-agent" className="text-[12px] font-semibold text-fog">
+                    Agent
+                  </label>
+                  <AgentSelect
+                    id="inbox-chat-agent"
+                    ariaLabel="Inbox chat agent"
+                    className="field w-auto max-w-[240px] py-1 text-[12px]"
+                    value={agent}
+                    defaultLabel={settings ? `Default (${agentLabel(settings.defaultAgent)})` : "Default agent"}
+                    settings={settings}
+                    piModels={piModels}
+                    disabled={starting}
+                    onChange={setAgent}
+                  />
+                </div>
+                <FolderAccessPicker compact dirs={allowedDirs} disabled={starting} onChange={setAllowedDirs} />
+              </div>
+            </details>
+            {/* Beside the page the message box takes the focus; over it (a phone), that would raise the keyboard over the suggestions. */}
+            <ChatComposer
+              compact
+              autoFocus={beside}
+              busy={starting}
+              placeholder="Ask about what's waiting, or say what to fix or clean up…"
+              hint={
+                allowedDirs.length > 0
+                  ? "Has pi-jobs CLI access and direct folder access; can also propose action cards."
+                  : "Has pi-jobs CLI access and proposes action cards; grant folder access above to edit repo files."
+              }
+              onSend={start}
             />
           </div>
-          <FolderAccessPicker compact dirs={allowedDirs} disabled={starting} onChange={setAllowedDirs} />
-          {/* Beside the page the message box takes the focus; over it (a phone), that would raise the keyboard over the suggestions. */}
-          <ChatComposer
-            compact
-            autoFocus={beside}
-            busy={starting}
-            placeholder="Ask about what's waiting, or say what to fix or clean up…"
-            hint={
-              allowedDirs.length > 0
-                ? "Has pi-jobs CLI access and direct folder access; can also propose action cards."
-                : "Has pi-jobs CLI access and proposes action cards; grant folder access above to edit repo files."
-            }
-            onSend={start}
-          />
-        </div>
+        </>
       ) : (
         <Conversation key={chatId} chatId={chatId} questions={questions} onGone={forget} onPoint={onPoint} onItemsChanged={onItemsChanged} />
       )}

@@ -29,6 +29,8 @@ export type JobKind = "agent" | "command";
 
 export interface JobInput {
   name: string;
+  /** Owner-facing context. Never part of the executable prompt. */
+  description?: string | null;
   /** Optional folder name for organizing jobs in the UI; null means unfiled. */
   folder?: string | null;
   kind: JobKind;
@@ -477,6 +479,7 @@ CREATE INDEX IF NOT EXISTS handoffs_by_job ON handoffs(job_id, id DESC);
 
 /** Columns added after the first release; ALTER TABLE adds them to existing databases. */
 const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
+  ["jobs", "description", "TEXT"],
   ["jobs", "push_branch", "INTEGER NOT NULL DEFAULT 0"],
   ["runs", "pushed_to", "TEXT"],
   ["jobs", "catch_up", "INTEGER NOT NULL DEFAULT 1"],
@@ -598,6 +601,7 @@ function toJob(row: Row): Job {
   return {
     id: Number(row.id),
     name: String(row.name),
+    description: (row.description as string | null) ?? null,
     folder: typeof row.folder === "string" && row.folder ? row.folder : null,
     kind: row.kind === "command" ? "command" : "agent",
     repoPath: String(row.repo_path),
@@ -1042,14 +1046,15 @@ export class Store {
     const ts = now();
     const result = this.db
       .prepare(
-        `INSERT INTO jobs (name, folder, kind, command, repo_path, base_ref, prompt, agent, schedule, webhook_token,
+        `INSERT INTO jobs (name, description, folder, kind, command, repo_path, base_ref, prompt, agent, schedule, webhook_token,
            timeout_minutes, setup_command, check_command, check_timeout_minutes, push_branch, catch_up, retries, watch_command, approve_runs, propose_before_approval,
            release_instructions, verify_command, auto_release, enabled,
            created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.name,
+        input.description ?? null,
         input.folder ?? null,
         input.kind,
         input.command,
@@ -1082,7 +1087,7 @@ export class Store {
   updateJob(id: number, input: JobInput, webhookToken: string | null): Job | null {
     this.db
       .prepare(
-        `UPDATE jobs SET name = ?, folder = ?, kind = ?, command = ?, repo_path = ?, base_ref = ?, prompt = ?, agent = ?, schedule = ?,
+        `UPDATE jobs SET name = ?, description = ?, folder = ?, kind = ?, command = ?, repo_path = ?, base_ref = ?, prompt = ?, agent = ?, schedule = ?,
            webhook_token = ?, timeout_minutes = ?, setup_command = ?, check_command = ?, check_timeout_minutes = ?, push_branch = ?, catch_up = ?, retries = ?,
            watch_command = ?, approve_runs = ?, propose_before_approval = ?, ship_command = NULL, release_instructions = ?, verify_command = ?,
            promote_instructions = NULL, promote_verify_command = NULL, auto_release = ?, enabled = ?,
@@ -1091,6 +1096,7 @@ export class Store {
       )
       .run(
         input.name,
+        input.description ?? null,
         input.folder ?? null,
         input.kind,
         input.command,

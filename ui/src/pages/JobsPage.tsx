@@ -442,6 +442,7 @@ export function JobsPage() {
               <Link to={`/jobs/${job.id}`} className="block truncate text-[15px] font-semibold hover:text-amber">
                 {job.name}
               </Link>
+              {job.description && <p className="mt-0.5 line-clamp-2 text-[13px] leading-snug break-words text-bone/80">{job.description}</p>}
               <div className="truncate font-mono text-[12px] text-fog" title={job.repoPath}>
                 {job.kind === "command" ? `Command · ${repoName(job.repoPath)}` : `${repoName(job.repoPath)} · ${job.baseRef}`}
               </div>

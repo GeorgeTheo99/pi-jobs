@@ -168,6 +168,8 @@ test("a job's failures wait as one card; Select all and Close N close them at on
   fireEvent.click(screen.getByRole("button", { name: "Select all" }));
   expect(screen.getByRole("region", { name: "Selected items" }).textContent).toContain("4 selected");
   expect(screen.getByRole("button", { name: "Select none" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Close 4" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Actions" }));
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Close 4" })));
   expect(server.posts).toEqual([{ path: "/api/items/closed", body: { runIds: [2, 4, 6, 8], value: true } }]);
   expect((await screen.findByRole("status")).textContent).toContain("Closed 3 items");
@@ -184,9 +186,11 @@ test("a job's failures wait as one card; Select all and Close N close them at on
   expect(screen.queryByRole("region", { name: "Selected items" })).toBeNull();
 });
 
-test("on a wide screen the chat sits beside the Inbox and stays open across reloads; a chat deleted elsewhere is forgotten", async () => {
+test("on a wide screen chat opens only when requested, and a deleted conversation is forgotten", async () => {
   const server = serve(true, { "pi-jobs-inbox-chat-open": "1", "pi-jobs-inbox-chat": "7" });
   renderInbox();
+  expect(screen.queryByRole("heading", { name: "Inbox chat" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Resume chat" }));
   const dock = await screen.findByRole("complementary", { name: "Chat" });
   expect(dock.getAttribute("aria-modal")).toBeNull();
   expect(screen.getByRole("main").hasAttribute("inert")).toBe(false);
@@ -201,20 +205,20 @@ test("on a wide screen the chat sits beside the Inbox and stays open across relo
   expect((await screen.findByRole("link", { name: "Open in Chat" })).getAttribute("href")).toBe("/chats/9");
 
   fireEvent.keyDown(document, { key: "Escape" });
-  expect(screen.getByRole("heading", { name: "Ask about the inbox" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Inbox chat" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Close chat" }));
-  expect(screen.queryByRole("heading", { name: "Ask about the inbox" })).toBeNull();
-  expect(server.storage.has("pi-jobs-inbox-chat-open")).toBe(false);
+  expect(screen.queryByRole("heading", { name: "Inbox chat" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Resume chat" })).toBeTruthy();
 });
 
 test("on a narrow screen the chat is a dialog over the Inbox: it starts closed, the page is out of reach under it, and Escape closes it", async () => {
   serve(false, { "pi-jobs-inbox-chat-open": "1" });
   renderInbox();
   await screen.findByText("Failed 3 times");
-  expect(screen.queryByRole("heading", { name: "Ask about the inbox" })).toBeNull();
+  expect(screen.queryByRole("heading", { name: "Inbox chat" })).toBeNull();
   expect(screen.queryByRole("dialog")).toBeNull();
 
-  const toggle = screen.getByRole("button", { name: "Ask about it" });
+  const toggle = screen.getByRole("button", { name: "Inbox chat" });
   toggle.focus();
   fireEvent.click(toggle);
   const dialog = await screen.findByRole("dialog", { name: "Chat" });
@@ -266,6 +270,7 @@ test("handed-off items stay out of single, selected and all starts until explici
   expect(screen.getAllByRole("button", { name: "Start" })).toHaveLength(1);
   expect(screen.queryByRole("button", { name: "Start all 2" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+  fireEvent.click(screen.getByRole("button", { name: "Actions" }));
   expect(screen.getByRole("button", { name: "Start 1" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Combine 2" })).toBeNull();
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
@@ -305,6 +310,7 @@ test("selecting multiple items lets you pick an agent/model (e.g. pi:agy), give 
     const bar = screen.getByRole("region", { name: "Selected items" });
     expect(bar.textContent).toContain("2 selected");
     expect(bar.textContent).toContain("my-ai");
+    fireEvent.click(screen.getByRole("button", { name: "Actions" }));
     expect(screen.getByRole("button", { name: "Combine 2" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Start 2" })).toBeTruthy();
 
@@ -317,7 +323,7 @@ test("selecting multiple items lets you pick an agent/model (e.g. pi:agy), give 
     fireEvent.change(noteInput, { target: { value: "Keep Full control Settings-only and reuse the shares video pipeline" } });
 
     // Triage runs read-only multi-item triage (`intent: "triage"`).
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Triage" })));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Ask in chat" })));
     expect(server.posts[0]).toEqual({
       path: "/api/chats",
       body: {
@@ -336,6 +342,7 @@ test("selecting multiple items lets you pick an agent/model (e.g. pi:agy), give 
     fireEvent.click(screen.getByRole("button", { name: "+1 more in my-ai" }));
     const noteInput2 = screen.getByRole("textbox", { name: "Note for selected items" });
     fireEvent.change(noteInput2, { target: { value: "Ship both Myai fixes in one branch" } });
+    fireEvent.click(screen.getByRole("button", { name: "Actions" }));
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Combine 2" })));
     expect(server.posts[1]).toEqual({
       path: "/api/items/batch",
@@ -351,7 +358,8 @@ test("selecting multiple items lets you pick an agent/model (e.g. pi:agy), give 
     fireEvent.click(screen.getByRole("checkbox", { name: "Select all 3 failures of Site sync" }));
     const noteInput3 = screen.getByRole("textbox", { name: "Note for selected items" });
     fireEvent.change(noteInput3, { target: { value: "Check why Site sync failed and fix the script" } });
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Action" })));
+    fireEvent.click(screen.getByRole("button", { name: "Actions" }));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Act in chat" })));
     expect(server.posts[2]).toEqual({
       path: "/api/chats",
       body: {

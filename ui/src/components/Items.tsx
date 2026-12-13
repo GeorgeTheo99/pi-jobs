@@ -164,6 +164,7 @@ export function WaitingCard({ item, job, onChanged, selection }: { item: Item; j
   const [busy, setBusy] = useState<"approve" | "dismiss" | "close" | "propose" | "handoff" | null>(null);
   const [error, setError] = useState<Error | null>(null);
   const run = itemRun(item);
+  const selected = selection?.selected.has(item.id);
   const withPi = item.latestHandoff && !item.latestHandoff.returnedAt;
   const act = async (kind: "approve" | "dismiss" | "close" | "propose" | "handoff", action: () => Promise<unknown>) => {
     setBusy(kind);
@@ -190,7 +191,7 @@ export function WaitingCard({ item, job, onChanged, selection }: { item: Item; j
   return (
     <li
       aria-busy={busy !== null}
-      className={`grid gap-3 rounded-[12px] border p-4 ${failed ? "border-red/50 bg-red/5" : "border-steel/30 bg-inkwell/40"} ${selection?.pointed.has(item.id) ? "pointed" : ""}`}
+      className={`grid min-w-0 gap-x-5 gap-y-2 rounded-[10px] border px-4 py-3 @3xl:grid-cols-[minmax(0,1fr)_auto] ${selected ? "border-amber/70 bg-amber/5" : failed ? "border-red/50 bg-red/5" : "border-steel/30 bg-inkwell/40"} ${selection?.pointed.has(item.id) ? "pointed" : ""}`}
     >
       <div className="flex flex-wrap items-center gap-2">
         {selection && (
@@ -198,29 +199,7 @@ export function WaitingCard({ item, job, onChanged, selection }: { item: Item; j
         )}
         <ItemPill item={item} />
         {kind && <span className="chip capitalize">{kind}</span>}
-      </div>
-      <Link to={`/runs/${run.id}`} className="group grid gap-1.5">
-        <span className="line-clamp-3 text-[15px] leading-snug font-semibold text-bone group-hover:text-amber">{title}</span>
-        <ItemMeta item={item} job={job} now={now} />
-      </Link>
-      {proposalHeadline && (
-        <Link
-          to={`/runs/${run.id}`}
-          className="grid gap-1 rounded-[9px] border border-amber/30 bg-amber/5 px-3 py-2 text-[13px] leading-relaxed text-bone hover:border-amber/50"
-        >
-          <span className="text-[11px] font-bold tracking-wider text-amber uppercase">Agent proposal</span>
-          <span className="line-clamp-3">{proposalHeadline}</span>
-        </Link>
-      )}
-      {proposalFailed && !withPi && (
-        <p className="text-[12.5px] text-fog">
-          Couldn't prepare a proposal ({proposal.error ?? "failed"}). Open to retry or start anyway.
-        </p>
-      )}
-      {detail && <p className={`line-clamp-2 text-[13px] leading-relaxed ${failed ? "text-red" : "text-fog"}`}>{detail}</p>}
-      <ErrorNote error={error} />
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-[12px] text-fog">
+        <span className="text-[12px] text-bone/70">
           {item.state === "approval"
             ? paused
               ? "Job is paused. Resume it to start."
@@ -231,12 +210,34 @@ export function WaitingCard({ item, job, onChanged, selection }: { item: Item; j
               ? "Check live state before releasing again"
               : null}
         </span>
+      </div>
+      <Link to={`/runs/${run.id}`} className="group col-start-1 grid min-w-0 gap-1">
+        <span className="line-clamp-3 text-[15px] leading-snug font-semibold text-bone group-hover:text-amber">{title}</span>
+        <ItemMeta item={item} job={job} now={now} />
+      </Link>
+      {proposalHeadline && (
+        <Link
+          to={`/runs/${run.id}`}
+          className="col-span-full grid gap-1 border-l-2 border-amber/40 pl-3 text-[13px] leading-relaxed text-bone hover:border-amber"
+        >
+          <span className="text-[11px] font-bold tracking-wider text-amber uppercase">Agent proposal</span>
+          <span className="line-clamp-3">{proposalHeadline}</span>
+        </Link>
+      )}
+      {proposalFailed && !withPi && (
+        <p className="text-[12.5px] text-fog">
+          Couldn't prepare a proposal ({proposal.error ?? "failed"}). Open to retry or start anyway.
+        </p>
+      )}
+      {detail && <p className={`col-span-full line-clamp-2 text-[13px] leading-relaxed ${failed ? "text-red" : "text-fog"}`}>{detail}</p>}
+      <ErrorNote error={error} />
+      <div hidden={Boolean(selection?.selected.size)} className="@3xl:col-start-2 @3xl:row-start-1 @3xl:row-span-2 @3xl:self-center">
         <div className="flex w-full flex-wrap justify-end gap-2 sm:w-auto">
           {withPi && <ReturnToJobs ids={[item.latestHandoff!.id]} onReturned={onChanged} />}
           {withPi && item.latestHandoff?.alive && (
             <button
               type="button"
-              className="btn btn-ghost"
+              className="btn btn-ghost btn-sm"
               disabled={busy !== null}
               onClick={() => void act("handoff", () => openHandoffSession(item.latestHandoff!))}
             >
@@ -246,13 +247,13 @@ export function WaitingCard({ item, job, onChanged, selection }: { item: Item; j
           )}
           {item.state === "approval" ? (
             <>
-              <button type="button" className="btn btn-ghost" disabled={busy !== null} onClick={() => void act("dismiss", () => api.cancelRun(run.id))}>
+              <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => void act("dismiss", () => api.cancelRun(run.id))}>
                 {busy === "dismiss" ? "Dismissing…" : "Dismiss"}
               </button>
               {canPropose && (
                 <button
                   type="button"
-                  className="btn btn-ghost"
+                  className="btn btn-ghost btn-sm"
                   disabled={busy !== null}
                   onClick={() => void act("propose", () => api.proposeRun(run.id))}
                 >
@@ -263,7 +264,7 @@ export function WaitingCard({ item, job, onChanged, selection }: { item: Item; j
               {!withPi && (
                 <button
                   type="button"
-                  className="btn btn-primary"
+                  className="btn btn-primary btn-sm"
                   disabled={busy !== null || paused}
                   onClick={() => void act("approve", () => api.approveRun(run.id))}
                 >
@@ -276,19 +277,19 @@ export function WaitingCard({ item, job, onChanged, selection }: { item: Item; j
             <>
               <button
                 type="button"
-                className="btn btn-ghost"
+                className="btn btn-ghost btn-sm"
                 disabled={busy !== null}
                 onClick={() => void act("close", () => api.markClosed(item.latestWork.id, true))}
               >
                 {busy === "close" ? "Closing…" : "Close"}
               </button>
               {!withPi && item.state === "decision" ? (
-                <Link to={`/runs/${run.id}?followUp=implement`} className="btn btn-primary">
+                <Link to={`/runs/${run.id}?followUp=implement`} className="btn btn-primary btn-sm">
                   <CornerDownRight aria-hidden className="size-3.5" />
                   Implement it
                 </Link>
               ) : (
-                <Link to={`/runs/${run.id}`} className="btn btn-primary">
+                <Link to={`/runs/${run.id}`} className="btn btn-primary btn-sm">
                   {failed ? "See what failed" : "Review"}
                 </Link>
               )}
@@ -327,7 +328,7 @@ export function FailingCard({
   return (
     <li
       aria-busy={closing}
-      className={`grid gap-3 rounded-[12px] border border-red/50 bg-red/5 p-4 ${items.some((item) => selection.pointed.has(item.id)) ? "pointed" : ""}`}
+      className={`grid gap-3 rounded-[10px] border p-4 ${ticked ? "border-amber/70 bg-amber/5" : "border-red/50 bg-red/5"} ${items.some((item) => selection.pointed.has(item.id)) ? "pointed" : ""}`}
     >
       <div className="flex flex-wrap items-center gap-2">
         <Tick

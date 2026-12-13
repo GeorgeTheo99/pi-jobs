@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { api, type Job } from "@/lib/api";
+import { JobOverview } from "./JobPage";
 import { JobsPage } from "./JobsPage";
 
 const makeJob = (overrides: Partial<Job>): Job => ({
@@ -37,6 +38,26 @@ const makeJob = (overrides: Partial<Job>): Job => ({
   lastRun: null,
   webhookPath: "/api/hooks/1",
   ...overrides,
+});
+
+test("saved job behavior is readable without editing or exposing a webhook token", () => {
+  const job = makeJob({
+    kind: "agent", description: "Find duplicates.", prompt: "Inspect reports", effectiveAgent: "pi",
+    watchCommand: "check-feed", webhookToken: "not-for-display", approveRuns: true, proposeBeforeApproval: true,
+    checkCommand: "npm test", releaseInstructions: "Ship it", autoRelease: false,
+  });
+  const { container, rerender } = render(<JobOverview job={job} />);
+  expect(screen.getByText("Find duplicates.")).toBeTruthy();
+  expect(screen.getByText(/checks for new items.*webhook/i)).toBeTruthy();
+  expect(screen.getByText(/prepares a proposal/)).toBeTruthy();
+  expect(screen.getByText(/Requires your approval to release/)).toBeTruthy();
+  expect(container.textContent).not.toContain("not-for-display");
+  fireEvent.click(screen.getByText("View instructions and configuration"));
+  expect(screen.getByText("Inspect reports")).toBeTruthy();
+  rerender(<JobOverview job={makeJob({ schedule: null })} />);
+  expect(screen.getByText("Runs only when started manually.")).toBeTruthy();
+  expect(screen.getByText("Runs a shell command in app.")).toBeTruthy();
+  expect(screen.queryByText("Results")).toBeNull();
 });
 
 function renderJobs(initialEntry = "/jobs") {
@@ -138,6 +159,7 @@ test("filters jobs by search, status, and kind, and orders jobs and folders", as
     makeJob({
       id: 2,
       name: "Zulu triage",
+      description: "Finds duplicate reports.",
       folder: "Support",
       kind: "agent",
       baseRef: "main",
@@ -158,6 +180,10 @@ test("filters jobs by search, status, and kind, and orders jobs and folders", as
   renderJobs();
   await screen.findByText("Alpha backup");
 
+  expect(screen.getByText("Finds duplicate reports.")).toBeTruthy();
+  fireEvent.change(screen.getByRole("searchbox", { name: "Filter jobs" }), { target: { value: "duplicate" } });
+  expect(screen.queryByText("Alpha backup")).toBeNull();
+  expect(screen.getByText("Zulu triage")).toBeTruthy();
   // Search filter
   fireEvent.change(screen.getByRole("searchbox", { name: "Filter jobs" }), { target: { value: "triage" } });
   expect(screen.getByText("Zulu triage")).toBeTruthy();

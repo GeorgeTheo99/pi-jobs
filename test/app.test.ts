@@ -98,6 +98,27 @@ test("jobs can be created, listed, updated and deleted", async (t) => {
   assert.equal((await app.call("GET", `/api/jobs/${created.json.id}`)).status, 404);
 });
 
+test("job descriptions survive partial updates without changing the executable prompt", async (t) => {
+  const app = await startApp(t);
+  const created = await app.call("POST", "/api/jobs", {
+    name: "Reports", repoPath: app.repo, baseRef: "main", prompt: "Inspect reports", description: "  Screens support tickets.  ",
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.json));
+  const path = `/api/jobs/${created.json.id}`;
+  assert.equal(created.json.description, "Screens support tickets.");
+  assert.equal((await app.call("GET", "/api/jobs")).json[0].description, created.json.description);
+  assert.equal((await app.call("PUT", path, { name: "Renamed" })).json.description, created.json.description);
+  const changed = await app.call("PATCH", path, { description: "Flags duplicates." });
+  assert.equal(changed.json.description, "Flags duplicates.");
+  assert.equal(changed.json.prompt, "Inspect reports");
+  for (const description of [123, "x".repeat(1001)]) {
+    const invalid = await app.call("PATCH", path, { description });
+    assert.equal(invalid.status, 400);
+    assert.ok(invalid.json.fields.description);
+  }
+  assert.equal((await app.call("PATCH", path, { description: "" })).json.description, null);
+});
+
 test("job validation reports each bad field", async (t) => {
   const app = await startApp(t);
   const res = await app.call("POST", "/api/jobs", {
