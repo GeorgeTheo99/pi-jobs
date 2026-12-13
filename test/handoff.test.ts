@@ -14,7 +14,7 @@ import { ChatRunner } from "../src/chat.ts";
 import { loadConfig } from "../src/config.ts";
 import { createTmuxExecutor, HandoffService, type TmuxExecutor, type TmuxWindow } from "../src/handoff.ts";
 import { Scheduler } from "../src/scheduler.ts";
-import { git, setup, waitForFinish } from "./helpers.ts";
+import { git, makeRepo, setup, waitForFinish } from "./helpers.ts";
 
 const execFileP = promisify(execFile);
 
@@ -308,6 +308,90 @@ test("job handoff generates prompt, opens in repo directory, validates non-Pi ag
   assert.notEqual(next.json.sessionId, launched.json.sessionId);
   assert.notEqual(next.json.handoffFile, launched.json.handoffFile);
   assert.equal(readFileSync(launched.json.handoffFile, "utf8"), "Custom job handoff prompt\n");
+});
+
+test("Inbox triage links one session to every item; returns are explicit, per-item and stale safe", async (t) => {
+  const app = await startHandoffApp(t);
+  const makeItem = async (name: string, repoPath: string) => {
+    const job = await app.call("POST", "/api/jobs", { name, repoPath, baseRef: "main", prompt: "Test" });
+    assert.equal(job.status, 201, JSON.stringify(job.json));
+    const run = app.store.createRun(job.json.id, "watch", "pi", JSON.stringify({ title: name }));
+    return app.store.updateRun(run.id, { status: "awaiting_approval" })!;
+  };
+  const a = await makeItem("Missing panel", app.repo);
+  const b = await makeItem("Panel absent", app.repo);
+  const runIds = [a.id, b.id];
+  const payload = { runIds, note: "Check for duplicates" };
+  const preview = await app.call("POST", "/api/items/handoff-prompt", payload);
+  assert.equal(preview.status, 200, JSON.stringify(preview.json));
+  assert.equal(preview.json.cwd, app.repo);
+  assert.match(preview.json.prompt, /read-only/);
+  assert.match(preview.json.prompt, /Check for duplicates/);
+  assert.match(preview.json.prompt, /Missing panel/);
+  assert.match(preview.json.prompt, /Panel absent/);
+  assert.equal(app.tmux.opened.length, 0);
+  assert.equal((await app.call("POST", "/api/items/handoff", { runIds: [a.id, a.id] })).status, 400);
+  app.store.updateRun(b.id, { status: "canceled" });
+  assert.equal((await app.call("POST", "/api/items/handoff", payload)).status, 409);
+  app.store.updateRun(b.id, { status: "awaiting_approval" });
+  assert.equal(app.tmux.opened.length, 0);
+  const handoff = await app.call("POST", "/api/items/handoff", payload);
+  assert.equal(handoff.status, 200, JSON.stringify(handoff.json));
+  assert.equal(app.tmux.opened.length, 1);
+  const [first, second] = runIds.map((id) => app.store.handoffsForItem(id)[0]!);
+  assert.equal(first!.sessionId, second!.sessionId);
+  assert.equal(first!.handoffFile, second!.handoffFile);
+  assert.equal(second!.requestedBy, "owner");
+  app.tmux.windows = [];
+  for (const id of runIds) {
+    for (const action of ["approve", "propose"]) {
+      const blocked = await app.call("POST", `/api/runs/${id}/${action}`, {});
+      assert.equal(blocked.status, 409);
+      assert.match(blocked.json.error, /Return it to pi-jobs/);
+    }
+    assert.equal(app.store.getRun(id)?.status, "awaiting_approval");
+  }
+  const batch = await app.call("POST", "/api/items/batch", { runIds });
+  assert.equal(batch.status, 409);
+  assert.match(batch.json.error, /Return it to pi-jobs/);
+  const next = await app.call("POST", `/api/runs/${a.id}/handoff`, {});
+  assert.equal(next.status, 200);
+  const giveBack = (handoffIds: number[]) => app.call("POST", "/api/handoffs/return", { handoffIds });
+  assert.equal((await giveBack([second!.id, first!.id])).status, 409);
+  assert.equal(app.store.getHandoff(second!.id)?.returnedAt, null);
+  assert.equal((await giveBack([next.json.id])).status, 200);
+  assert.ok(app.store.getHandoff(first!.id)?.returnedAt);
+  assert.equal(app.store.getHandoff(second!.id)?.returnedAt, null);
+  assert.equal(app.store.getRun(a.id)?.status, "awaiting_approval");
+  assert.equal((await app.call("GET", `/api/runs/${a.id}/item`)).json.handoffs.length, 2);
+  app.store.assertCanStart(a.itemId);
+  assert.throws(() => app.store.assertCanStart(b.itemId), /with Pi/);
+  assert.throws(() => app.runner.followUp(b, "Implement"), /with Pi/);
+  assert.throws(() => app.store.createRelease(b, "pi", "Release"), /with Pi/);
+
+  const other = await makeItem("Another repo", makeRepo(path.join(app.root, "other")));
+  const mixed = await app.call("POST", "/api/items/handoff", { runIds: [a.id, other.id], prompt: "Edited mixed briefing" });
+  assert.equal(mixed.status, 200);
+  assert.notEqual(mixed.json.cwd, app.repo);
+  assert.equal(mixed.json.cwd, path.join(app.handoffDir, "triage"));
+  assert.equal(readFileSync(mixed.json.handoffFile, "utf8"), "Edited mixed briefing");
+  assert.equal(app.store.handoffsForItem(other.id)[0]?.sessionId, mixed.json.sessionId);
+  assert.equal((await giveBack([mixed.json.id, app.store.handoffsForItem(other.id)[0]!.id])).status, 200);
+  app.store.assertCanStart(other.id);
+});
+
+test("failed launches do not leave an approval blocked", async (t) => {
+  const app = await startHandoffApp(t);
+  const job = await app.call("POST", "/api/jobs", { name: "Test", repoPath: app.repo, baseRef: "main", prompt: "Test" });
+  const run = app.store.createRun(job.json.id, "watch", "pi", null);
+  app.store.updateRun(run.id, { status: "awaiting_approval" });
+  app.tmux.openWindow = async () => {
+    assert.throws(() => app.runner.approve(run.id), /with Pi/);
+    throw new Error("tmux offline");
+  };
+  assert.equal((await app.call("POST", `/api/runs/${run.id}/handoff`, {})).status, 500);
+  assert.equal(app.store.handoffsForItem(run.id).length, 0);
+  app.store.assertCanStart(run.id);
 });
 
 test("settings validate and preserve handoffTmuxSession and handoffTerminalUrl", async (t) => {

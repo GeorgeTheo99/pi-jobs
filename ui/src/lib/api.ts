@@ -40,11 +40,11 @@ export interface VerifiedReleaseLink {
 }
 
 export type HandoffKind = "item" | "job";
-export type HandoffCwdKind = "kept_worktree" | "branch_worktree" | "repo";
+export type HandoffCwdKind = "kept_worktree" | "branch_worktree" | "repo" | "triage";
 
 /** Read-only preview of a generated agent prompt and where a bespoke Pi session will open. */
 export interface HandoffPromptPreview {
-  kind: HandoffKind;
+  kind: HandoffKind | "triage";
   prompt: string;
   cwd: string;
   cwdKind: HandoffCwdKind;
@@ -58,6 +58,7 @@ export interface HandoffPromptPreview {
 
 /** A bespoke interactive Pi session launched in tmux from a pi-jobs item or job. */
 export interface HandoffRecord {
+  returnedAt: string | null;
   sessionId: string | null;
   exitCode: number | null;
   resumeCommand: string | null;
@@ -86,6 +87,7 @@ export interface HandoffRecord {
 
 /** Compact summary of an item's newest bespoke Pi handoff, included on item lists. */
 export interface HandoffSummary {
+  returnedAt: string | null;
   sessionId: string | null;
   exitCode: number | null;
   id: number;
@@ -712,6 +714,11 @@ export const api = {
   /** A run's item, with every run's report. */
   item: (runId: number) => request<ItemData>("GET", `/api/runs/${runId}/item`),
   /** Generated self-contained prompt and workspace preview for handing off an item to Pi. */
+  returnHandoffs: (handoffIds: number[]) => request<{ returned: number }>("POST", "/api/handoffs/return", { handoffIds }),
+  triageHandoffPrompt: (runIds: number[], note: string, agent: AgentId | null) =>
+    request<HandoffPromptPreview>("POST", "/api/items/handoff-prompt", { runIds, note, agent }),
+  handoffTriage: (runIds: number[], options: { prompt: string; note: string; agent: AgentId }) =>
+    request<HandoffRecord>("POST", "/api/items/handoff", { runIds, ...options }),
   runHandoffPrompt: (runId: number) => request<HandoffPromptPreview>("GET", `/api/runs/${runId}/handoff-prompt`),
   /** Launches a bespoke interactive Pi session in tmux for this item and marks it handed off. */
   handoffRun: (runId: number, options: { prompt?: string; note?: string; agent?: AgentId; tmuxSession?: string } = {}) =>

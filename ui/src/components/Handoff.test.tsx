@@ -18,6 +18,7 @@ const samplePreview: HandoffPromptPreview = {
 
 const sampleHandoff: HandoffRecord = {
   id: 7,
+  returnedAt: null,
   sessionId: "session-7",
   exitCode: null,
   resumeCommand: "cd /tmp && pi --session session-7",

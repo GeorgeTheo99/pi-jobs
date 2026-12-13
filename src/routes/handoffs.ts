@@ -22,6 +22,14 @@ function parseHandoffBody(body: Record<string, unknown>) {
   return { prompt, note, agent, tmuxSession };
 }
 
+function selectionIds(value: unknown): number[] {
+  if (!Array.isArray(value) || !value.length || value.length > 500 ||
+      !value.every((id) => Number.isSafeInteger(id) && id > 0) || new Set(value).size !== value.length) {
+    throw new HttpError(400, "Select 1 to 500 distinct items");
+  }
+  return value;
+}
+
 function mapHandoffError(error: unknown): never {
   if (error instanceof HandoffError) throw new HttpError(error.status, error.message, error.fields);
   throw error;
@@ -30,6 +38,26 @@ function mapHandoffError(error: unknown): never {
 export function handoffRoutes(ctx: AppContext): Route[] {
   const { store, handoffs, findJob, findRun } = ctx;
   return [
+    [
+      "POST",
+      /^\/api\/items\/handoff(-prompt)?$/,
+      async (req, [preview]) => {
+        const body = await readJson(req);
+        const ids = selectionIds(body.runIds);
+        const options = parseHandoffBody(body);
+        if (preview) return handoffs.previewTriage(ids, options).catch(mapHandoffError);
+        return handoffs.handoffTriage(ids, { ...options, requestedBy: ctx.sessions.get(req)?.name ?? null }).catch(mapHandoffError);
+      },
+    ],
+    [
+      "POST",
+      /^\/api\/handoffs\/return$/,
+      async (req) => {
+        const ids = selectionIds((await readJson(req)).handoffIds);
+        store.returnHandoffs(ids);
+        return { returned: ids.length };
+      },
+    ],
     [
       "GET",
       /^\/api\/runs\/(\d+)\/handoff-prompt$/,

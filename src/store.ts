@@ -264,6 +264,7 @@ export interface Handoff {
   branch: string | null;
   worktree: string | null;
   handoffFile: string;
+  returnedAt: string | null;
   sessionId: string | null;
   tmuxSession: string;
   tmuxWindowId: string;
@@ -274,7 +275,7 @@ export interface Handoff {
   createdAt: string;
 }
 
-export type HandoffInput = Omit<Handoff, "id" | "createdAt">;
+export type HandoffInput = Omit<Handoff, "id" | "createdAt" | "returnedAt">;
 
 /** One message from the owner and the agent's reply, with the actions it proposed. */
 export interface ChatTurn {
@@ -497,6 +498,7 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ["runs", "item_id", "INTEGER"],
   ["runs", "session_id", "TEXT"],
   ["handoffs", "session_id", "TEXT"],
+  ["handoffs", "returned_at", "TEXT"],
   ["jobs", "ship_command", "TEXT"],
   ["jobs", "release_instructions", "TEXT"],
   ["jobs", "auto_release", "INTEGER NOT NULL DEFAULT 0"],
@@ -697,6 +699,7 @@ function toHandoff(row: Row): Handoff {
     branch: (row.branch as string | null) ?? null,
     worktree: (row.worktree as string | null) ?? null,
     handoffFile: String(row.handoff_file),
+    returnedAt: (row.returned_at as string | null) ?? null,
     sessionId: (row.session_id as string | null) ?? null,
     tmuxSession: String(row.tmux_session),
     tmuxWindowId: String(row.tmux_window_id),
@@ -771,6 +774,7 @@ function toRun(row: Row): Run {
 }
 
 export class BatchRefusedError extends Error {}
+export class ItemHandedOffError extends Error {}
 
 export interface Batch {
   id: number;
@@ -1300,6 +1304,7 @@ export class Store {
   /** Queues a run that continues `of` (a finished run) with new instructions, keeping its payload and item. */
   createFollowUp(of: Run, agent: AgentId, instructions: string, mode: RunMode = "change", agentOverride = false): Run {
     this.assertIndependent(of.itemId);
+    this.assertCanStart(of.itemId);
     const result = this.db
       .prepare(
         `INSERT INTO runs (job_id, trigger, status, agent, agent_override, payload, follow_up_of, instructions, mode, item_id, created_at)
@@ -1317,6 +1322,7 @@ export class Store {
     agentOverride = false,
   ): Run {
     this.assertIndependent(of.itemId);
+    this.assertCanStart(of.itemId);
     const result = this.db
       .prepare(
         `INSERT INTO runs (job_id, trigger, status, agent, agent_override, payload, follow_up_of, instructions, mode, item_id, created_at)
@@ -1667,6 +1673,43 @@ export class Store {
       }
     }
     return related;
+  }
+
+  // The single runner must also honor a handoff while tmux is starting, before
+  // its window id is known. Never keep a SQLite transaction open across an await.
+  private readonly launchingHandoffs = new Set<number>();
+
+  async duringHandoff<T>(ids: number[], launch: () => Promise<T>): Promise<T> {
+    for (const id of ids) {
+      if (this.launchingHandoffs.has(id) || this.itemRuns(id).some((r) => r.status === "queued" || r.status === "running")) {
+        throw new ItemHandedOffError(`Item #${id} is busy. Wait for it to finish before handing off.`);
+      }
+    }
+    for (const id of ids) this.launchingHandoffs.add(id);
+    try {
+      return await launch();
+    } finally {
+      for (const id of ids) this.launchingHandoffs.delete(id);
+    }
+  }
+
+  assertCanStart(itemId: number): void {
+    if (this.launchingHandoffs.has(itemId) || this.handoffsForItem(itemId, 1)[0]?.returnedAt === null) {
+      throw new ItemHandedOffError(`Item #${itemId} is with Pi. Return it to pi-jobs before starting work.`);
+    }
+  }
+
+  returnHandoffs(ids: number[]): void {
+    this.transaction(() => {
+      const time = now();
+      for (const id of ids) {
+        const h = this.getHandoff(id);
+        if (!h?.itemId || h.returnedAt || this.launchingHandoffs.has(h.itemId) || this.handoffsForItem(h.itemId, 1)[0]?.id !== id) {
+          throw new ItemHandedOffError("Handoff changed. Refresh and select the current handoff.");
+        }
+        this.db.prepare("UPDATE handoffs SET returned_at = ? WHERE item_id = ? AND returned_at IS NULL").run(time, h.itemId);
+      }
+    });
   }
 
   createHandoff(input: HandoffInput): Handoff {

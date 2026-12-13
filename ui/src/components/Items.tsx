@@ -1,7 +1,7 @@
 import { Check, ChevronDown, ChevronRight, CornerDownRight, ExternalLink, LoaderCircle, Sparkles } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { HandoffChip } from "@/components/Handoff";
+import { HandoffChip, ReturnToJobs } from "@/components/Handoff";
 import { ErrorNote } from "@/components/ui";
 import { agentLabel, api, isReleaseMode, type Job } from "@/lib/api";
 import { relativeTime, repoName, runDelaySummary } from "@/lib/format";
@@ -164,6 +164,7 @@ export function WaitingCard({ item, job, onChanged, selection }: { item: Item; j
   const [busy, setBusy] = useState<"approve" | "dismiss" | "close" | "propose" | "handoff" | null>(null);
   const [error, setError] = useState<Error | null>(null);
   const run = itemRun(item);
+  const withPi = item.latestHandoff && !item.latestHandoff.returnedAt;
   const act = async (kind: "approve" | "dismiss" | "close" | "propose" | "handoff", action: () => Promise<unknown>) => {
     setBusy(kind);
     setError(null);
@@ -183,7 +184,7 @@ export function WaitingCard({ item, job, onChanged, selection }: { item: Item; j
   const proposal = item.state === "approval" ? latestProposal(item) : null;
   const proposalHeadline = proposal?.status === "succeeded" ? proposal.summaryHeadline : null;
   const proposalFailed = proposal && (proposal.status === "failed" || proposal.status === "timed_out");
-  const canPropose = item.state === "approval" && run.mode !== "command" && job?.kind !== "command" && !proposalHeadline;
+  const canPropose = !withPi && item.state === "approval" && run.mode !== "command" && job?.kind !== "command" && !proposalHeadline;
   const detail = failed ? failureText(item) : item.state === "approval" ? null : run.summaryHeadline;
   const title = itemTitle(item, job?.name);
   return (
@@ -211,7 +212,7 @@ export function WaitingCard({ item, job, onChanged, selection }: { item: Item; j
           <span className="line-clamp-3">{proposalHeadline}</span>
         </Link>
       )}
-      {proposalFailed && (
+      {proposalFailed && !withPi && (
         <p className="text-[12.5px] text-fog">
           Couldn't prepare a proposal ({proposal.error ?? "failed"}). Open to retry or start anyway.
         </p>
@@ -231,7 +232,8 @@ export function WaitingCard({ item, job, onChanged, selection }: { item: Item; j
               : null}
         </span>
         <div className="flex w-full flex-wrap justify-end gap-2 sm:w-auto">
-          {item.latestHandoff?.alive && (
+          {withPi && <ReturnToJobs ids={[item.latestHandoff!.id]} onReturned={onChanged} />}
+          {withPi && item.latestHandoff?.alive && (
             <button
               type="button"
               className="btn btn-ghost"
@@ -258,15 +260,17 @@ export function WaitingCard({ item, job, onChanged, selection }: { item: Item; j
                   {busy === "propose" ? "Reviewing…" : "Review first"}
                 </button>
               )}
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={busy !== null || paused}
-                onClick={() => void act("approve", () => api.approveRun(run.id))}
-              >
-                <Check aria-hidden className="size-3.5" />
-                {busy === "approve" ? "Starting…" : "Start"}
-              </button>
+              {!withPi && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={busy !== null || paused}
+                  onClick={() => void act("approve", () => api.approveRun(run.id))}
+                >
+                  <Check aria-hidden className="size-3.5" />
+                  {busy === "approve" ? "Starting…" : "Start"}
+                </button>
+              )}
             </>
           ) : (
             <>
@@ -278,7 +282,7 @@ export function WaitingCard({ item, job, onChanged, selection }: { item: Item; j
               >
                 {busy === "close" ? "Closing…" : "Close"}
               </button>
-              {item.state === "decision" ? (
+              {!withPi && item.state === "decision" ? (
                 <Link to={`/runs/${run.id}?followUp=implement`} className="btn btn-primary">
                   <CornerDownRight aria-hidden className="size-3.5" />
                   Implement it
@@ -380,6 +384,7 @@ export function FailingCard({
                 label={`Select run #${itemRun(item).id}`}
                 onChange={(on) => selection.select([item], on)}
               />
+              {item.latestHandoff && <HandoffChip handoff={item.latestHandoff} />}
               <Link to={`/runs/${itemRun(item).id}`} className="grid min-w-0 flex-1 gap-0.5 hover:text-amber">
                 <span className="truncate text-[13px] text-bone">{failureText(item) ?? "Failed"}</span>
                 <span className="text-[12px] text-fog">

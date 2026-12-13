@@ -10,7 +10,7 @@ import type { Notifier } from "./notify.ts";
 import { HttpError, bearerToken, proxyPrefix, sendJson } from "./http.ts";
 import { BatchRefusedError, FollowUpRefusedError, JobPausedError, QueueFullError, ReleaseRefusedError, type Runner } from "./runner.ts";
 import type { Scheduler } from "./scheduler.ts";
-import type { Store } from "./store.ts";
+import { ItemHandedOffError, type Store } from "./store.ts";
 import { adminRoutes } from "./routes/admin.ts";
 import { chatRoutes } from "./routes/chats.ts";
 import { createContext, type Route } from "./routes/context.ts";
@@ -64,6 +64,7 @@ function domainStatus(error: unknown): number | null {
     error instanceof ReleaseRefusedError ||
     error instanceof FollowUpRefusedError ||
     error instanceof BatchRefusedError ||
+    error instanceof ItemHandedOffError ||
     error instanceof JobPausedError ||
     error instanceof ChatBusyError
   ) {

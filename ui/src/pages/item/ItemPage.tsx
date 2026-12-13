@@ -67,6 +67,7 @@ export function ItemPage() {
   const batch = item.batch;
   const inBatch = !!batch && (batch.id === item.id || batch.outcome !== "split");
   const held = inBatch && (batch.id !== item.id || batch.outcome !== "active");
+  const withPi = Boolean(item.latestHandoff && !item.latestHandoff.returnedAt);
   const waiting = held ? null : item.runs.find((r) => r.status === "awaiting_approval") ?? null;
   const itemFinished = !item.runs.some((r) => isActive(r.status));
   let replyIndex = -1;
@@ -157,7 +158,7 @@ export function ItemPage() {
               <MessagesSquare aria-hidden className="size-3.5" />
               Chat about it
             </Link>
-            {itemFinished && isCommandItem && !itemFailed && (
+            {!withPi && itemFinished && isCommandItem && !itemFailed && (
               <button type="button" className="btn btn-primary" disabled={runningAgain} onClick={() => void runJobAgain()}>
                 <Play aria-hidden className="size-3.5" />
                 {runningAgain ? "Starting…" : "Run again"}
@@ -179,7 +180,7 @@ export function ItemPage() {
       <ErrorNote error={actionError} />
 
       {item.handoffs && item.handoffs.length > 0 && (
-        <HandoffBanner handoffs={item.handoffs} onNewHandoff={() => setHandoffOpen(true)} />
+        <HandoffBanner onReturned={() => void poll.refresh()} handoffs={item.handoffs} onNewHandoff={() => setHandoffOpen(true)} />
       )}
 
       {rootDelay && (
@@ -248,7 +249,7 @@ export function ItemPage() {
                 <Sparkles aria-hidden className="size-3.5" />
                 {diagnosing ? "Opening chat…" : "Diagnose in Chat"}
               </button>
-              {isCommandItem && (
+              {!withPi && isCommandItem && (
                 <button type="button" className="btn btn-primary btn-sm" disabled={runningAgain} onClick={() => void runJobAgain()}>
                   <Play aria-hidden className="size-3.5" />
                   {runningAgain ? "Starting…" : "Run again"}
@@ -379,6 +380,7 @@ export function ItemPage() {
 
       {waiting && (
         <Approval
+          withPi={withPi}
           run={waiting}
           job={job}
           proposal={proposal}
@@ -413,7 +415,7 @@ export function ItemPage() {
         />
       )}
 
-      {item.canRelease && job && <ReleaseBox key={`release-${item.latest.id}`} item={item} job={job} onReleased={() => void poll.refresh()} />}
+      {!withPi && item.canRelease && job && <ReleaseBox key={`release-${item.latest.id}`} item={item} job={job} onReleased={() => void poll.refresh()} />}
 
       {item.withChanges && itemFinished && (
         <Changes
@@ -425,7 +427,7 @@ export function ItemPage() {
         />
       )}
 
-      {!held && !waiting && (
+      {!held && !waiting && !withPi && (
         hasResumableWorktree ? (
           <Composer key={`composer-${item.root.id}`} item={item} job={job} busy={activeRun} onStarted={() => void poll.refresh()} />
         ) : (

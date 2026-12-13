@@ -13,6 +13,7 @@ export function Approval({
   run,
   job,
   proposal = null,
+  withPi = false,
   onApprove,
   onDismiss,
   onPropose,
@@ -22,6 +23,7 @@ export function Approval({
   run: Run;
   job: Job | null;
   proposal?: Run | null;
+  withPi?: boolean;
   onApprove: (instructions?: string, agent?: AgentId | null) => void;
   onDismiss: () => void;
   onPropose?: (agent?: AgentId | null, instructions?: string) => void;
@@ -68,10 +70,10 @@ export function Approval({
     <section aria-labelledby="approval-title" className="grid gap-4 border-t border-steel/40 pt-5">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 id="approval-title" className="section-heading">
-          Start this run?
+          {withPi ? "With Pi" : "Start this run?"}
         </h2>
         <p className="text-[13px] text-fog">
-          {isCommand ? (
+          {withPi ? "Return this item to pi-jobs before starting a run." : isCommand ? (
             <>
               Approving runs <span className="font-mono text-bone">{job?.command ?? "command"}</span>
               {job && (
@@ -127,7 +129,7 @@ export function Approval({
                 #{proposal.id}
               </Link>
             </div>
-            {onPropose && (
+            {!withPi && onPropose && (
               <button type="button" className="inline-flex items-center gap-1 font-semibold text-fog hover:text-bone" onClick={handlePropose}>
                 <RefreshCw aria-hidden className="size-3" />
                 Re-run proposal
@@ -146,7 +148,7 @@ export function Approval({
               Log #{proposal.id}
             </Link>
           </span>
-          {onPropose && (
+          {!withPi && onPropose && (
             <button type="button" className="btn btn-ghost btn-sm" onClick={handlePropose}>
               <RefreshCw aria-hidden className="size-3" />
               Retry proposal
@@ -179,7 +181,7 @@ export function Approval({
         )}
       </div>
 
-      {!isCommand && (
+      {!withPi && !isCommand && (
         <div className="grid gap-3 sm:grid-cols-[minmax(220px,300px)_minmax(0,1fr)]">
           <div className="grid content-start gap-1.5">
             <label htmlFor="approval-agent" className="text-[12px] font-semibold text-fog">
@@ -232,16 +234,18 @@ export function Approval({
           <button type="button" className="btn btn-ghost" onClick={onDismiss}>
             Dismiss
           </button>
-          {!isCommand && onPropose && !proposalRunning && !proposalReady && (
+          {!withPi && !isCommand && onPropose && !proposalRunning && !proposalReady && (
             <button type="button" className="btn btn-ghost" onClick={handlePropose}>
               <Sparkles aria-hidden className="size-3.5" />
               Review &amp; propose first
             </button>
           )}
-          <button type="button" className="btn btn-primary" disabled={paused} onClick={handleApprove}>
-            <Check aria-hidden className="size-3.5" />
-            Start
-          </button>
+          {!withPi && (
+            <button type="button" className="btn btn-primary" disabled={paused} onClick={handleApprove}>
+              <Check aria-hidden className="size-3.5" />
+              Start
+            </button>
+          )}
         </div>
       </div>
     </section>

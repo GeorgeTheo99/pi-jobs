@@ -296,7 +296,11 @@ summary, branch/commits, log paths and `$PI_JOBS_CLI` commands):
   - The item is marked **Handed to Pi session** (banner on the item page, chip on Inbox/job lists,
     and entry in run details) with live/ended window status and an **Open Pi session** / **Focus in
     tmux** link that selects that exact tmux window before opening Settings' **Web terminal URL**
-    (such as `/terminal/`). A handoff doesn't approve, close, or otherwise change the item's workflow.
+    (such as `/terminal/`). An item handoff leaves the report open, but reserves it for Pi.
+    **Start**, proposals, follow-ups, releases and combining are blocked, including via the API
+    and bulk actions, until **Return to pi-jobs**. Closing the terminal does not release the hold.
+    Return preserves the history, doesn't stop Pi and doesn't start a run. Job-level sessions and
+    copying a prompt don't reserve items.
   - Each handoff starts with a fresh Pi session ID. **Session details** on the item and **Pi sessions**
     on the job show the ID, launch time and requester. When Pi exits, the window stays open at a
     shell with the exit status tracked until it closes. Copy the resume command to reopen the saved
@@ -305,7 +309,9 @@ summary, branch/commits, log paths and `$PI_JOBS_CLI` commands):
 
 The API: `GET /api/runs/<id>/handoff-prompt`, `POST /api/runs/<id>/handoff`,
 `GET /api/jobs/<id>/handoff-prompt`, `POST /api/jobs/<id>/handoff`, `GET /api/handoffs`, and
-`POST /api/handoffs/<id>/focus`.
+`POST /api/handoffs/<id>/focus`. For selections, POST `runIds` (latest run per item) to
+`/api/items/handoff-prompt` or `/api/items/handoff`. POST `handoffIds` (latest handoff per item)
+to `/api/handoffs/return` to return one or more items together.
 
 ### The Inbox
 
@@ -323,6 +329,11 @@ When a lot is waiting:
   card: how many, since when, what most of them say, **See the latest**, and **Close all**. **Show
   all** lists them. Failed releases stay their own cards: each may be half out.
 - **Select, multi-triage, combine, or act.** Every waiting card (failures, failed groups, failed releases, approvals, proposals and reviews) has a tick, **Select all** ticks them all, and per-repository quick-select pills (e.g. `my-ai · 3`, plus `+N more in <repo>` once an item is ticked) select a repository's waiting items in one click. Type an optional natural-language note, choose an agent/model (`Pi · agy …`, `pi-claude`, Claude Code, Codex), and pick how to proceed:
+  - **Triage in Pi** previews a single editable briefing for all selected items with your note
+    and Pi model. It opens one interactive tmux session linked to each item, without combining
+    their branches or starting any job. One repo opens there; mixed repos use a separate directory.
+    Pi is instructed to inspect and recommend first, but this is an interactive shell, not a sandbox.
+    Return the items individually or together from the selection bar when you're ready.
   - **Triage** opens a read-only multi-item triage beside the Inbox (`intent: "triage"`): the agent inspects the selected items, logs and repository files without mutating anything, spots duplicates or overlapping changes in the same repo, incorporates your note, and proposes ready-to-apply Action Cards (`batch_items`, `approve_run` with notes, `propose_run`, `follow_up`, `cancel_run`, `close_items`).
   - **Action** opens a direct execution session beside the Inbox (`intent: "action"`): the agent carries out your note immediately across the selected items via `pi-jobs` CLI and granted repository/worktree access.
   - **Direct batch actions** in the bar act without a chat turn: **Combine N** (`POST /api/items/batch` / `pi-jobs item batch`) holds 2+ open items of one job for a combined worktree run (one branch, one check, manual review); **Start N** approves waiting runs with your note and model override; **Dismiss N** cancels waiting runs; and **Close N** (`POST /api/items/closed`, with 30s **Undo**) moves finished items to **Recent**, where a job's past failures fold into one row.

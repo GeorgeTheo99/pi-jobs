@@ -2,6 +2,7 @@ import { AlertTriangle, Check, Inbox, Layers, MessagesSquare, Moon, Play, Refres
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { AgentSelect } from "@/components/AgentSelect";
+import { HandoffDialog, ReturnToJobs, type HandoffTarget } from "@/components/Handoff";
 import { InboxChat } from "@/components/InboxChat";
 import { FailingCard, ItemList, WaitingCard, type Selection } from "@/components/Items";
 import { ErrorNote, PageHeader, Skeleton } from "@/components/ui";
@@ -35,6 +36,7 @@ export function InboxPage() {
   const [ticked, setTicked] = useState<ReadonlySet<number>>(new Set());
   const [closing, setClosing] = useState(false);
   const [bulkActing, setBulkActing] = useState<"approve" | "dismiss" | "combine" | null>(null);
+  const [triageTarget, setTriageTarget] = useState<HandoffTarget | null>(null);
   const [selectedAgent, setSelectedAgent] = useState<AgentId | null>(null);
   const [grantRepos, setGrantRepos] = useState(true);
   const [commandText, setCommandText] = useState("");
@@ -85,16 +87,15 @@ export function InboxPage() {
   const pick = (states: readonly ItemState[]) => items?.filter((item) => states.includes(item.state)) ?? [];
   const waiting = useMemo(() => sortWaiting(items?.filter((item) => WAITING_STATES.includes(item.state)) ?? []), [items]);
   const approvals = waiting.filter((item) => item.state === "approval");
+  const startable = approvals.filter((item) => !withPi(item) && jobs.get(item.root.jobId)?.enabled !== false);
   const selected = useMemo(() => new Set(waiting.filter((item) => ticked.has(item.id)).map((item) => item.id)), [waiting, ticked]);
   // A tick goes with its item when it stops waiting, so one that waits again later comes back unticked.
   if (selected.size !== ticked.size) setTicked(selected);
   const selectedItems = useMemo(() => waiting.filter((item) => selected.has(item.id)), [waiting, selected]);
   const selectedClosable = useMemo(() => selectedItems.filter(canClose), [selectedItems]);
   const selectedApprovals = useMemo(() => selectedItems.filter((item) => item.state === "approval"), [selectedItems]);
-  const selectedStartable = useMemo(
-    () => selectedApprovals.filter((item) => jobs.get(item.root.jobId)?.enabled !== false),
-    [selectedApprovals, jobs],
-  );
+  const selectedStartable = startable.filter((item) => selected.has(item.id));
+  const selectedHandoffs = selectedItems.flatMap((item) => withPi(item) ? [item.latestHandoff!.id] : []);
   const selectedRepos = useMemo(
     () => [
       ...new Set(
@@ -135,7 +136,7 @@ export function InboxPage() {
     for (const item of selectedItems) {
       const job = jobs.get(item.root.jobId);
       const run = itemRun(item);
-      if (item.root.jobId !== selectedItems[0].root.jobId || (item.batch && (item.batch.id === item.id || item.batch.outcome !== "split"))) return false;
+      if (withPi(item) || item.root.jobId !== selectedItems[0].root.jobId || (item.batch && (item.batch.id === item.id || item.batch.outcome !== "split"))) return false;
       if (!job || job.kind === "command" || job.enabled === false || run.mode === "command" || isReleaseMode(item.latestWork.mode)) {
         return false;
       }
@@ -430,13 +431,15 @@ export function InboxPage() {
                         >
                           Dismiss all {approvals.length}
                         </button>
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          onClick={() => window.confirm(`Start all ${approvals.length} waiting runs? Each one starts an agent.`) && void bulk("approve")}
-                        >
-                          Start all {approvals.length}
-                        </button>
+                        {startable.length > 0 && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => window.confirm(`Start ${startable.length} eligible runs? Each one starts an agent.`) && void bulk("approve", startable)}
+                          >
+                            {startable.length === approvals.length ? "Start all" : "Start eligible"} {startable.length}
+                          </button>
+                        )}
                       </>
                     )}
                   </div>
@@ -475,6 +478,9 @@ export function InboxPage() {
                         Clear
                       </button>
                       <div className="ml-auto flex flex-wrap items-center gap-2">
+                        {selectedHandoffs.length > 0 && (
+                          <ReturnToJobs ids={selectedHandoffs} bulk onReturned={() => void refresh()} />
+                        )}
                         {canCombineSelected && (
                           <button
                             type="button"
@@ -633,7 +639,19 @@ export function InboxPage() {
                               : "Add a natural-language note for the selected items…"
                         }
                       />
-                      <div className="flex shrink-0 items-center gap-2">
+                      <div className="flex shrink-0 flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          className="btn btn-ghost flex-1 sm:flex-initial"
+                          disabled={startingChat || bulkActing !== null}
+                          onClick={() => setTriageTarget({
+                            kind: "triage", runIds: selectedItems.map((item) => item.latest.id),
+                            note: commandText.trim(), agent: selectedAgent,
+                            title: `${selectedItems.length} selected · ${sameRepoLabel ?? selectedRepos.length + " repositories"}`,
+                          })}
+                        >
+                          Triage in Pi
+                        </button>
                         <button
                           type="button"
                           className="btn btn-ghost flex-1 sm:flex-initial"
@@ -683,6 +701,17 @@ export function InboxPage() {
           </>
         )}
       </div>
+      {triageTarget && (
+        <HandoffDialog
+          target={triageTarget}
+          onClose={() => setTriageTarget(null)}
+          onHandedOff={() => {
+            setCommandText("");
+            setTicked(new Set());
+            void refresh();
+          }}
+        />
+      )}
       {chat.open && (
         <InboxChat
           chatId={chat.chatId}
@@ -695,6 +724,10 @@ export function InboxPage() {
       )}
     </>
   );
+}
+
+function withPi(item: Item) {
+  return item.latestHandoff && !item.latestHandoff.returnedAt;
 }
 
 function Section({ title, count, aside, children }: { title: string; count?: number; aside?: ReactNode; children: ReactNode }) {

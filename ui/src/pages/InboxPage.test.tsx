@@ -84,6 +84,13 @@ function serve(wide: boolean, stored: Record<string, string> = {}) {
       if (pathname === "/api/health") return json({ ok: true, apiVersion: 1, version: "0.12.0", settlesInMs: 0 });
       if (pathname === "/api/jobs") return json(jobs);
       if (pathname === "/api/items") return json(searchParams.get("waiting") ? state.items.filter((i) => i.state !== "closed") : state.items);
+      if (pathname === "/api/items/handoff-prompt") {
+        return json({ kind: "triage", cwd: "/repo", cwdKind: "repo", prompt: "Read-only triage", defaultAgent: body.agent || "pi", tmuxAvailable: true, tmuxSession: "0", windowName: "triage" });
+      }
+      if (pathname === "/api/items/handoff") {
+        return json({ id: 12, sessionId: "shared", tmuxWindowName: "triage", tmuxTarget: "0:3", agent: body.agent, cwd: "/repo" });
+      }
+      if (pathname === "/api/handoffs/return") return json({ returned: 1 });
       if (pathname === "/api/items/closed") {
         const ids = body.runIds as number[];
         // Run 6 got a retry meanwhile: it is left, with the reason.
@@ -223,6 +230,48 @@ test("on a narrow screen the chat is a dialog over the Inbox: it starts closed, 
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(document.querySelector("main")!.hasAttribute("inert")).toBe(false);
   expect(document.activeElement).toBe(toggle);
+});
+
+test("Select all sends one Pi triage prompt, including grouped failures, the note and model", async () => {
+  const server = serve(true);
+  renderInbox();
+  await screen.findByText("Failed 3 times");
+  fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+  const select = await screen.findByRole("combobox", { name: "Agent for selected items" });
+  await waitFor(() => expect(select.textContent).toContain("Pi · agy carbon"));
+  fireEvent.change(select, { target: { value: "pi:agy carbon" } });
+  fireEvent.change(screen.getByLabelText("Note for selected items"), { target: { value: "Check duplicates" } });
+  fireEvent.click(screen.getByRole("button", { name: "Triage in Pi" }));
+  const prompt = await screen.findByLabelText("Prompt for agent");
+  expect(server.posts).toHaveLength(1);
+  expect(server.posts[0].path).toBe("/api/items/handoff-prompt");
+  expect(new Set(server.posts[0].body.runIds as number[])).toEqual(new Set([2, 4, 6, 8]));
+  fireEvent.change(prompt, { target: { value: "Read-only triage please" } });
+  fireEvent.click(screen.getByRole("button", { name: "Open one Pi session" }));
+  expect(await screen.findByText(/Opened tmux window/)).toBeTruthy();
+  expect(server.posts[1]).toEqual({ path: "/api/items/handoff", body: {
+    runIds: server.posts[0].body.runIds, note: "Check duplicates", agent: "pi:agy carbon", prompt: "Read-only triage please",
+  } });
+  expect(server.posts).toHaveLength(2);
+});
+
+test("handed-off items stay out of single, selected and all starts until explicitly returned", async () => {
+  const server = serve(true);
+  const pending = { status: "awaiting_approval", mode: "change", error: null } as const;
+  const handed = item(10, "approval", pending);
+  handed.latestHandoff = { id: 15, alive: false, returnedAt: null } as NonNullable<ItemData["latestHandoff"]>;
+  server.items = [handed, item(11, "approval", pending)];
+  renderInbox();
+  await screen.findByText("Handed to Pi");
+  expect(screen.getAllByRole("button", { name: "Start" })).toHaveLength(1);
+  expect(screen.queryByRole("button", { name: "Start all 2" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+  expect(screen.getByRole("button", { name: "Start 1" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Combine 2" })).toBeNull();
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Return 1 to pi-jobs" })));
+  expect(server.posts).toEqual([{ path: "/api/handoffs/return", body: { handoffIds: [15] } }]);
+  confirm.mockRestore();
 });
 
 test("selecting multiple items lets you pick an agent/model (e.g. pi:agy), give a natural-language note, and run Triage, Action, Combine, or Start", async () => {

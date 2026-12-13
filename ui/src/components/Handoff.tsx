@@ -21,9 +21,11 @@ const CWD_KIND_LABELS: Record<HandoffCwdKind, string> = {
   kept_worktree: "Reusing item worktree",
   branch_worktree: "Will attach worktree on item branch",
   repo: "Repository / job directory",
+  triage: "Separate directory for multi-repository triage",
 };
 
 export type HandoffTarget =
+  | { kind: "triage"; runIds: number[]; note: string; agent: AgentId | null; title: string }
   | { kind: "item"; runId: number; title: string }
   | { kind: "job"; jobId: number; title: string };
 
@@ -52,7 +54,9 @@ export function HandoffDialog({
 
   useEffect(() => {
     let stale = false;
-    const req = target.kind === "item" ? api.runHandoffPrompt(target.runId) : api.jobHandoffPrompt(target.jobId);
+    const req = target.kind === "triage"
+      ? api.triageHandoffPrompt(target.runIds, target.note, target.agent)
+      : target.kind === "item" ? api.runHandoffPrompt(target.runId) : api.jobHandoffPrompt(target.jobId);
     req.then(
       (loaded) => {
         if (stale) return;
@@ -98,8 +102,9 @@ export function HandoffDialog({
         prompt,
         ...(agent ? { agent } : {}),
       };
-      const record =
-        target.kind === "item" ? await api.handoffRun(target.runId, payload) : await api.handoffJob(target.jobId, payload);
+      const record = target.kind === "triage"
+        ? await api.handoffTriage(target.runIds, { prompt, note: target.note, agent: agent ?? preview.defaultAgent })
+        : target.kind === "item" ? await api.handoffRun(target.runId, payload) : await api.handoffJob(target.jobId, payload);
       setLaunched(record);
       onHandedOff(record);
     } catch (err) {
@@ -142,7 +147,7 @@ export function HandoffDialog({
           <div className="grid gap-1">
             <h2 id="handoff-dialog-title" className="flex items-center gap-2 text-[17px] font-semibold text-bone">
               <Terminal aria-hidden className="size-4 text-amber" />
-              {launched ? "Handed to Pi session" : "Prompt for agent & Pi handoff"}
+              {launched ? "Handed to Pi session" : target.kind === "triage" ? "Triage in Pi" : "Prompt for agent & Pi handoff"}
             </h2>
             <p className="text-[12.5px] text-fog">{target.title}</p>
           </div>
@@ -245,6 +250,12 @@ export function HandoffDialog({
               </dd>
             </dl>
 
+            {target.kind !== "job" && (
+              <p className="text-[13px] text-fog">
+                {target.kind === "triage" && "One interactive session for the selection. Pi is asked to review first, not sandboxed. "}
+                Starting work in pi-jobs will be blocked until you return {target.kind === "triage" ? "the items" : "this item"}.
+              </p>
+            )}
             <div className="grid gap-1.5">
               <label htmlFor="handoff-agent" className="text-[12px] font-semibold text-fog">
                 Pi agent / model for tmux session
@@ -302,7 +313,7 @@ export function HandoffDialog({
                 onClick={() => void launch()}
               >
                 <Terminal aria-hidden className="size-3.5" />
-                {launching ? "Starting Pi session…" : "Hand off to Pi session"}
+                {launching ? "Starting Pi session…" : target.kind === "triage" ? "Open one Pi session" : "Hand off to Pi session"}
               </button>
             </div>
           </>
@@ -337,13 +348,41 @@ function SessionDetails({ handoff }: { handoff: HandoffRecord }) {
   );
 }
 
+export function ReturnToJobs({ ids, onReturned, bulk = false }: { ids: number[]; onReturned: () => void; bulk?: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const giveBack = async () => {
+    if (!window.confirm(`Return ${ids.length === 1 ? "this item" : ids.length + " items"} to pi-jobs? This enables starting work again. It does not stop Pi or start a run.`)) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.returnHandoffs(ids);
+      onReturned();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => void giveBack()}>
+        {busy ? "Returning…" : bulk ? `Return ${ids.length} to pi-jobs` : "Return to pi-jobs"}
+      </button>
+      {error && <span role="alert" className="text-[12px] text-red">{error}</span>}
+    </>
+  );
+}
+
 /** Status line on an item page marking it as handed to a bespoke Pi session, with a direct link to open/focus it. */
 export function HandoffBanner({
   handoffs,
   onNewHandoff,
+  onReturned,
 }: {
   handoffs: HandoffRecord[];
   onNewHandoff?: () => void;
+  onReturned?: () => void;
 }) {
   const now = useNow(30_000);
   const [busyId, setBusyId] = useState<number | null>(null);
@@ -380,7 +419,7 @@ export function HandoffBanner({
         <div className="grid min-w-0 gap-1">
           <div className="flex flex-wrap items-center gap-2">
             <Terminal aria-hidden className={`size-4 shrink-0 ${latest.alive ? "text-amber" : "text-fog"}`} />
-            <span className={`font-semibold ${latest.alive ? "text-amber" : "text-bone"}`}>Handed to Pi session</span>
+            <span className={`font-semibold ${latest.alive ? "text-amber" : "text-bone"}`}>{latest.returnedAt ? "Returned to pi-jobs" : "Handed to Pi session"}</span>
             <span className={`chip ${live ? "border-green/40 text-green" : ""}`}>
               <span aria-hidden className={`mr-1 inline-block size-1.5 rounded-full ${live ? "bg-green" : "bg-fog"}`} />
               {handoffStatus(latest)}
@@ -405,6 +444,7 @@ export function HandoffBanner({
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {!latest.returnedAt && onReturned && <ReturnToJobs ids={[latest.id]} onReturned={onReturned} />}
           {latest.alive ? (
             <button
               type="button"
@@ -480,6 +520,7 @@ export function HandoffBanner({
 
 /** Compact chip shown on item pills / Inbox cards when an item has been handed to a bespoke Pi session. */
 export function HandoffChip({ handoff }: { handoff: HandoffSummary }) {
+  if (handoff.returnedAt) return null;
   return (
     <span
       className={`chip ${handoff.alive ? "border-amber/45 text-amber" : ""}`}

@@ -481,6 +481,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     if (run?.status !== "awaiting_approval") return null;
     this.store.assertIndependent(run.itemId);
     const job = this.store.getJob(run.jobId);
+    this.store.assertCanStart(run.itemId);
     if (!job?.enabled) throw new JobPausedError("Job is paused; resume it to approve its runs");
     // Cancel any read-only proposal pass still running for this item so the approved run starts cleanly.
     for (const sibling of this.store.itemRuns(run.itemId)) {
@@ -515,6 +516,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
   propose(runId: number, explicitAgent?: string | null, instructions?: string | null): Run | null {
     let run = this.store.getRun(runId);
     if (run?.status !== "awaiting_approval") return null;
+    this.store.assertCanStart(run.itemId);
     this.store.assertIndependent(run.itemId);
     const job = this.store.getJob(run.jobId);
     if (!job || job.kind === "command" || run.mode === "command") {
@@ -555,6 +557,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
         const run = this.store.getRun(id);
         if (!run) throw new BatchRefusedError(`Run #${id} not found`);
         this.store.assertIndependent(run.itemId, false);
+        this.store.assertCanStart(run.itemId);
         const runs = this.store.itemRuns(run.itemId);
         const work = runs.filter((r) => !NON_WORK_MODES.includes(r.mode)).at(-1);
         if (!work || work.mode !== "change" || work.closedAt || work.status === "canceled" || runs.some((r) => RELEASE_MODES.includes(r.mode))) {

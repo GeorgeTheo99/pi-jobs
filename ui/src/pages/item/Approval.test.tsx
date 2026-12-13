@@ -76,6 +76,19 @@ const baseJob: Job = {
   webhookPath: "/api/hooks/6",
 };
 
+test("a handed off approval keeps its report but cannot start another run", () => {
+  const proposal = baseRun({ id: 2, mode: "propose", status: "succeeded", summary: "Proposal text" });
+  render(
+    <MemoryRouter>
+      <Approval withPi run={baseRun()} job={baseJob} proposal={proposal} onApprove={vi.fn()} onDismiss={vi.fn()} onPropose={vi.fn()} />
+    </MemoryRouter>,
+  );
+  expect(screen.getByText("Proposal text")).toBeTruthy();
+  expect(screen.getByText(/Return this item to pi-jobs/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Re-run proposal" })).toBeNull();
+});
+
 test("renders a ready agent proposal and passes an optional approval note to onApprove", () => {
   const onApprove = vi.fn();
   const onPropose = vi.fn();
