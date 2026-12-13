@@ -73,6 +73,19 @@ async function startApp(t: TestContext) {
   return { ...ctx, call, scheduler, secret, chats };
 }
 
+test("updates require authentication and refuse arbitrary revisions or URLs", async (t) => {
+  const app = await startApp(t);
+  const status = await app.call("GET", "/api/update");
+  assert.equal(status.json.phase, "idle");
+  assert.equal(status.json.installed, status.json.running);
+  for (const [method, path] of [["POST", "/api/update/check"], ["POST", "/api/update"], ["GET", "/api/update"]] as const) {
+    assert.equal((await app.call(method, path, {}, { authorization: "" })).status, 401);
+  }
+  const response = await app.call("POST", "/api/update", { revision: "a".repeat(40), url: "file:///tmp/unknown" });
+  assert.equal(response.status, 409);
+  assert.match(response.json.error, /Check for updates/);
+});
+
 test("jobs can be created, listed, updated and deleted", async (t) => {
   const app = await startApp(t);
   const created = await app.call("POST", "/api/jobs", {

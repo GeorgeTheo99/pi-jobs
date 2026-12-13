@@ -34,6 +34,49 @@ changes; it keeps the previous install's proxy host names and client token.
 The server listens on loopback only. To reach it from other devices, put it behind a reverse
 proxy (see [Behind a proxy](#behind-a-proxy)).
 
+## Updating pi-jobs
+
+On the Mac **running the server**, use:
+
+```sh
+pi-jobs version           # installed checkout and running local service
+pi-jobs update --check    # check compatible stable releases without changing the installation
+pi-jobs update            # update only pi-jobs
+```
+
+Or open **Settings → Updates**, check the version and release notes, then confirm
+**Update this server**. This updates the server you are viewing, not your browser's
+machine. The updater runs separately so it can finish across a service restart.
+The CLI commands also accept `--json`.
+
+Starting with pi-shared setup **0.1.81**, `pi-shared update` and
+`pi-shared update --modules-only` run the same updater for a managed local
+server. `pi-shared update --plan` checks available releases. Remote clients do
+not install a server. Upgrade older managed installations with `pi-shared update`
+once first. For older standalone installs, use the original checkout to fetch
+and check out `v0.32.0` (if upgrading from an earlier release), then run
+`./install.sh` while idle. Do not run two installers for one service.
+
+Stable releases are exact `vX.Y.Z` Git tags from the official repository, not
+`main`, prereleases, or a user-supplied download. The updater compares versions
+numerically and verifies the tag's commit, package name, version and
+`piJobs.apiVersion`. It skips incompatible releases, refuses downgrades, local
+edits and divergent history, and leaves the checkout detached at the selected
+tag. Keep development work separate. Release maintainers: update the version,
+lockfile and `piJobs.releaseNotes` in the release commit, run `npm run check`
+and publish the tested commit with its immutable annotated version tag. Only an
+integration change (such as a new API major) needs coordinated client/setup changes.
+
+The updater builds in a temporary checkout, then waits up to 30 minutes for
+queued/running jobs and chats. Servers with the updater also drain watches,
+background checks and writes. The first upgrade from older code can only check
+the database, so plan it for an idle period. Awaiting approval is not busy.
+While switching releases the service briefly stops. It first backs up SQLite in
+the state directory's `backups/`, then checks the new version, API and revision.
+If activation fails it attempts to restore the previous checkout, build, database
+and service. Keep backups private. If interrupted, inspect `pi-jobs doctor --local`
+and the server log before retrying. A leftover update lock identifies its owner PID.
+
 ## Topology
 
 Run pi-jobs where your repositories' main copies live and the machine stays on, typically one
@@ -565,7 +608,7 @@ To serve pi-jobs under a path such as `/pi-jobs/` (Caddy, Tailscale Serve, nginx
 
 | Task | Command |
 |---|---|
-| Install, reinstall or upgrade | `git pull && ./install.sh` (`PI_JOBS_ALLOWED_HOSTS=<hosts>` to change proxy host names) |
+| Install or reinstall a standalone checkout | `./install.sh` (`PI_JOBS_ALLOWED_HOSTS=<hosts>` to change proxy host names) |
 | Restart after a code change | `launchctl kickstart -k gui/$(id -u)/com.local.pi-jobs` (rebuild the UI first if it changed) |
 | Check | `pi-jobs verify` (LaunchAgent loaded, `/api/health` answers) |
 | Uninstall | `launchctl bootout gui/$(id -u)/com.local.pi-jobs && rm ~/Library/LaunchAgents/com.local.pi-jobs.plist` |

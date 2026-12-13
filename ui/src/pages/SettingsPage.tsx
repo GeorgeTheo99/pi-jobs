@@ -2,6 +2,7 @@ import { Plus, RotateCcw, Trash2 } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { PiModelSelect } from "@/components/PiModelSelect";
 import { TokensSection } from "@/components/TokensSection";
+import { Updates } from "@/components/Updates";
 import { ErrorNote, Field, PageHeader, Skeleton } from "@/components/ui";
 import { ApiError, agentLabel, api, piModelOf, settingsAgentOf, type Settings } from "@/lib/api";
 import { usePoll } from "@/lib/usePoll";
@@ -13,6 +14,7 @@ export function SettingsPage() {
   return (
     <div className="grid gap-12">
       <SettingsForm initial={data} />
+      <Updates />
       <TokensSection />
     </div>
   );

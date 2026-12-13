@@ -101,6 +101,19 @@ test("local doctor separates proxy health and only queries the matching local cl
   assert.ok(requests.includes("/proxy/api/health"));
 });
 
+test("local doctor checks the installed stable tag, not the older bootstrap commit", async (t) => {
+  const { run, config, manifest, installed } = await fixture(t);
+  writeFileSync(manifest, "modules:\n  pi-jobs:\n    ref: stable\n    minimum_version: 0.32.0\n    api_version: 1\n");
+  const repo = config.WorkingDirectory;
+  writeFileSync(path.join(repo, "package.json"), JSON.stringify({ version: "0.40.0" }));
+  execFileSync("git", ["-C", repo, "-c", "tag.gpgsign=false", "tag", "v0.40.0"]);
+  const report = await run(0);
+  assert.equal(report.revisions.pin, "v0.40.0");
+  assert.equal(report.revisions.expected, installed);
+  writeFileSync(path.join(repo, "package.json"), JSON.stringify({ version: "0.40.1" }));
+  assert.equal((await run(1)).checks.find(c => c.name === "pin")?.ok, false);
+});
+
 test("local doctor detects loaded service, startup and package drift", async (t) => {
   const { run, config, plist, launchctl, manifest } = await fixture(t);
   writeFileSync(manifest, `modules:\n  pi-jobs:\n    ref: ${"a".repeat(40)}\n`);

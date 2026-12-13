@@ -646,6 +646,10 @@ export class ChatRunner extends EventEmitter<{ finished: [ChatTurn] }> {
     return path.join(this.dir, `chat-${chatId}`);
   }
 
+  busyForUpdate(): boolean {
+    return this.executions.size > 0;
+  }
+
   isBusy(chatId: number): boolean {
     return [...this.active.values()].some((turn) => turn.chatId === chatId);
   }

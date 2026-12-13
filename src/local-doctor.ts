@@ -141,14 +141,23 @@ export async function localDoctor(clientFile: string) {
   check("direct", online, "Direct API health probe failed");
   if (proxied !== null) check("proxy", proxied, "Local proxy health probe failed (expected loopback URL)");
 
-  const pin = packagePin();
+  const channel = packagePin();
   const loadedDir = lines.find((line) => line.startsWith("working directory = "))?.slice("working directory = ".length);
   const dir = absolute(cwd) ? cwd : loadedDir;
   const installed = dir ? checkoutRevision(dir) : null;
+  // A stable channel has no exact package pin. Compare the checkout with
+  // its own release tag and the running server, not the bootstrap revision.
+  let pin = channel;
+  if (channel === "stable" && dir) {
+    try {
+      const pkg = JSON.parse(readFileSync(path.join(dir, "package.json"), "utf8"));
+      if (/^\d+\.\d+\.\d+$/.test(pkg.version)) pin = `refs/tags/v${pkg.version}`;
+    } catch { /* fall through to an unresolved pin */ }
+  }
   const expected = pin && (sha.test(pin) ? pin : dir ? checkoutRevision(dir, pin) : null);
   const running = online ? await runningRevision(direct, clientFile) : null;
   if (pin) check("pin", !!expected && expected === installed, expected ? "Installed revision differs from package pin" : "Cannot resolve package pin locally");
   if (installed && running) check("revision", installed === running, "Running revision differs from installed checkout");
-  const revisions = { pin: pin ?? "unknown", expected: expected ?? "unknown", installed: installed ?? "unknown", running: running ?? "unknown" };
+  const revisions = { pin: pin?.replace(/^refs\/tags\//, "") ?? "unknown", expected: expected ?? "unknown", installed: installed ?? "unknown", running: running ?? "unknown" };
   return { ok: checks.every((c) => c.ok), checks, revisions };
 }

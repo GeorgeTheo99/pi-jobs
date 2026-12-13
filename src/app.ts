@@ -128,6 +128,7 @@ export function createApp(deps: AppDeps) {
         const chatTurn = secret ? deps.chats.authenticateTurn(secret) : null;
         if (!chatTurn) throw new HttpError(401, "Sign in with an API token");
         if (
+          pathname.startsWith("/api/update") ||
           pathname === "/api/tokens" ||
           pathname.startsWith("/api/tokens/") ||
           /^\/api\/jobs\/\d+\/webhook-token$/.test(pathname) ||

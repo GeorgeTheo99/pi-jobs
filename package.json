@@ -1,6 +1,10 @@
 {
   "name": "pi-jobs",
-  "version": "0.31.0",
+  "version": "0.32.0",
+  "piJobs": {
+    "apiVersion": 1,
+    "releaseNotes": "Update this server independently from Settings or with `pi-jobs update`. Local servers also follow compatible stable releases during `pi-shared update`. Updates wait for active work, back up the database and check service health."
+  },
   "private": true,
   "license": "Apache-2.0",
   "description": "Scheduled and event-triggered coding-agent jobs (Pi, Claude Code, Codex) with a local web UI",

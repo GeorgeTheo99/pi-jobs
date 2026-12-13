@@ -1,4 +1,7 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { readFileSync } from "node:fs";
+import { installedVersion, submitUpdate, updateStatus, type Release } from "../update.ts";
 import { fileURLToPath } from "node:url";
 import { checkoutRevision } from "../local-doctor.ts";
 import { cronError, nextRuns } from "../scheduler.ts";
@@ -17,8 +20,42 @@ const revision = checkoutRevision(fileURLToPath(new URL("../../", import.meta.ur
 
 export function adminRoutes(ctx: AppContext): Route[] {
   const { config, store, runner, sessions, checkouts, settingsView } = ctx;
+  let checked: Release | undefined;
+  let checking = false;
+  const status = () => ({ ...updateStatus(config.stateDir), installed: installedVersion(), running: PACKAGE_VERSION });
+  function requireIdle() {
+    if (checking || !["idle", "complete", "failed"].includes(status().phase)) throw new HttpError(409, "An update is already in progress");
+  }
   return [
-    ["GET", /^\/api\/health$/, async () => ({ ok: true, apiVersion: API_VERSION, version: PACKAGE_VERSION, settlesInMs: runner.settlesInMs() })],
+    ["GET", /^\/api\/health$/, async () => ({
+      ok: true, apiVersion: API_VERSION, version: PACKAGE_VERSION, revision, drained: runner.drained, settlesInMs: runner.settlesInMs(),
+    })],
+    ["GET", /^\/api\/update$/, async () => status()],
+    ["POST", /^\/api\/update\/check$/, async () => {
+      requireIdle();
+      checking = true;
+      checked = undefined;
+      try {
+        const script = fileURLToPath(new URL("../update.ts", import.meta.url));
+        const result = await promisify(execFile)(process.execPath, [script, "check"], { timeout: 45_000, maxBuffer: 64 * 1024 });
+        checked = JSON.parse(result.stdout) as Release;
+        return checked;
+      } catch {
+        throw new HttpError(503, "Could not check compatible releases. Retry or run pi-jobs update --check on the server.");
+      } finally { checking = false; }
+    }],
+    ["POST", /^\/api\/update$/, async (req) => {
+      const body = await readJson(req);
+      requireIdle();
+      if (!checked?.available || checked.revision !== body.revision) throw new HttpError(409, "Check for updates before installing a release");
+      try {
+        submitUpdate(config.stateDir, checked.revision);
+        checked = undefined;
+        return status();
+      } catch {
+        throw new HttpError(409, "Could not start the update. Check the local installation and run pi-jobs update on the server.");
+      }
+    }],
     ["GET", /^\/api\/doctor$/, async (_, __, url) =>
       url.searchParams.get("revision") === "1" ? { revision } : { ...await runner.doctor(), revision }],
     ["GET", /^\/api\/session$/, async (req) => ({ token: sessions.get(req) })],

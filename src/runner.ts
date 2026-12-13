@@ -847,6 +847,14 @@ export class Runner extends EventEmitter<RunnerEvents> {
     return this.store.getRun(runId);
   }
 
+  drained = false;
+
+  /** Include background checks and watches, not just runs visible in the queue. */
+  busyForUpdate(): boolean {
+    return this.sweepingReleases || this.active.size + this.executions.size + this.watching.size + this.awaitingWake.size > 0 ||
+      this.store.queuedRuns().length > 0;
+  }
+
   isActive(runId: number): boolean {
     return this.active.has(runId);
   }

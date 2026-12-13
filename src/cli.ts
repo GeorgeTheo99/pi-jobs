@@ -20,6 +20,8 @@ import type { WatchResult } from "./watch.ts";
 export const CLIENT_CONFIG = path.join(os.homedir(), ".config", "pi-jobs", "client.json");
 
 const USAGE = `Usage:
+  pi-jobs version [--json]                        Installed and running local server versions
+  pi-jobs update [--check] [--json]               Check or install the latest compatible stable server release
   pi-jobs doctor [--json]                         Check server health, agents, jobs & failing items
   pi-jobs doctor --local [--json]                 Check local LaunchAgent, API, optional proxy and revisions
   pi-jobs verify                                  Read-only check: LaunchAgent loaded and /api/health answers
@@ -1040,6 +1042,31 @@ async function main(argv: string[]): Promise<number> {
     return report.ok ? 0 : 1;
   }
   const inChat = Boolean(process.env.PI_JOBS_CHAT_ID);
+  if (command === "version" || command === "--version" || command === "update") {
+    const args = argv.slice(1);
+    const json = takeFlag(args, "--json");
+    const check = command === "update" && takeFlag(args, "--check");
+    if (args.length) {
+      console.error("Usage: pi-jobs version [--json] | pi-jobs update [--check] [--json]");
+      return 2;
+    }
+    try {
+      if (command === "update" && (inChat || process.env.PI_JOBS_RUN_ID)) throw new Error("Server updates are not available inside jobs or chat turns");
+      const { installedVersion, localVersions, resolveRelease, update, checkout } = await import("./update.ts");
+      if (command !== "update") {
+        const versions = await localVersions();
+        console.log(json ? JSON.stringify(versions) : `pi-jobs ${versions.installed} installed · ${versions.running ?? "not"} running locally`);
+      } else {
+        const release = check ? resolveRelease(installedVersion()) : await update(checkout, { quiet: json });
+        if (json) console.log(JSON.stringify(release));
+        else if (check) console.log(`pi-jobs ${release.installed} → ${release.latest}${release.available ? " available" : " (current)"}\n${release.notes}`);
+      }
+      return 0;
+    } catch (error) {
+      console.error((error as Error).message);
+      return 1;
+    }
+  }
   if (inChat && (command === "token" || command === "client-config" || command === "connect-local")) {
     console.error("Token and client-config commands are not available inside Chat; propose create_token or revoke_token cards instead.");
     return 1;

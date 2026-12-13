@@ -493,6 +493,21 @@ export interface WatchResult {
   error: string | null;
 }
 
+export interface UpdateStatus {
+  installed: string;
+  running: string;
+  phase: "idle" | "checking" | "building" | "waiting" | "installing" | "complete" | "failed";
+  message: string | null;
+}
+
+export interface UpdateCheck {
+  installed: string;
+  latest: string;
+  available: boolean;
+  notes: string;
+  revision: string;
+}
+
 export interface Settings {
   defaultAgent: AgentId;
   agents: Record<AgentId, { command: string }>;
@@ -773,6 +788,9 @@ export const api = {
   decideAction: (id: number, turnId: number, index: number, decision: "apply" | "dismiss") =>
     request<{ action: ChatAction; secret?: string }>("POST", `/api/chats/${id}/turns/${turnId}/actions/${index}`, { decision }),
   settings: () => request<Settings>("GET", "/api/settings"),
+  updateStatus: () => request<UpdateStatus>("GET", "/api/update"),
+  checkUpdate: () => request<UpdateCheck>("POST", "/api/update/check"),
+  startUpdate: (revision: string) => request<UpdateStatus>("POST", "/api/update", { revision }),
   /** Pi's model aliases, live from the server's launcher. */
   piModels: () => request<PiModelList>("GET", "/api/pi-models"),
   saveSettings: (settings: Omit<Settings, "agentInfo" | "desktopNotifyCommand" | "chatScratchDir">) => request<Settings>("PUT", "/api/settings", settings),

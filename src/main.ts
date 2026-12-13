@@ -1,8 +1,9 @@
-import { chmodSync, mkdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
 import { createApp } from "./app.ts";
 import { ChatRunner } from "./chat.ts";
+import { alive } from "./update.ts";
 import { loadConfig } from "./config.ts";
 import { Notifier, finishedNotification } from "./notify.ts";
 import { summarizePayload, summaryHeadline } from "./report.ts";
@@ -82,10 +83,6 @@ for (const run of interrupted) {
 for (const run of interrupted.filter((r) => RELEASE_MODES.includes(r.mode))) {
   void notifier.send({ event: "release_failed", title: `Release interrupted: ${store.getJob(run.jobId)?.name ?? `job #${run.jobId}`}`, message: "The server stopped during the release. Check whether it went out before trying again.", path: `/runs/${run.id}`, jobId: run.jobId, runId: run.id });
 }
-// Releases cut off by this stop, or a graceful one in the last day, may have gone out anyway.
-void runner.recheckInterruptedReleases(new Date(Date.now() - 24 * 60 * 60_000).toISOString()).catch((error) => {
-  console.error("Could not recheck interrupted releases:", error);
-});
 runner.backfillSummaries();
 const cutOff = store.failInterruptedTurns();
 if (cutOff.length > 0) console.warn(`Marked ${cutOff.length} interrupted chat repl${cutOff.length === 1 ? "y" : "ies"} as failed`);
@@ -107,14 +104,34 @@ const fireSchedule = (jobId: number, missed: boolean, scheduledFor?: string | nu
   }
 };
 const scheduler = new Scheduler(fireSchedule);
-for (const job of store.listJobs()) {
-  scheduler.sync(job);
-  const missedAt = scheduler.missedAt(job);
-  if (missedAt) fireSchedule(job.id, true, missedAt, "server_down");
+// The updater requests a drain via private local state. Only acknowledge it
+// between requests and after all work has finished. On startup, hold scheduled
+// work until the new server has passed its health check or the updater exits.
+const drainFile = path.join(config.stateDir, "update-drain.json");
+function drainRequested() {
+  if (!existsSync(drainFile)) return false;
+  try {
+    return alive(JSON.parse(readFileSync(drainFile, "utf8")).pid);
+  } catch { return false; }
 }
-runner.pump();
+
+function startWork() {
+  // Releases cut off by this stop, or a graceful one in the last day, may have gone out anyway.
+  void runner.recheckInterruptedReleases(new Date(Date.now() - 24 * 60 * 60_000).toISOString()).catch((error) => {
+    console.error("Could not recheck interrupted releases:", error);
+  });
+  for (const job of store.listJobs()) {
+    scheduler.sync(job);
+    const missedAt = scheduler.missedAt(job);
+    if (missedAt) fireSchedule(job.id, true, missedAt, "server_down");
+  }
+  runner.pump();
+}
+runner.drained = drainRequested();
+if (!runner.drained) startWork();
 // Poll for due checks even if no browser is connected and no other job finishes.
 const releaseTimer = setInterval(() => {
+  if (runner.drained) return;
   void runner.reverifyDue().catch((error) => console.error("Could not check pending releases:", error));
 }, 60_000);
 releaseTimer.unref();
@@ -128,13 +145,36 @@ const chats = new ChatRunner({
   repos: runner.repos,
 });
 const handle = createApp({ config, store, runner, scheduler, chats, notifier });
-const server = createServer((req, res) => void handle(req, res));
+let pendingWrites = 0;
+const drainTimer = setInterval(() => {
+  if (runner.drained) {
+    if (!drainRequested()) {
+      runner.drained = false;
+      startWork();
+    }
+  } else if (!pendingWrites && drainRequested() && !runner.busyForUpdate() && !chats.busyForUpdate()) {
+    scheduler.stop();
+    runner.drained = true;
+  }
+}, 500);
+drainTimer.unref();
+const server = createServer(async (req, res) => {
+  const write = req.method !== "GET" && req.method !== "HEAD";
+  if (write && runner.drained) {
+    res.writeHead(503, { "Content-Type": "application/json", "Retry-After": "5" });
+    res.end(JSON.stringify({ error: "Server update in progress. Retry shortly." }));
+    return;
+  }
+  if (write) pendingWrites++;
+  try { await handle(req, res); } finally { if (write) pendingWrites--; }
+});
 server.listen(config.port, config.host, () => {
   console.log(`pi-jobs listening on http://${config.host}:${config.port} (state: ${config.stateDir})`);
 });
 
 const shutdown = async () => {
   clearInterval(releaseTimer);
+  clearInterval(drainTimer);
   scheduler.stop();
   server.close();
   await Promise.all([runner.shutdown(), chats.shutdown()]);
