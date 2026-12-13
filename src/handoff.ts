@@ -1,15 +1,16 @@
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { agentCommand, interactivePiArgv, supportsSessions, type AgentId } from "./agents.ts";
+import { agentCommand, interactivePiArgv, piModelOf, supportsSessions, withSession, type AgentId } from "./agents.ts";
 import { git } from "./git.ts";
 import { itemHeadCommit, itemView, runView } from "./items.ts";
 import type { PiModels } from "./models.ts";
 import { summarizePayload } from "./report.ts";
-import { NON_WORK_MODES, type Handoff, type Job, type Run, type Settings, type Store } from "./store.ts";
+import { NON_WORK_MODES, type Handoff, type HandoffInput, type Job, type Run, type Settings, type Store } from "./store.ts";
 import { agentError } from "./validate.ts";
 
 const execFileP = promisify(execFile);
@@ -37,12 +38,14 @@ export interface TmuxWindow {
   index: number;
   id: string;
   name: string;
+  sessionId: string | null;
+  exitCode: number | null;
 }
 
 export interface TmuxExecutor {
   isAvailable(): Promise<boolean>;
   listWindows(): Promise<TmuxWindow[]>;
-  openWindow(opts: { session: string; name: string; cwd: string; argv: string[] }): Promise<TmuxWindow>;
+  openWindow(opts: { sessionId: string; session: string; name: string; cwd: string; argv: string[] }): Promise<TmuxWindow>;
   selectWindow(windowId: string): Promise<boolean>;
 }
 
@@ -62,6 +65,9 @@ export interface HandoffPromptPreview {
 export interface HandoffView extends Handoff {
   /** Whether the tmux window still exists right now. */
   alive: boolean;
+  /** Exit status while the window is still open at the login shell. */
+  exitCode: number | null;
+  resumeCommand: string | null;
   /** Current tmux target (e.g. "0:5"), updated if the window moved. */
   currentTarget: string | null;
   /** Configured web terminal URL, or null when unset. */
@@ -73,6 +79,8 @@ export interface HandoffView extends Handoff {
 export interface HandoffSummary {
   id: number;
   runId: number | null;
+  sessionId: string | null;
+  exitCode: number | null;
   agent: AgentId;
   cwd: string;
   branch: string | null;
@@ -100,20 +108,28 @@ export interface HandoffServiceOptions {
   tmux?: TmuxExecutor;
 }
 
+const WINDOW_FORMAT = "#{session_name}\t#{window_index}\t#{window_id}\t#{@pi_jobs_session}\t#{@pi_jobs_exit}\t#{window_name}";
+
 function parseTmuxLine(line: string): TmuxWindow | null {
-  const cleaned = line.replace(/\r?\n$/, "");
-  if (!cleaned) return null;
-  const parts = cleaned.split("\t");
-  if (parts.length < 4) return null;
-  const [session, indexRaw, id, ...nameParts] = parts;
-  const index = Number(indexRaw);
-  if (!session || !Number.isInteger(index) || !id) return null;
-  return { session, index, id, name: nameParts.join("\t") };
+  const [session, rawIndex, id, sessionId, exit, ...name] = line.split("\t");
+  if (!session || !/^\d+$/.test(rawIndex ?? "") || !id || !/^@\d+$/.test(id) || !name.length) return null;
+  return {
+    session, index: Number(rawIndex), id, name: name.join("\t"),
+    sessionId: sessionId || null, exitCode: exit ? Number(exit) : null,
+  };
 }
 
-/** Shell wrapper inside the new tmux window: runs Pi with exact argv, then stays in a login shell when Pi exits. */
-const TMUX_SHELL_WRAPPER =
-  '"$@"; status=$?; if [ "$status" -ne 0 ]; then printf "\\n[pi exited with status %s]\\n" "$status"; fi; exec "${SHELL:-/bin/zsh}" -l';
+// The window outlives Pi. Tag it so a recycled @id after a tmux restart cannot
+// impersonate this session. Keep argv separate from shell source; zsh reserves $status.
+const TMUX_SHELL_WRAPPER = `
+  tmux set-option -w -t "$TMUX_PANE" @pi_jobs_session "$1"
+  shift
+  "$@"
+  pi_exit=$?
+  tmux set-option -w -t "$TMUX_PANE" @pi_jobs_exit "$pi_exit"
+  if [ "$pi_exit" -ne 0 ]; then printf "\\n[pi exited with status %s]\\n" "$pi_exit"; fi
+  exec "\${SHELL:-/bin/zsh}" -l
+`;
 
 export function createTmuxExecutor(
   env: NodeJS.ProcessEnv = process.env,
@@ -121,7 +137,8 @@ export function createTmuxExecutor(
 ): TmuxExecutor {
   const baseArgs = options.baseArgs ?? [];
   const execTmux = async (args: string[]): Promise<string> => {
-    const { stdout } = await execFileP("tmux", [...baseArgs, ...args], { env, timeout: TMUX_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024 });
+    // Without a UTF-8 locale (e.g. launchd), tmux replaces even tab delimiters with underscores.
+    const { stdout } = await execFileP("tmux", ["-u", ...baseArgs, ...args], { env, timeout: TMUX_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024 });
     return stdout;
   };
   const shell = env.SHELL || "/bin/zsh";
@@ -138,7 +155,7 @@ export function createTmuxExecutor(
 
     async listWindows(): Promise<TmuxWindow[]> {
       try {
-        const out = await execTmux(["list-windows", "-a", "-F", "#{session_name}\t#{window_index}\t#{window_id}\t#{window_name}"]);
+        const out = await execTmux(["list-windows", "-a", "-F", WINDOW_FORMAT]);
         return out
           .split("\n")
           .map(parseTmuxLine)
@@ -149,7 +166,7 @@ export function createTmuxExecutor(
       }
     },
 
-    async openWindow({ session, name, cwd, argv }): Promise<TmuxWindow> {
+    async openWindow({ sessionId, session, name, cwd, argv }): Promise<TmuxWindow> {
       // Exact session target (`=<name>`) prevents prefix matching; the trailing `:` on `new-window`
       // targets the session so numeric names like "0" allocate the next window instead of window index 0.
       const exactSession = `=${session}`;
@@ -160,20 +177,21 @@ export function createTmuxExecutor(
       } catch {
         hasSession = false;
       }
-      const format = "#{session_name}\t#{window_index}\t#{window_id}\t#{window_name}";
-      const cmdArgs = [shell, "-l", "-c", TMUX_SHELL_WRAPPER, "_", ...argv];
+      const format = WINDOW_FORMAT;
+      const cmdArgs = [shell, "-l", "-c", TMUX_SHELL_WRAPPER, "_", sessionId, ...argv];
       const args = hasSession
         ? ["new-window", "-d", "-P", "-F", format, "-t", `${exactSession}:`, "-n", name, "-c", cwd, "--", ...cmdArgs]
         : ["new-session", "-d", "-P", "-F", format, "-s", session, "-n", name, "-c", cwd, "--", ...cmdArgs];
       const out = await execTmux(args);
-      const parsed = parseTmuxLine(out.split("\n")[0] ?? "");
-      if (!parsed) throw new Error(`tmux returned unexpected output: ${out.trim()}`);
-      return parsed;
+      // -P can return before the wrapper has set its window options.
+      const parsed = out.split("\n").map(parseTmuxLine).find(Boolean);
+      if (parsed) return { ...parsed, sessionId };
+      const recovered = (await this.listWindows()).find((w) => w.sessionId === sessionId);
+      if (recovered) return recovered;
+      throw new Error(`tmux may have opened ${name}; check that window before retrying (Pi session ${sessionId})`);
     },
 
     async selectWindow(windowId: string): Promise<boolean> {
-      const windows = await this.listWindows();
-      if (!windows.some((w) => w.id === windowId)) return false;
       try {
         await execTmux(["select-window", "-t", windowId]);
         return true;
@@ -606,34 +624,12 @@ export class HandoffService {
     if (Buffer.byteLength(promptText, "utf8") > MAX_PROMPT_BYTES) {
       throw new HandoffError(400, "Fix the highlighted fields", { prompt: `Keep the prompt under ${MAX_PROMPT_BYTES.toLocaleString("en-US")} bytes` });
     }
-    const windowName = defaultItemWindowName(job, run.itemId);
-    const handoffFile = await this.writeHandoffFile(`pi-jobs-item-${run.itemId}-${formatTimestamp()}.md`, promptText);
-    const launched = await this.launchTmuxWindow({
-      command,
-      session: tmuxSession,
-      windowName,
-      sessionTitle: `pi-jobs item #${run.itemId}: ${job.name}`,
-      cwd: workspace.cwd,
-      handoffFile,
-    });
-    const record = this.store.createHandoff({
-      jobId: job.id,
-      itemId: run.itemId,
-      runId: run.id,
-      kind: "item",
-      agent,
-      cwd: workspace.cwd,
-      branch: workspace.branch,
-      worktree: workspace.worktree,
-      handoffFile,
-      tmuxSession: launched.session,
-      tmuxWindowId: launched.id,
-      tmuxTarget: `${launched.session}:${launched.index}`,
-      tmuxWindowName: launched.name,
-      note,
-      requestedBy: options.requestedBy ?? null,
-    });
-    return this.toView(record, new Map([[launched.id, launched]]), settings);
+    return this.launch({
+      jobId: job.id, itemId: run.itemId, runId: run.id, kind: "item", agent,
+      cwd: workspace.cwd, branch: workspace.branch, worktree: workspace.worktree,
+      tmuxSession, tmuxWindowName: defaultItemWindowName(job, run.itemId),
+      note, requestedBy: options.requestedBy ?? null,
+    }, command, promptText, job.name, settings);
   }
 
   async handoffJob(
@@ -659,34 +655,12 @@ export class HandoffService {
     if (Buffer.byteLength(promptText, "utf8") > MAX_PROMPT_BYTES) {
       throw new HandoffError(400, "Fix the highlighted fields", { prompt: `Keep the prompt under ${MAX_PROMPT_BYTES.toLocaleString("en-US")} bytes` });
     }
-    const windowName = defaultJobWindowName(job);
-    const handoffFile = await this.writeHandoffFile(`pi-jobs-job-${job.id}-${formatTimestamp()}.md`, promptText);
-    const launched = await this.launchTmuxWindow({
-      command,
-      session: tmuxSession,
-      windowName,
-      sessionTitle: `pi-jobs job #${job.id}: ${job.name}`,
-      cwd: job.repoPath,
-      handoffFile,
-    });
-    const record = this.store.createHandoff({
-      jobId: job.id,
-      itemId: null,
-      runId: null,
-      kind: "job",
-      agent,
-      cwd: job.repoPath,
-      branch: null,
-      worktree: null,
-      handoffFile,
-      tmuxSession: launched.session,
-      tmuxWindowId: launched.id,
-      tmuxTarget: `${launched.session}:${launched.index}`,
-      tmuxWindowName: launched.name,
-      note,
-      requestedBy: options.requestedBy ?? null,
-    });
-    return this.toView(record, new Map([[launched.id, launched]]), settings);
+    return this.launch({
+      jobId: job.id, itemId: null, runId: null, kind: "job", agent,
+      cwd: job.repoPath, branch: null, worktree: null,
+      tmuxSession, tmuxWindowName: defaultJobWindowName(job),
+      note, requestedBy: options.requestedBy ?? null,
+    }, command, promptText, job.name, settings);
   }
 
   async enrich(handoffs: Handoff[]): Promise<HandoffView[]> {
@@ -701,54 +675,39 @@ export class HandoffService {
     const latest = this.store.latestHandoffsByItem(itemIds);
     const result = new Map<number, HandoffSummary>();
     if (latest.size === 0) return result;
-    const settings = this.store.getSettings();
-    const windows = await this.tmux.listWindows();
-    const byId = new Map(windows.map((w) => [w.id, w]));
-    for (const [itemId, handoff] of latest) {
-      const win = byId.get(handoff.tmuxWindowId);
-      const target = win ? `${win.session}:${win.index}` : handoff.tmuxTarget;
-      result.set(itemId, {
-        id: handoff.id,
-        runId: handoff.runId,
-        agent: handoff.agent,
-        cwd: handoff.cwd,
-        branch: handoff.branch,
-        tmuxSession: win?.session ?? handoff.tmuxSession,
-        tmuxWindowId: handoff.tmuxWindowId,
-        tmuxTarget: target,
-        tmuxWindowName: win?.name ?? handoff.tmuxWindowName,
-        handoffFile: handoff.handoffFile,
-        createdAt: handoff.createdAt,
-        alive: Boolean(win),
-        terminalUrl: settings.handoffTerminalUrl,
-        attachCommand: attachCommandFor(win?.session ?? handoff.tmuxSession, handoff.tmuxWindowId),
-      });
+    for (const view of await this.enrich([...latest.values()])) {
+      if (view.itemId !== null) result.set(view.itemId, summarizeHandoff(view));
     }
     return result;
   }
 
   async focus(handoff: Handoff): Promise<HandoffView> {
-    const focused = await this.tmux.selectWindow(handoff.tmuxWindowId);
-    if (!focused) {
-      throw new HandoffError(
-        409,
-        `tmux window ${handoff.tmuxWindowName} (${handoff.tmuxTarget}) is no longer open. Launch a fresh Pi session or open the saved handoff file.`,
-      );
-    }
     const [view] = await this.enrich([handoff]);
-    return view!;
+    if (!view?.alive || !(await this.tmux.selectWindow(handoff.tmuxWindowId))) {
+      throw new HandoffError(409, `tmux window ${handoff.tmuxWindowName} is no longer open. Check session details before starting a new session.`);
+    }
+    return view;
   }
 
   private toView(handoff: Handoff, byId: Map<string, TmuxWindow>, settings: Settings): HandoffView {
-    const win = byId.get(handoff.tmuxWindowId);
+    const candidate = byId.get(handoff.tmuxWindowId);
+    const win = candidate && (handoff.sessionId
+      ? candidate.sessionId === handoff.sessionId
+      : !candidate.sessionId && candidate.name === handoff.tmuxWindowName) ? candidate : null;
     const session = win?.session ?? handoff.tmuxSession;
-    const currentTarget = win ? `${win.session}:${win.index}` : null;
+    const alias = piModelOf(handoff.agent);
+    // Never expose the configured command: it can include private environment variables.
+    const resumeCommand = handoff.sessionId
+      ? `cd ${quoteShell(handoff.cwd)} && pi${alias ? " " + alias : ""} --session ${quoteShell(handoff.sessionId)}`
+      : null;
     return {
       ...handoff,
       tmuxSession: session,
       tmuxWindowName: win?.name ?? handoff.tmuxWindowName,
       alive: Boolean(win),
-      currentTarget,
+      exitCode: win?.exitCode ?? null,
+      resumeCommand,
+      currentTarget: win ? `${win.session}:${win.index}` : null,
       terminalUrl: settings.handoffTerminalUrl,
       attachCommand: attachCommandFor(session, handoff.tmuxWindowId),
     };
@@ -778,38 +737,50 @@ export class HandoffService {
     return { agent, command, tmuxSession };
   }
 
-  private async writeHandoffFile(filename: string, content: string): Promise<string> {
-    mkdirSync(this.handoffDir, { recursive: true, mode: 0o700 });
-    const fullPath = path.join(this.handoffDir, filename);
-    await writeFile(fullPath, content, { encoding: "utf8", mode: 0o600 });
-    return fullPath;
-  }
-
-  private async launchTmuxWindow(opts: {
-    command: string;
-    session: string;
-    windowName: string;
-    sessionTitle: string;
-    cwd: string;
-    handoffFile: string;
-  }): Promise<TmuxWindow> {
+  private async launch(
+    input: Omit<HandoffInput, "handoffFile" | "sessionId" | "tmuxTarget" | "tmuxWindowId">,
+    command: string,
+    prompt: string,
+    jobName: string,
+    settings: Settings,
+  ): Promise<HandoffView> {
     if (!(await this.tmux.isAvailable())) {
       throw new HandoffError(503, "tmux is not installed or not on the server's PATH; copy the prompt instead.");
     }
-    const argv = interactivePiArgv(opts.command, {
-      name: opts.sessionTitle,
-      handoffFile: opts.handoffFile,
+    const sessionId = randomUUID();
+    const target = input.itemId ?? input.jobId;
+    const filename = `pi-jobs-${input.kind}-${target}-${formatTimestamp()}-${sessionId}.md`;
+    mkdirSync(this.handoffDir, { recursive: true, mode: 0o700 });
+    const handoffFile = path.join(this.handoffDir, filename);
+    await writeFile(handoffFile, prompt, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    const argv = interactivePiArgv(command, {
+      name: `pi-jobs ${input.kind} #${target}: ${jobName}`,
+      handoffFile,
       message: "Review the handoff context above and let's work on this.",
     });
+    let win: TmuxWindow;
     try {
-      return await this.tmux.openWindow({
-        session: opts.session,
-        name: opts.windowName,
-        cwd: opts.cwd,
-        argv,
+      win = await this.tmux.openWindow({
+        sessionId, session: input.tmuxSession, name: input.tmuxWindowName,
+        cwd: input.cwd, argv: withSession(argv, sessionId),
       });
     } catch (error) {
       throw new HandoffError(500, `Could not open tmux window: ${error instanceof Error ? error.message : String(error)}`);
     }
+    const record = this.store.createHandoff({
+      ...input, sessionId, handoffFile, tmuxSession: win.session,
+      tmuxWindowId: win.id, tmuxTarget: `${win.session}:${win.index}`, tmuxWindowName: win.name,
+    });
+    return this.toView(record, new Map([[win.id, win]]), settings);
   }
+}
+
+export function summarizeHandoff(view: HandoffView): HandoffSummary {
+  return {
+    id: view.id, runId: view.runId, agent: view.agent, cwd: view.cwd, branch: view.branch,
+    sessionId: view.sessionId, exitCode: view.exitCode, tmuxSession: view.tmuxSession,
+    tmuxWindowId: view.tmuxWindowId, tmuxTarget: view.currentTarget ?? view.tmuxTarget,
+    tmuxWindowName: view.tmuxWindowName, handoffFile: view.handoffFile,
+    createdAt: view.createdAt, alive: view.alive, terminalUrl: view.terminalUrl, attachCommand: view.attachCommand,
+  };
 }

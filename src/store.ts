@@ -264,6 +264,7 @@ export interface Handoff {
   branch: string | null;
   worktree: string | null;
   handoffFile: string;
+  sessionId: string | null;
   tmuxSession: string;
   tmuxWindowId: string;
   tmuxTarget: string;
@@ -495,6 +496,7 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ["runs", "mode", "TEXT NOT NULL DEFAULT 'change'"],
   ["runs", "item_id", "INTEGER"],
   ["runs", "session_id", "TEXT"],
+  ["handoffs", "session_id", "TEXT"],
   ["jobs", "ship_command", "TEXT"],
   ["jobs", "release_instructions", "TEXT"],
   ["jobs", "auto_release", "INTEGER NOT NULL DEFAULT 0"],
@@ -695,6 +697,7 @@ function toHandoff(row: Row): Handoff {
     branch: (row.branch as string | null) ?? null,
     worktree: (row.worktree as string | null) ?? null,
     handoffFile: String(row.handoff_file),
+    sessionId: (row.session_id as string | null) ?? null,
     tmuxSession: String(row.tmux_session),
     tmuxWindowId: String(row.tmux_window_id),
     tmuxTarget: String(row.tmux_target),
@@ -1670,9 +1673,9 @@ export class Store {
     const result = this.db
       .prepare(
         `INSERT INTO handoffs (
-          job_id, item_id, run_id, kind, agent, cwd, branch, worktree, handoff_file,
+          job_id, item_id, run_id, kind, agent, cwd, branch, worktree, handoff_file, session_id,
           tmux_session, tmux_window_id, tmux_target, tmux_window_name, note, requested_by, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.jobId,
@@ -1684,6 +1687,7 @@ export class Store {
         input.branch,
         input.worktree,
         input.handoffFile,
+        input.sessionId,
         input.tmuxSession,
         input.tmuxWindowId,
         input.tmuxTarget,

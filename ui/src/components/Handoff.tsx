@@ -13,8 +13,8 @@ import {
   type HandoffRecord,
   type HandoffSummary,
 } from "@/lib/api";
-import { relativeTime } from "@/lib/format";
-import { openHandoffSession } from "@/lib/handoff";
+import { dateTime, relativeTime } from "@/lib/format";
+import { focusLabel, handoffStatus, openHandoffSession } from "@/lib/handoff";
 import { useNow } from "@/lib/usePoll";
 
 const CWD_KIND_LABELS: Record<HandoffCwdKind, string> = {
@@ -171,6 +171,12 @@ export function HandoffDialog({
               <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-[12.5px]">
                 <dt className="text-fog">Agent</dt>
                 <dd className="text-bone">{agentLabel(launched.agent)}</dd>
+                {launched.sessionId && (
+                  <>
+                    <dt className="text-fog">Session ID</dt>
+                    <dd className="break-all font-mono text-bone">{launched.sessionId}</dd>
+                  </>
+                )}
                 <dt className="text-fog">Directory</dt>
                 <dd className="min-w-0 truncate font-mono text-bone" title={launched.cwd}>
                   {launched.cwd}
@@ -306,6 +312,31 @@ export function HandoffDialog({
   );
 }
 
+function SessionDetails({ handoff }: { handoff: HandoffRecord }) {
+  return (
+    <div className="grid min-w-0 gap-1 text-[12px] text-fog">
+      <span>
+        {dateTime(handoff.createdAt)}
+        {handoff.requestedBy && ` · ${handoff.requestedBy}`}
+        {handoff.runId && ` · Run #${handoff.runId}`}
+      </span>
+      {handoff.sessionId && (
+        <div className="flex flex-wrap items-center gap-2">
+          <code className="break-all text-bone">{handoff.sessionId}</code>
+          <CopyButton value={handoff.sessionId} label="Copy Pi session ID" />
+        </div>
+      )}
+      {handoff.resumeCommand && (!handoff.alive || handoff.exitCode != null) && (
+        <div className="flex min-w-0 items-center gap-2">
+          <span>Resume</span>
+          <code className="min-w-0 overflow-x-auto whitespace-nowrap text-bone">{handoff.resumeCommand}</code>
+          <CopyButton value={handoff.resumeCommand} label="Copy Pi resume command" />
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** Status line on an item page marking it as handed to a bespoke Pi session, with a direct link to open/focus it. */
 export function HandoffBanner({
   handoffs,
@@ -321,6 +352,7 @@ export function HandoffBanner({
   if (handoffs.length === 0) return null;
   const latest = handoffs[0]!;
   const earlier = handoffs.slice(1);
+  const live = latest.alive && latest.exitCode == null && latest.sessionId;
   const targetLabel = latest.currentTarget ?? latest.tmuxTarget;
 
   const handleOpen = async (h: HandoffRecord) => {
@@ -349,9 +381,9 @@ export function HandoffBanner({
           <div className="flex flex-wrap items-center gap-2">
             <Terminal aria-hidden className={`size-4 shrink-0 ${latest.alive ? "text-amber" : "text-fog"}`} />
             <span className={`font-semibold ${latest.alive ? "text-amber" : "text-bone"}`}>Handed to Pi session</span>
-            <span className={`chip ${latest.alive ? "border-green/40 text-green" : ""}`}>
-              <span aria-hidden className={`mr-1 inline-block size-1.5 rounded-full ${latest.alive ? "bg-green" : "bg-fog"}`} />
-              {latest.alive ? "Live" : "Ended"}
+            <span className={`chip ${live ? "border-green/40 text-green" : ""}`}>
+              <span aria-hidden className={`mr-1 inline-block size-1.5 rounded-full ${live ? "bg-green" : "bg-fog"}`} />
+              {handoffStatus(latest)}
             </span>
             <span className="font-mono text-[12px] text-bone">{latest.tmuxWindowName}</span>
             <span className="font-mono text-[12px] text-fog">({targetLabel})</span>
@@ -381,7 +413,7 @@ export function HandoffBanner({
               onClick={() => void handleOpen(latest)}
             >
               <ExternalLink aria-hidden className="size-3.5" />
-              {busyId === latest.id ? "Opening…" : latest.terminalUrl ? "Open Pi session" : "Focus in tmux"}
+              {busyId === latest.id ? "Opening…" : focusLabel(latest)}
             </button>
           ) : (
             onNewHandoff && (
@@ -391,7 +423,7 @@ export function HandoffBanner({
               </button>
             )
           )}
-          <CopyButton value={latest.attachCommand} label="Copy tmux command" />
+          {latest.alive && <CopyButton value={latest.attachCommand} label="Copy tmux command" />}
         </div>
       </div>
 
@@ -403,22 +435,22 @@ export function HandoffBanner({
           Session details{earlier.length > 0 ? ` · ${earlier.length} earlier` : ""}
         </summary>
         <div className="mt-2 grid gap-2">
+          <SessionDetails handoff={latest} />
           <div className="flex items-center justify-between gap-2 rounded-[8px] border border-steel/35 bg-midnight/50 px-3 py-1.5">
             <span className="min-w-0 truncate font-mono text-[11.5px] text-bone" title={latest.handoffFile}>
               {latest.handoffFile}
             </span>
             <CopyButton value={latest.handoffFile} label="Copy handoff file path" />
           </div>
-          <div className="flex items-center justify-between gap-2 rounded-[8px] border border-steel/35 bg-midnight/50 px-3 py-1.5">
-            <code className="min-w-0 flex-1 overflow-x-auto font-mono text-[11.5px] text-bone">{latest.attachCommand}</code>
-            <CopyButton value={latest.attachCommand} label="Copy tmux command" />
-          </div>
+          {latest.alive && (
+            <code className="min-w-0 overflow-x-auto font-mono text-[11.5px] text-bone">{latest.attachCommand}</code>
+          )}
           {earlier.length > 0 && (
             <ul className="grid gap-1 pt-1">
               {earlier.map((h) => (
                 <li key={h.id} className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-mono text-[11.5px] text-bone">
-                    {h.tmuxWindowName} ({h.currentTarget ?? h.tmuxTarget}) · {h.alive ? "Live" : "Ended"}
+                    {h.tmuxWindowName} ({h.currentTarget ?? h.tmuxTarget}) · {agentLabel(h.agent)} · {handoffStatus(h)}
                   </span>
                   <span className="flex items-center gap-2">
                     <span className="text-fog">{relativeTime(h.createdAt, now)}</span>
@@ -433,6 +465,9 @@ export function HandoffBanner({
                       </button>
                     )}
                   </span>
+                  <div className="w-full">
+                    <SessionDetails handoff={h} />
+                  </div>
                 </li>
               ))}
             </ul>
@@ -448,10 +483,10 @@ export function HandoffChip({ handoff }: { handoff: HandoffSummary }) {
   return (
     <span
       className={`chip ${handoff.alive ? "border-amber/45 text-amber" : ""}`}
-      title={`Handed to Pi session ${handoff.tmuxWindowName} (${handoff.tmuxTarget})${handoff.alive ? " — live" : " — ended"}`}
+      title={`Handed to Pi session ${handoff.tmuxWindowName} (${handoff.tmuxTarget}) — ${handoffStatus(handoff)}`}
     >
       <Terminal aria-hidden className="mr-1 inline-block size-3" />
-      {handoff.alive ? `Handed to Pi · ${handoff.tmuxTarget}` : "Handed to Pi"}
+      {handoff.alive && handoff.exitCode == null ? `Handed to Pi · ${handoff.tmuxTarget}` : "Handed to Pi"}
     </span>
   );
 }
@@ -491,12 +526,13 @@ export function JobHandoffs({ handoffs }: { handoffs: HandoffRecord[] }) {
                 <Terminal aria-hidden className={`size-3.5 shrink-0 ${h.alive ? "text-amber" : "text-fog"}`} />
                 <span className="font-mono font-semibold text-bone">{h.tmuxWindowName}</span>
                 <span className="font-mono text-[12px] text-fog">({h.currentTarget ?? h.tmuxTarget})</span>
-                <span className={`chip ${h.alive ? "border-green/40 text-green" : ""}`}>{h.alive ? "Live" : "Ended"}</span>
+                <span className={`chip ${h.alive && h.exitCode == null && h.sessionId ? "border-green/40 text-green" : ""}`}>{handoffStatus(h)}</span>
                 <span className="text-[12px] text-fog">· {agentLabel(h.agent)}</span>
               </div>
               <span className="truncate font-mono text-[11.5px] text-fog" title={h.handoffFile}>
                 {h.handoffFile} · {relativeTime(h.createdAt, now)}
               </span>
+              <SessionDetails handoff={h} />
             </div>
             <div className="flex items-center gap-2">
               {h.alive && (
@@ -507,10 +543,10 @@ export function JobHandoffs({ handoffs }: { handoffs: HandoffRecord[] }) {
                   onClick={() => void open(h)}
                 >
                   <ExternalLink aria-hidden className="size-3.5" />
-                  {busyId === h.id ? "Opening…" : h.terminalUrl ? "Open Pi session" : "Focus in tmux"}
+                  {busyId === h.id ? "Opening…" : focusLabel(h)}
                 </button>
               )}
-              <CopyButton value={h.attachCommand} label="Copy tmux command" />
+              {h.alive && <CopyButton value={h.attachCommand} label="Copy tmux command" />}
             </div>
           </li>
         ))}

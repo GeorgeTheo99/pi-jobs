@@ -447,7 +447,7 @@ export function ItemPage() {
         defaultOpen={selectedActive || selectedFailed}
       >
         <div className="grid gap-4 px-4 py-4">
-          <RunDetails run={run} job={job} handoff={item.handoffs?.[0] ?? null} />
+          <RunDetails run={run} job={job} handoff={item.handoffs?.find((h) => h.runId === run.id) ?? null} />
           {run.payload && (
             <details className="text-[12.5px]">
               <summary className="cursor-pointer font-semibold text-fog hover:text-bone">

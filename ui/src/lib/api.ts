@@ -58,6 +58,9 @@ export interface HandoffPromptPreview {
 
 /** A bespoke interactive Pi session launched in tmux from a pi-jobs item or job. */
 export interface HandoffRecord {
+  sessionId: string | null;
+  exitCode: number | null;
+  resumeCommand: string | null;
   id: number;
   jobId: number;
   itemId: number | null;
@@ -83,6 +86,8 @@ export interface HandoffRecord {
 
 /** Compact summary of an item's newest bespoke Pi handoff, included on item lists. */
 export interface HandoffSummary {
+  sessionId: string | null;
+  exitCode: number | null;
   id: number;
   runId: number | null;
   agent: AgentId;

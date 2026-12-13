@@ -1,5 +1,18 @@
 import { api, type HandoffRecord } from "./api";
 
+type Session = Pick<HandoffRecord, "alive" | "sessionId" | "exitCode">;
+
+export function handoffStatus(handoff: Session): string {
+  if (!handoff.alive) return "Window closed";
+  if (handoff.exitCode != null) return handoff.exitCode === 0 ? "Pi exited" : `Pi exited (${handoff.exitCode})`;
+  return handoff.sessionId ? "Live" : "Window open";
+}
+
+export function focusLabel(handoff: Session & Pick<HandoffRecord, "terminalUrl">): string {
+  if (!handoff.terminalUrl) return "Focus in tmux";
+  return handoff.exitCode == null && handoff.sessionId ? "Open Pi session" : "Open terminal";
+}
+
 /**
  * Focuses the handoff's tmux window and, when a web terminal URL is configured, opens it in a new
  * tab (opening synchronously first so mobile/Safari popup blockers don't drop it).

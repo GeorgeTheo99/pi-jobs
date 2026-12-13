@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { TRIGGER_LABELS, agentLabel, api, type HandoffRecord, type Job, type Run, type RunPhase } from "@/lib/api";
 import { dateTime, queuedBehind, runDelaySummary, runDuration } from "@/lib/format";
+import { handoffStatus } from "@/lib/handoff";
 import { useNow } from "@/lib/usePoll";
 
 const MAX_LOG_CHARS = 2_000_000;
@@ -64,7 +65,7 @@ export function RunDetails({ run, job, handoff = null }: { run: Run; job: Job | 
     rows.push([
       "Pi session",
       <span key="handoff" className="font-mono text-[12px]">
-        Handed to Pi session · {handoff.tmuxWindowName} ({handoff.currentTarget ?? handoff.tmuxTarget}) · {handoff.alive ? "live" : "ended"}
+        Handed to Pi session · {handoff.tmuxWindowName} ({handoff.currentTarget ?? handoff.tmuxTarget}) · {handoffStatus(handoff)}
       </span>,
     ]);
   }

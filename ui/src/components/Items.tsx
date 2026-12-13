@@ -5,7 +5,7 @@ import { HandoffChip } from "@/components/Handoff";
 import { ErrorNote } from "@/components/ui";
 import { agentLabel, api, isReleaseMode, type Job } from "@/lib/api";
 import { relativeTime, repoName, runDelaySummary } from "@/lib/format";
-import { openHandoffSession } from "@/lib/handoff";
+import { focusLabel, openHandoffSession } from "@/lib/handoff";
 import { commonFailure, failureText, isGroup, type ItemGroup } from "@/lib/inbox";
 import { ITEM_STATE_LABELS, isPastFailure, itemFields, itemRun, itemTitle, latestProposal, type Item, type ItemState } from "@/lib/items";
 import { VERDICT_LABELS } from "@/lib/report";
@@ -239,7 +239,7 @@ export function WaitingCard({ item, job, onChanged, selection }: { item: Item; j
               onClick={() => void act("handoff", () => openHandoffSession(item.latestHandoff!))}
             >
               <ExternalLink aria-hidden className="size-3.5" />
-              {busy === "handoff" ? "Opening…" : item.latestHandoff.terminalUrl ? "Open Pi session" : "Focus Pi"}
+              {busy === "handoff" ? "Opening…" : focusLabel(item.latestHandoff)}
             </button>
           )}
           {item.state === "approval" ? (

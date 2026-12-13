@@ -296,7 +296,12 @@ summary, branch/commits, log paths and `$PI_JOBS_CLI` commands):
   - The item is marked **Handed to Pi session** (banner on the item page, chip on Inbox/job lists,
     and entry in run details) with live/ended window status and an **Open Pi session** / **Focus in
     tmux** link that selects that exact tmux window before opening Settings' **Web terminal URL**
-    (such as `/terminal/`).
+    (such as `/terminal/`). A handoff doesn't approve, close, or otherwise change the item's workflow.
+  - Each handoff starts with a fresh Pi session ID. **Session details** on the item and **Pi sessions**
+    on the job show the ID, launch time and requester. When Pi exits, the window stays open at a
+    shell with the exit status tracked until it closes. Copy the resume command to reopen the saved
+    conversation in the same directory (`pi --session <id>`); it needs the original Pi profile
+    and checkout. Older handoffs may only have a window and prompt file. pi-jobs doesn't copy the transcript.
 
 The API: `GET /api/runs/<id>/handoff-prompt`, `POST /api/runs/<id>/handoff`,
 `GET /api/jobs/<id>/handoff-prompt`, `POST /api/jobs/<id>/handoff`, `GET /api/handoffs`, and

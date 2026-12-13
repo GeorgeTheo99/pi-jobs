@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { api, type HandoffPromptPreview, type HandoffRecord } from "@/lib/api";
-import { HandoffBanner, HandoffDialog } from "./Handoff";
+import { HandoffBanner, HandoffDialog, JobHandoffs } from "./Handoff";
 
 const samplePreview: HandoffPromptPreview = {
   kind: "item",
@@ -18,6 +18,9 @@ const samplePreview: HandoffPromptPreview = {
 
 const sampleHandoff: HandoffRecord = {
   id: 7,
+  sessionId: "session-7",
+  exitCode: null,
+  resumeCommand: "cd /tmp && pi --session session-7",
   jobId: 6,
   itemId: 51,
   runId: 51,
@@ -96,10 +99,31 @@ test("HandoffBanner marks an item as handed to Pi session and focuses the tmux w
   expect(screen.getByText("Handed to Pi session")).toBeTruthy();
   expect(screen.getByText("pj-51-triage")).toBeTruthy();
   expect(screen.getByText("Live")).toBeTruthy();
+  fireEvent.click(screen.getByText("Session details"));
+  expect(screen.getByText("session-7")).toBeTruthy();
+  expect(screen.getByText(/admin · Run #51/)).toBeTruthy();
+  expect(screen.queryByText(/pi --session/)).toBeNull();
 
   fireEvent.click(screen.getByRole("button", { name: "Open Pi session" }));
 
   await waitFor(() => expect(focusSpy).toHaveBeenCalledWith(7));
   expect(openSpy).toHaveBeenCalledWith("", "_blank");
   expect(fakeWindow.location.href).toBe("https://host.example/terminal/");
+});
+
+test("a shell after Pi exits is not a live session and the conversation can be resumed", () => {
+  const exited = { ...sampleHandoff, exitCode: 7 };
+  render(<HandoffBanner handoffs={[exited]} />);
+  expect(screen.getByText("Pi exited (7)")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Open terminal" })).toBeTruthy();
+  fireEvent.click(screen.getByText("Session details"));
+  expect(screen.getByText(exited.resumeCommand!)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Copy Pi resume command" })).toBeTruthy();
+});
+
+test("job history offers the resume command rather than a stale tmux target", () => {
+  render(<JobHandoffs handoffs={[{ ...sampleHandoff, kind: "job", runId: null, itemId: null, alive: false }]} />);
+  expect(screen.getByText("Window closed")).toBeTruthy();
+  expect(screen.getByText(sampleHandoff.resumeCommand!)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Copy tmux command" })).toBeNull();
 });

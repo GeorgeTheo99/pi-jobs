@@ -33,10 +33,10 @@ class FakeTmux implements TmuxExecutor {
     return [...this.windows];
   }
 
-  async openWindow(opts: { session: string; name: string; cwd: string; argv: string[] }): Promise<TmuxWindow> {
+  async openWindow(opts: { sessionId: string; session: string; name: string; cwd: string; argv: string[] }): Promise<TmuxWindow> {
     this.opened.push(opts);
     const index = this.nextIndex++;
-    const win: TmuxWindow = { session: opts.session, index, id: `@${index + 10}`, name: opts.name };
+    const win: TmuxWindow = { session: opts.session, index, id: `@${index + 10}`, name: opts.name, sessionId: opts.sessionId, exitCode: null };
     this.windows.push(win);
     return win;
   }
@@ -201,6 +201,12 @@ test("item handoff generates prompt, reuses branch worktree, marks item handed o
   // Item endpoint and items list both mark the item as handed to Pi session.
   const item = await app.call("GET", `/api/runs/${finished.id}/item`);
   assert.equal(item.status, 200);
+  const { sessionId } = handoff.json;
+  assert.match(sessionId, /^[0-9a-f-]{36}$/);
+  const argv = app.tmux.opened[0]!.argv;
+  assert.equal(argv[argv.indexOf("--session-id") + 1], sessionId);
+  assert.equal(item.json.latestHandoff.sessionId, sessionId);
+  assert.equal(item.json.handoffs[0].resumeCommand, `cd ${handoff.json.cwd} && pi --session ${sessionId}`);
   assert.equal(item.json.handoffs.length, 1);
   assert.equal(item.json.latestHandoff.id, handoff.json.id);
   assert.equal(item.json.latestHandoff.alive, true);
@@ -213,6 +219,17 @@ test("item handoff generates prompt, reuses branch worktree, marks item handed o
   // Focusing selects the tmux window.
   const focused = await app.call("POST", `/api/handoffs/${handoff.json.id}/focus`, {});
   assert.equal(focused.status, 200);
+  assert.deepEqual(app.tmux.selected, [handoff.json.tmuxWindowId]);
+
+  // A return to the login shell isn't a live Pi. A recycled @id isn't our window at all.
+  const window = app.tmux.windows[0]!;
+  window.exitCode = 7;
+  const exited = await app.call("GET", "/api/handoffs");
+  assert.equal(exited.json[0].exitCode, 7);
+  assert.equal(exited.json[0].alive, true);
+  window.sessionId = randomUUID();
+  const recycled = await app.call("POST", `/api/handoffs/${handoff.json.id}/focus`, {});
+  assert.equal(recycled.status, 409);
   assert.deepEqual(app.tmux.selected, [handoff.json.tmuxWindowId]);
 
   // Once the tmux window is closed, focus returns 409 and item view reports alive: false.
@@ -285,6 +302,12 @@ test("job handoff generates prompt, opens in repo directory, validates non-Pi ag
   assert.equal(job.status, 200);
   assert.equal(job.json.handoffs.length, 1);
   assert.equal(job.json.handoffs[0].id, launched.json.id);
+  assert.equal(job.json.handoffs[0].sessionId, launched.json.sessionId);
+  const next = await app.call("POST", `/api/jobs/${created.json.id}/handoff`, { prompt: "Different prompt" });
+  assert.equal(next.status, 200);
+  assert.notEqual(next.json.sessionId, launched.json.sessionId);
+  assert.notEqual(next.json.handoffFile, launched.json.handoffFile);
+  assert.equal(readFileSync(launched.json.handoffFile, "utf8"), "Custom job handoff prompt\n");
 });
 
 test("settings validate and preserve handoffTmuxSession and handoffTerminalUrl", async (t) => {
@@ -332,7 +355,8 @@ test("settings validate and preserve handoffTmuxSession and handoffTerminalUrl",
 test("createTmuxExecutor appends windows to numeric session 0 without colliding on window index 0", async (t) => {
   const socket = `pi-jobs-test-${randomUUID().slice(0, 8)}`;
   const baseArgs = ["-L", socket, "-f", "/dev/null"];
-  const env: NodeJS.ProcessEnv = { ...process.env, SHELL: "/bin/sh" };
+  // launchd doesn't provide a UTF-8 locale. Without -u the tabs turn into underscores.
+  const env: NodeJS.ProcessEnv = { ...process.env, LANG: "C", LC_ALL: "C", SHELL: existsSync("/bin/zsh") ? "/bin/zsh" : "/bin/sh" };
   delete env.TMUX;
   const tmux = createTmuxExecutor(env, { baseArgs });
   if (!(await tmux.isAvailable())) {
@@ -346,24 +370,24 @@ test("createTmuxExecutor appends windows to numeric session 0 without colliding 
 
   const cwd = os.tmpdir();
   // Create a session whose name shares prefix "0" so we also verify exact session matching.
-  const other = await tmux.openWindow({ session: "0-other", name: "other", cwd, argv: ["sleep", "60"] });
+  const other = await tmux.openWindow({ sessionId: randomUUID(), session: "0-other", name: "other", cwd, argv: ["sleep", "60"] });
   assert.equal(other.session, "0-other");
 
   // Session "0" does not exist yet: openWindow creates it (window index 0 under default base-index 0).
-  const first = await tmux.openWindow({ session: "0", name: "pj-1-first", cwd, argv: ["sleep", "60"] });
+  const first = await tmux.openWindow({ sessionId: randomUUID(), session: "0", name: "pj-1-first", cwd, argv: ["sleep", "60"] });
   assert.equal(first.session, "0");
   assert.equal(first.index, 0);
   assert.equal(first.name, "pj-1-first");
 
   // Second and third windows in session "0" must allocate fresh indices rather than failing with "index 0 in use".
-  const second = await tmux.openWindow({ session: "0", name: "pj-2-second", cwd, argv: ["sleep", "60"] });
+  const second = await tmux.openWindow({ sessionId: randomUUID(), session: "0", name: "pj-2-second", cwd, argv: ["sleep", "60"] });
   assert.equal(second.session, "0");
   assert.equal(second.index, 1);
   assert.equal(second.name, "pj-2-second");
 
   // Also verify with base-index 1 (common user config): next window allocates index 2, never index 0.
   await execFileP("tmux", ["-L", socket, "set-option", "-g", "base-index", "1"], { env });
-  const third = await tmux.openWindow({ session: "0", name: "pj-3-third", cwd, argv: ["sleep", "60"] });
+  const third = await tmux.openWindow({ sessionId: randomUUID(), session: "0", name: "pj-3-third", cwd, argv: ["sleep", "60"] });
   assert.equal(third.session, "0");
   assert.equal(third.index, 2);
   assert.equal(third.name, "pj-3-third");
@@ -373,4 +397,14 @@ test("createTmuxExecutor appends windows to numeric session 0 without colliding 
   assert.ok(windows.some((w) => w.id === second.id && w.session === "0"));
   assert.ok(windows.some((w) => w.id === third.id && w.session === "0"));
   assert.equal(await tmux.selectWindow(third.id), true);
+  const sessionId = randomUUID();
+  const ended = await tmux.openWindow({ sessionId, session: "0", name: "exit", cwd, argv: ["sh", "-c", "exit 7"] });
+  const deadline = Date.now() + 5000;
+  let win: TmuxWindow | undefined;
+  do {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    win = (await tmux.listWindows()).find((w) => w.id === ended.id);
+  } while (win?.exitCode == null && Date.now() < deadline);
+  assert.equal(win?.sessionId, sessionId);
+  assert.equal(win.exitCode, 7);
 });

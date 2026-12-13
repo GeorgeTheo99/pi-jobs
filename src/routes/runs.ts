@@ -1,4 +1,5 @@
 import { stat } from "node:fs/promises";
+import { summarizeHandoff } from "../handoff.ts";
 import { HttpError, intParam, readChunk, readJson } from "../http.ts";
 import { MAX_BULK_ITEMS, WAITING_STATES, closableWork, itemView, listItems, listRunView, reverifyTarget, runView } from "../items.ts";
 import { resolve } from "../resolution.ts";
@@ -357,24 +358,7 @@ export function runRoutes(ctx: AppContext): Route[] {
         store.succeededItems().get(run.jobId) ?? null,
         store.batchFor(run.itemId),
       ),
-      latestHandoff: latest
-        ? {
-            id: latest.id,
-            runId: latest.runId,
-            agent: latest.agent,
-            cwd: latest.cwd,
-            branch: latest.branch,
-            tmuxSession: latest.tmuxSession,
-            tmuxWindowId: latest.tmuxWindowId,
-            tmuxTarget: latest.currentTarget ?? latest.tmuxTarget,
-            tmuxWindowName: latest.tmuxWindowName,
-            handoffFile: latest.handoffFile,
-            createdAt: latest.createdAt,
-            alive: latest.alive,
-            terminalUrl: latest.terminalUrl,
-            attachCommand: latest.attachCommand,
-          }
-        : null,
+      latestHandoff: latest ? summarizeHandoff(latest) : null,
       handoffs,
       chats: store.chatsForItem(run.itemId),
       verifiedReleases,
