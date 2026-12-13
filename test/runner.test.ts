@@ -799,6 +799,39 @@ test("changes lists a run's files and patch; mergedRuns sees commits that reache
   assert.deepEqual([...merged], [earlier.id]);
 });
 
+test("release skips empty changes and work already applied to main, even after a stale preview", async (t) => {
+  const ctx = setup();
+  t.after(ctx.cleanup);
+  const job = ctx.store.createJob(ctx.jobInput({ releaseInstructions: "Deploy" }), null);
+  ctx.useFakeAgent("noop");
+  const local = ctx.runner.trigger(job, "manual");
+  assert.ok("run" in local);
+  const catalog = await waitForFinish(ctx.runner, local.run.id);
+  assert.equal(await ctx.runner.releasePreview(catalog), null);
+  await assert.rejects(ctx.runner.release(catalog), /no changes/);
+
+  ctx.useFakeAgent("commit");
+  const start = ctx.runner.trigger(job, "manual");
+  assert.ok("run" in start);
+  const run = await waitForFinish(ctx.runner, start.run.id);
+  assert.equal((await ctx.runner.releasePreview(run))?.files, 1);
+  // Same file contents landed independently, along with an unrelated change.
+  git(ctx.repo, "checkout", run.headCommit!, "--", "committed.txt");
+  writeFileSync(path.join(ctx.repo, "unrelated"), "other work");
+  git(ctx.repo, "add", "unrelated");
+  git(ctx.repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "squashed");
+  assert.ok((await ctx.runner.repos.mergedRuns([run])).has(run.id));
+  assert.equal(await ctx.runner.releasePreview(run), null);
+  await assert.rejects(ctx.runner.release(run, { expectedHead: run.headCommit! }), /no outstanding changes/);
+  assert.equal(ctx.store.itemRuns(run.itemId).length, 1);
+
+  git(ctx.repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-qm", "empty");
+  const empty = git(ctx.repo, "rev-parse", "HEAD");
+  git(ctx.repo, "checkout", "-qb", "other", "main~1");
+  const { nothingToMerge } = await import("../src/changes.ts");
+  assert.equal(await nothingToMerge(ctx.repo, empty, "other"), true);
+});
+
 test("parseChangedFiles pairs statuses with counts, including renames and binaries", async () => {
   const { parseChangedFiles } = await import("../src/git.ts");
   const names = ["M", "a.txt", "R100", "old name.txt", "new name.txt", "A", "img.png", ""].join("\0");

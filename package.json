@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.32.0",
+  "version": "0.33.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Update this server independently from Settings or with `pi-jobs update`. Local servers also follow compatible stable releases during `pi-shared update`. Updates wait for active work, back up the database and check service health."
+    "releaseNotes": "Skip unnecessary releases when work has no outstanding changes against the base branch. Keep retries available for failed deployments. Support explicit adoption of independent installations by pi-shared with idle checks, a database backup and rollback."
   },
   "private": true,
   "license": "Apache-2.0",

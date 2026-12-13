@@ -1,12 +1,13 @@
 /** Dependency-free: pi-setup can run a verified copy of this file to bootstrap older installations. */
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
 const origin = "https://github.com/GeorgeTheo99/pi-jobs.git";
 const versionPattern = /^(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})$/;
@@ -94,13 +95,24 @@ export function resolveRelease(installed: string, policy: Policy = stable, sourc
   }
 }
 
-interface Service { dir: string; state: string; node: string }
+interface Service { dir: string; state: string; node: string; path: string; hosts: string; bytes: Buffer }
 
-function service(): Service | null {
+// The standalone installer (including v0.24.0) used exactly this service shape.
+function agentConfig({ dir, state, node, path, hosts }: Service) {
+  return {
+    Label: label, ProgramArguments: [node, "src/main.ts"], WorkingDirectory: dir,
+    EnvironmentVariables: { PATH: path, PI_JOBS_PORT: "8790", PI_JOBS_STATE_DIR: state, PI_JOBS_ALLOWED_HOSTS: hosts },
+    StandardOutPath: `${state}/server.log`, StandardErrorPath: `${state}/server.log`,
+    Umask: 63, KeepAlive: true, RunAtLoad: true, ThrottleInterval: 5,
+  };
+}
+
+function service(adopting = false): Service | null {
   if (!lstatSync(plist, { throwIfNoEntry: false })) return null;
   const info = lstatSync(plist);
-  if (!info.isFile() || info.nlink !== 1 || info.uid !== process.getuid!() || (info.mode & 0o777) !== 0o600) throw new Error("Unsafe pi-jobs LaunchAgent");
-  const data = JSON.parse(run(homedir(), "/usr/bin/plutil", ["-convert", "json", "-o", "-", plist]));
+  if (!info.isFile() || info.size > 65536 || info.nlink !== 1 || info.uid !== process.getuid!() || (info.mode & 0o777) !== 0o600) throw new Error("Unsafe pi-jobs LaunchAgent");
+  const bytes = readFileSync(plist);
+  const data = JSON.parse(execFileSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", "-"], { input: bytes, encoding: "utf8" }));
   const env = data.EnvironmentVariables;
   const dir = data.WorkingDirectory, state = env?.PI_JOBS_STATE_DIR, node = data.ProgramArguments?.[0];
   if (data.Label !== label || data.Program || data.ProgramArguments?.length !== 2 || data.ProgramArguments[1] !== "src/main.ts" ||
@@ -108,13 +120,27 @@ function service(): Service | null {
       !lstatSync(state).isDirectory() || lstatSync(state).uid !== process.getuid!() || (lstatSync(state).mode & 0o077)) {
     throw new Error("Unsupported pi-jobs LaunchAgent or state directory");
   }
-  return { dir, state, node };
+  const owner = { dir, state, node, path: env.PATH, hosts: env.PI_JOBS_ALLOWED_HOSTS, bytes };
+  if (adopting && (!isDeepStrictEqual(data, agentConfig(owner)) || typeof owner.path !== "string" || !owner.path ||
+      typeof owner.hosts !== "string" || /[^A-Za-z0-9.,:\[\]-]/.test(owner.hosts) || realpathSync(node) !== realpathSync(process.execPath) ||
+      !lstatSync(dir).isDirectory() || !lstatSync(join(dir, "package.json")).isFile())) {
+    throw new Error("Unsupported standalone pi-jobs configuration or Node executable; reconcile before adoption");
+  }
+  return owner;
 }
 
-function verifyLoadedService(owner: Service) {
-  const lines = run(homedir(), "/bin/launchctl", ["print", `${domain}/${label}`]).split("\n").map((s) => s.trim());
-  for (const line of [`path = ${plist}`, `working directory = ${owner.dir}`, `program = ${owner.node}`,
-    `PI_JOBS_STATE_DIR => ${owner.state}`, "PI_JOBS_PORT => 8790"]) {
+function verifyLoadedService(owner: Service, adoption?: Pick<typeof standalone, "print" | "plist">) {
+  const lines = (adoption ?? standalone).print().split("\n").map((s) => s.trim());
+  const expected = [`path = ${adoption?.plist ?? plist}`, `working directory = ${owner.dir}`, `program = ${owner.node}`,
+    `PI_JOBS_STATE_DIR => ${owner.state}`, "PI_JOBS_PORT => 8790"];
+  if (adoption) {
+    const args = lines.indexOf("arguments = {");
+    if (args < 0 || lines[args + 1] !== owner.node || lines[args + 2] !== "src/main.ts" || lines[args + 3] !== "}") {
+      throw new Error("Loaded pi-jobs arguments do not match its LaunchAgent");
+    }
+    expected.push("state = running", `PI_JOBS_ALLOWED_HOSTS => ${owner.hosts}`.trim(), `PATH => ${owner.path}`);
+  }
+  for (const line of expected) {
     if (!lines.includes(line)) throw new Error("Loaded pi-jobs service does not match its LaunchAgent");
   }
 }
@@ -127,9 +153,7 @@ export function verifyCheckout(dir: string, source = origin) {
 }
 
 function privateJson(file: string, data: unknown) {
-  const temp = `${file}.${randomUUID()}`;
-  writeFileSync(temp, JSON.stringify(data), { flag: "wx", mode: 0o600 });
-  renameSync(temp, file);
+  replacePrivate(file, Buffer.from(JSON.stringify(data)));
 }
 
 export function alive(pid: number) {
@@ -202,7 +226,9 @@ async function health() {
 }
 
 function loaded() {
-  return spawnSync("/bin/launchctl", ["print", `${domain}/${label}`], { stdio: "ignore", timeout: 5000 }).status === 0;
+  const result = spawnSync("/bin/launchctl", ["print", `${domain}/${label}`], { stdio: "ignore", timeout: 5000 });
+  if (result.status === null) throw new Error("Cannot determine whether pi-jobs is loaded");
+  return result.status === 0;
 }
 
 async function stop() {
@@ -225,11 +251,14 @@ async function start(version: string, api: number, revision: string) {
   throw new Error("Expected pi-jobs version did not become healthy");
 }
 
-export async function waitForIdle(state: string, installed: string, timeout = 30 * 60_000) {
+export async function waitForIdle(state: string, installed: string, timeout = 30 * 60_000, revision?: string) {
   const until = Date.now() + timeout;
   for (;;) {
     const current = await health();
-    if (!current?.ok || current.version !== installed || current.apiVersion !== stable.api) throw new Error("Running service differs from this installation. Check pi-jobs doctor --local.");
+    if (!current?.ok || current.version !== installed || current.apiVersion !== stable.api ||
+        (revision && compareVersions(installed, stable.minimum) >= 0 && current.revision !== revision)) {
+      throw new Error("Running service differs from this installation. Check pi-jobs doctor --local.");
+    }
     // Pre-updater versions do not acknowledge drain requests. Only the one-time
     // bootstrap uses the older database-only preflight, checked again at stop.
     if (!databaseBusy(state) && (current.drained || compareVersions(installed, stable.minimum) < 0)) return;
@@ -247,6 +276,124 @@ function build(stage: string) {
 }
 
 const launchd = { stop, start, loaded };
+
+const standalone = {
+  ...launchd, waitForIdle, plist, cli: join(homedir(), ".local/bin/pi-jobs"),
+  print: () => run(homedir(), "/bin/launchctl", ["print", `${domain}/${label}`]),
+  encode: (config: ReturnType<typeof agentConfig>) => execFileSync("/usr/bin/plutil", ["-convert", "xml1", "-o", "-", "-"], { input: JSON.stringify(config) }),
+};
+
+// Never run Git, npm, an installer or an updater in the standalone checkout.
+// Even rollback may bootstrap it only if its server code matches the official
+// tag and its runtime dependencies match the freshly built, locked copies.
+function verifyRuntime(actual: string, trusted: string) {
+  const stat = lstatSync(actual);
+  if (stat.isDirectory() && lstatSync(trusted).isDirectory()) {
+    const names = readdirSync(trusted).sort();
+    if (isDeepStrictEqual(names, readdirSync(actual).sort())) {
+      for (const name of names) verifyRuntime(join(actual, name), join(trusted, name));
+      return;
+    }
+  } else if (stat.isFile() && lstatSync(trusted).isFile() && readFileSync(actual).equals(readFileSync(trusted))) return;
+  throw new Error("Standalone pi-jobs runtime differs from the official release; cannot safely restart it");
+}
+
+function replacePrivate(file: string, bytes: Buffer) {
+  const temp = `${file}.${randomUUID()}`;
+  writeFileSync(temp, bytes, { flag: "wx", mode: 0o600 });
+  try { renameSync(temp, file); } finally { rmSync(temp, { force: true }); }
+}
+
+/** Adopt into an absent managed directory. Change only WorkingDirectory, not
+ * the Node path, private state, proxy settings, client credentials or old tree. */
+export async function adoptStandalone(dir: string, stage: string, owner: Service, consent: string, release: Release,
+  services = standalone, source = origin) {
+  const { state } = owner;
+  const { cli, plist } = services;
+  const drain = join(state, "update-drain.json");
+  const previousCli = join(owner.dir, "bin/pi-jobs");
+  function check() {
+    const agent = lstatSync(plist), folder = lstatSync(state);
+    if (!agent.isFile() || agent.nlink !== 1 || agent.uid !== process.getuid!() || (agent.mode & 0o777) !== 0o600 ||
+        !folder.isDirectory() || folder.uid !== process.getuid!() || (folder.mode & 0o077)) throw new Error("Unsafe standalone pi-jobs configuration or state");
+    if (consent !== owner.dir || lstatSync(dir, { throwIfNoEntry: false }) || !readFileSync(plist).equals(owner.bytes)) {
+      throw new Error("Standalone pi-jobs adoption requires explicit approval for this installation and an empty destination");
+    }
+    verifyLoadedService(owner, services);
+    const link = lstatSync(cli, { throwIfNoEntry: false });
+    if (link && (!link.isSymbolicLink() || readlinkSync(cli) !== previousCli)) throw new Error("Refusing to replace an unrelated pi-jobs CLI");
+    for (const name of ["pi-jobs.db", "pi-jobs.db-wal", "pi-jobs.db-shm", "server.log"]) {
+      const file = lstatSync(join(state, name), { throwIfNoEntry: false });
+      if (file ? !file.isFile() || file.nlink !== 1 || file.uid !== process.getuid!() : name === "pi-jobs.db") throw new Error("Unsafe standalone pi-jobs state");
+    }
+    return !!link;
+  }
+  check();
+  const trusted = mkdtempSync(join(tmpdir(), "pi-jobs-rollback-"));
+  let draining = false;
+  try {
+    git(trusted, "clone", "-q", "--depth=1", "--branch", `v${release.installed}`, source, ".");
+    const previous = git(trusted, "rev-parse", `refs/tags/v${release.installed}^{commit}`);
+    if (git(trusted, "rev-parse", "HEAD") !== previous || installedVersion(trusted) !== release.installed || compareVersions(release.latest, release.installed) < 0 ||
+        compareVersions(release.latest, stable.minimum) < 0) throw new Error("Unsupported pi-jobs adoption version");
+    function verifyRollback(build: string) {
+      for (const name of ["package.json", "src", "bin"]) verifyRuntime(join(owner.dir, name), join(trusted, name));
+      const pkg = JSON.parse(readFileSync(join(trusted, "package.json"), "utf8"));
+      if (!lstatSync(join(owner.dir, "node_modules")).isDirectory()) throw new Error("Unsafe standalone dependencies");
+      for (const name of Object.keys(pkg.dependencies)) verifyRuntime(join(owner.dir, "node_modules", name), join(build, "node_modules", name));
+    }
+    verifyRollback(stage);
+    const next = { ...owner, dir };
+    const candidate = services.encode(agentConfig(next));
+    writeFileSync(drain, JSON.stringify({ pid: process.pid }), { flag: "wx", mode: 0o600 });
+    draining = true;
+    await services.waitForIdle(state, release.installed, undefined, previous);
+    verifyRollback(stage);
+    const hadCli = check();
+    if (databaseBusy(state)) throw new Error("New work arrived. Retry when idle.");
+    let backup: string | undefined;
+    let moved = false, linked = false;
+    const temp = `${cli}.${randomUUID()}`;
+    try {
+      await services.stop();
+      if (databaseBusy(state)) throw new Error("New work arrived during the restart");
+      backup = backupDatabase(state);
+      renameSync(stage, dir);
+      moved = true;
+      replacePrivate(plist, candidate);
+      await services.start(release.latest, stable.api, release.revision);
+      verifyLoadedService(next, services);
+      symlinkSync(join(dir, "bin/pi-jobs"), temp);
+      renameSync(temp, cli);
+      linked = true;
+      replacePrivate(`${plist}.last-good`, owner.bytes);
+    } catch (error) {
+      if (services.loaded()) {
+        if (!moved) throw error; // bootout itself failed; never stop an unknown service
+        await services.stop();
+      }
+      if (linked) {
+        if (hadCli) {
+          symlinkSync(previousCli, temp);
+          renameSync(temp, cli);
+        } else rmSync(cli);
+      }
+      if (moved && backup) {
+        replacePrivate(plist, owner.bytes);
+        restoreDatabase(state, backup);
+        renameSync(dir, stage);
+      }
+      verifyRollback(stage);
+      if (!readFileSync(plist).equals(owner.bytes)) throw new Error("LaunchAgent changed during adoption; refusing to restart it");
+      await services.start(release.installed, stable.api, previous);
+      verifyLoadedService(owner, services);
+      throw new Error(`Adoption failed; restored pi-jobs ${release.installed}.`, { cause: error });
+    } finally { rmSync(temp, { force: true }); }
+  } finally {
+    if (draining) rmSync(drain, { force: true });
+    rmSync(trusted, { recursive: true, force: true });
+  }
+}
 
 /** Switch only after a successful build and idle handshake. Keep the original
  * checkout, branches, ignored files, service identity and client credentials. */
@@ -316,17 +463,21 @@ export function submitUpdate(state: string, revision: string) {
   }
 }
 
-/** A new install/adoption uses the normal installer. Routine updates keep the
- * existing plist, client connection and service identity unchanged. */
-export async function update(dir: string, { policy = stable, setup = false, expected, quiet = false }:
-  { policy?: Policy; setup?: boolean; expected?: string; quiet?: boolean } = {}) {
+/** Adoption is separate from setup: even an older updater must not interpret
+ * explicit adoption consent as permission for an ordinary reinstall. */
+export async function update(dir: string, { policy = stable, setup = false, adopt, expected, quiet = false }:
+  { policy?: Policy; setup?: boolean; adopt?: string; expected?: string; quiet?: boolean } = {}) {
   if (process.platform !== "darwin" || !isAbsolute(dir)) throw new Error("Updates require a local macOS installation");
   return withUpdateLock(dir, async () => {
-    const current = service();
+    const current = service(adopt !== undefined);
     const exists = !!lstatSync(dir, { throwIfNoEntry: false });
     const owns = current && exists && realpathSync(current.dir) === realpathSync(dir);
-    if (!owns && !setup) throw new Error("Not this Mac's installed pi-jobs server. Update on the server machine.");
-    if (owns && !setup) verifyLoadedService(current);
+    if (!owns && !setup && !adopt) throw new Error("Not this Mac's installed pi-jobs server. Update on the server machine.");
+    if (adopt !== undefined || (current && !owns)) {
+      if (!current || adopt !== current.dir || exists) throw new Error("Standalone pi-jobs adoption requires --adopt <working-directory> and an absent destination");
+    }
+    if (current && (!setup || adopt)) verifyLoadedService(current, adopt ? standalone : undefined);
+    if (!current && loaded()) throw new Error("Loaded pi-jobs service has no LaunchAgent; reconcile before setup");
     const state = owns ? current.state : null;
     const report: Progress = (phase, message) => {
       if (state) privateJson(join(state, "update-status.json"), { pid: process.pid, phase, message });
@@ -337,10 +488,10 @@ export async function update(dir: string, { policy = stable, setup = false, expe
     try {
       report("checking", "Checking compatible stable pi-jobs releases…");
       const previous = exists ? verifyCheckout(dir) : null;
-      const installed = exists ? installedVersion(dir) : "0.0.0";
+      const installed = adopt ? installedVersion(adopt) : exists ? installedVersion(dir) : "0.0.0";
       const release = resolveRelease(installed, policy);
       if (expected && expected !== release.revision) throw new Error("Release changed. Check for updates again.");
-      if (!release.available && previous !== release.revision) throw new Error("Checkout differs from the published version; refusing to replace local work");
+      if (!adopt && !release.available && previous !== release.revision) throw new Error("Checkout differs from the published version; refusing to replace local work");
       if (!release.available && owns && !setup) {
         const h = await health();
         if (!h?.ok || h.version !== installed || h.apiVersion !== policy.api || h.revision !== previous) {
@@ -349,7 +500,7 @@ export async function update(dir: string, { policy = stable, setup = false, expe
         report("complete", `pi-jobs ${installed} is current.`);
         return release;
       }
-      if (release.available) {
+      if (release.available || adopt) {
         report("building", `Building pi-jobs ${release.latest}…`);
         stage = mkdtempSync(join(dirname(dir), ".pi-jobs-stage-"));
         run(dirname(dir), "git", ["clone", "-q", "--single-branch", "--branch", `v${release.latest}`, origin, stage]);
@@ -364,7 +515,10 @@ export async function update(dir: string, { policy = stable, setup = false, expe
         if (verifyCheckout(dir) !== previous) throw new Error("Checkout changed during update");
       }
       report("installing", `Installing pi-jobs ${release.latest}…`);
-      if (state && stage) {
+      if (adopt && current && stage) {
+        await adoptStandalone(dir, stage, current, adopt, release);
+        stage = undefined;
+      } else if (state && stage) {
         try {
           await activate(dir, stage, state, release, policy.api);
         } catch (error) {
@@ -401,12 +555,15 @@ export async function update(dir: string, { policy = stable, setup = false, expe
 
 if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const [mode, root, minimum, api, setup] = process.argv.slice(2);
+    const [mode, root, minimum, api, flag, adopt, ...extra] = process.argv.slice(2);
     if (mode === "manage" || mode === "plan") {
       if (!root || !isAbsolute(root) || !minimum || !versionPattern.test(minimum) || Number(api) !== stable.api) throw new Error("Invalid pi-jobs policy");
       const policy = { minimum, api: Number(api) };
-      if (mode === "manage") await update(root, { policy, setup: setup === "--setup" });
-      else {
+      if (mode === "manage") {
+        const valid = flag === "--adopt" ? adopt && isAbsolute(adopt) : (flag === undefined || flag === "--setup") && adopt === undefined;
+        if (!valid || extra.length) throw new Error("Invalid setup or adoption arguments");
+        await update(root, { policy, setup: flag === "--setup", adopt });
+      } else {
         const release = resolveRelease(existsSync(root) ? installedVersion(root) : "0.0.0", policy);
         console.log(`pi-jobs: ${release.installed} → ${release.latest}${release.available ? "" : " (current)"}`);
       }

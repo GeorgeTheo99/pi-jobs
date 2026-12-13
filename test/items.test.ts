@@ -113,7 +113,8 @@ test("releases: released once one succeeds; releasable with release instructions
   assert.equal(itemView([work], releasing).canRelease, true);
   assert.equal(itemView([work], { releaseInstructions: null } as Job).canRelease, false);
   assert.equal(itemView([run({ commits: 0 })], releasing).canRelease, false);
-  assert.equal(itemView([run({ commits: 1, status: "failed" })], releasing).canRelease, false);
+  assert.equal(itemView([run({ commits: 1 })], releasing).canRelease, false, "a commit count without a head isn't releasable");
+  assert.equal(itemView([run({ commits: 1, headCommit: "abc", status: "failed" })], releasing).canRelease, false);
 
   const failedRelease = run({ id: 2, followUpOf: 1, trigger: "manual", mode: "release", status: "failed" });
   const broken = itemView([work, failedRelease], releasing);
@@ -124,8 +125,16 @@ test("releases: released once one succeeds; releasable with release instructions
   assert.deepEqual([partly.state, partly.canRelease], ["partial", false], "out, with something still to ship");
   assert.equal(itemView([work, run({ id: 2, followUpOf: 1, mode: "release", status: "running" })], releasing).canRelease, false);
   // A release that pushed, then failed its verify command: on main, but still the owner's to check.
-  const pushedThenFailed = itemView([run({ id: 1, commits: 1, merged: true }), run({ id: 2, followUpOf: 1, mode: "release", status: "failed" })], releasing);
+  const pushedThenFailed = itemView([run({ id: 1, commits: 1, headCommit: "abc", merged: true }), run({ id: 2, followUpOf: 1, mode: "release", status: "failed" })], releasing);
   assert.equal(pushedThenFailed.state, "failed");
+  assert.equal(pushedThenFailed.canRelease, true, "retry a failed deployment even if it pushed");
+  assert.equal(itemView([run({ commits: 1, headCommit: "abc", merged: true })], releasing).canRelease, false);
+  const local = run({ id: 4, followUpOf: 3, commits: 0, summary: "Updated the local catalog.\nVerdict: fixed" });
+  const after = itemView([...released.runs, local], releasing);
+  assert.equal(after.canRelease, false, "local-only work cannot resurrect a successful release");
+  assert.notEqual(after.state, "review");
+  assert.equal(itemView([work, local], releasing).canRelease, true, "an earlier unshipped change still counts");
+  assert.equal(itemView([...released.runs, run({ id: 4, followUpOf: 3, commits: 1, headCommit: "def" })], releasing).canRelease, true);
 });
 
 test("a command run's output is never read as an agent's verdict, and silent succeeded commands show a clear headline", () => {

@@ -135,6 +135,12 @@ export interface ItemView<R extends Omit<RunView, "summary">> {
   latestHandoff?: HandoffSummary | null;
 }
 
+/** An answer or local-only follow-up doesn't make a previous release shippable again. */
+export function alreadyReleased(runs: Pick<Run, "mode" | "status" | "commits">[]): boolean {
+  const result = runs.findLast((run) => RELEASE_MODES.includes(run.mode) || (run.commits ?? 0) > 0);
+  return !!result && RELEASE_MODES.includes(result.mode) && result.status === "succeeded";
+}
+
 const isOpen = (run: Pick<Run, "status">) => ACTIVE_STATUSES.includes(run.status);
 
 /**
@@ -171,8 +177,10 @@ export function itemView<R extends Omit<RunView, "summary">>(runs: R[], job: Job
     canRelease:
       releasable &&
       !runs.some(isOpen) &&
-      withChanges !== null &&
-      (RELEASE_MODES.includes(latestWork.mode) ? latestWork.status !== "succeeded" : latestWork.status === "succeeded"),
+      withChanges !== null && itemHeadCommit(runs) !== null &&
+      (RELEASE_MODES.includes(latestWork.mode)
+        ? latestWork.status !== "succeeded"
+        : latestWork.status === "succeeded" && !withChanges.merged && !alreadyReleased(runs)),
   };
   if (!batch) return view;
   view.batch = batch;
@@ -206,7 +214,7 @@ function stateOf(runs: ListedRun[], latestWork: ListedRun, verdict: Verdict, wit
   if (latestWork.status === "canceled") return "closed";
   if (verdict === "needs_decision") return "decision";
   if (verdict === "cant_reproduce" || verdict === "duplicate" || verdict === "not_actionable") return "closed";
-  if (withChanges) return "review";
+  if (withChanges && !alreadyReleased(runs)) return "review";
   return "closed";
 }
 

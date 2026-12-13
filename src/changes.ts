@@ -6,6 +6,19 @@ const MAX_PATCH = 1024 * 1024;
 /** How long a base branch's tip is reused when checking which runs were merged. */
 const BASE_TIP_TTL_MS = 5_000;
 
+/** Nothing to apply if the branch is merged, cancels its own changes, or all
+ * paths it changed already match the base (e.g. a squash plus unrelated work).
+ * Compare raw NUL-delimited names so unusual filenames and renames count. */
+export async function nothingToMerge(repo: string, head: string, target: string): Promise<boolean> {
+  const names = async (range: string) => (await gitRaw(repo, [
+    "diff", "--name-only", "--no-renames", "--ignore-submodules=none", "-z", range, "--",
+  ], 16 * 1024 * 1024)).split("\0").filter(Boolean);
+  const changed = await names(`${target}...${head}`);
+  if (!changed.length) return true;
+  const different = new Set(await names(`${target}..${head}`));
+  return !changed.some((file) => different.has(file));
+}
+
 /** What runs changed, and whether their commits are in their job's base branch, read from git with brief caching. */
 export class RepoState {
   private readonly mergedCache = new Map<string, boolean>();
@@ -65,10 +78,7 @@ export class RepoState {
       const key = `${job.repoPath}\0${run.headCommit}\0${tip}`;
       let isMerged = this.mergedCache.get(key);
       if (isMerged === undefined) {
-        isMerged = await git(job.repoPath, ["merge-base", "--is-ancestor", run.headCommit, tip]).then(
-          () => true,
-          () => false,
-        );
+        isMerged = await nothingToMerge(job.repoPath, run.headCommit, tip).catch(() => false);
         this.mergedCache.set(key, isMerged);
       }
       if (isMerged) merged.add(run.id);

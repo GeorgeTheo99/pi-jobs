@@ -53,9 +53,24 @@ Starting with pi-shared setup **0.1.81**, `pi-shared update` and
 `pi-shared update --modules-only` run the same updater for a managed local
 server. `pi-shared update --plan` checks available releases. Remote clients do
 not install a server. Upgrade older managed installations with `pi-shared update`
-once first. For older standalone installs, use the original checkout to fetch
-and check out `v0.32.0` (if upgrading from an earlier release), then run
-`./install.sh` while idle. Do not run two installers for one service.
+once first. Do not run two installers for one service.
+
+**If the CLI only prints usage**, it may predate 0.32.0 or be a different copy.
+Run `type -a pi-jobs` and compare the selected binary and `~/.local/bin/pi-jobs`
+with the LaunchAgent checkout shown by `pi-shared update --plan`. A newer
+pi-shared version alone does not mean it owns this server.
+
+- **Stay independent:** On a pre-0.32.0 installation, wait until idle, back up
+  the private state directory and confirm the original server checkout is clean
+  and tracks the official repository. Fetch tags, check out `v0.32.0` or a newer
+  compatible stable tag and run `./install.sh` there. Then run `./bin/pi-jobs version`.
+- **Move to pi-shared:** With a setup version supporting safe adoption, preview
+  `pi-shared setup --pi-jobs local --pi-jobs-adopt --plan`. After reviewing
+  the paths and backing up, replace `--plan` with `--yes` to approve. The
+  updater verifies the old runtime for rollback, requires an absent destination,
+  preserves the old checkout, state, proxy settings and client connection, and
+  switches the LaunchAgent and CLI. If ownership or versions disagree, resolve
+  that first. Never delete a checkout to get past a warning.
 
 Stable releases are exact `vX.Y.Z` Git tags from the official repository, not
 `main`, prereleases, or a user-supplied download. The updater compares versions
@@ -227,7 +242,12 @@ reply).
 ### Release
 
 A finished item is like a pull request: its changes are on a branch, with its report and diff on
-its page. **Approve & release** sends it out when a job has **release instructions**:
+its page. **Approve & release** is for outstanding repository changes on jobs with
+**release instructions**. Updating a local model catalog without changing tracked
+files needs no release. Neither does an empty diff or a result already on the base
+branch. A no-change follow-up doesn't reopen a successful release or discard
+earlier unshipped changes. A failed release can still be retried after a push if
+deployment or verification didn't finish.
 
 - **What runs:** the job's agent, continuing the item's conversation in a worktree of the item's newest commits on a new branch. In this run only, it may merge/rebase onto `baseRef`, push, deploy and publish (or run the repository's release script), as the release instructions specify. It is told to fetch `origin/<base>` first (rebasing and re-running `$PI_JOBS_CHECK_COMMAND` if it moved), never force-push the base branch or skip hooks, and stop at the first unexpected failure.
 - **Verify command:** an optional shell command that runs after the release and must exit 0.
@@ -420,7 +440,7 @@ started or approved it) and log. The verdict (implemented, fixed, needs your dec
 actionable) comes from the report's `Verdict:` line, which every run that does work is asked for,
 or else from its first line.
 
-Items are **Merged** once their branch's commits are in the job's base branch (`origin/<base>` as
+Items are **Merged** when their branch has no outstanding changes against the job's base branch (including equivalent changes applied separately; `origin/<base>` as
 last fetched, else the local branch). **Close item** marks one done without merging. A failed run
 of a job's recurring work (from its schedule or **Run now**) that left no commits stops waiting for
 you once a later run of the job succeeds: the job works again, so its old failures move to

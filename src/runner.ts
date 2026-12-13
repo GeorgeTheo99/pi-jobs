@@ -5,13 +5,13 @@ import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSyn
 import path from "node:path";
 import { readFile, readdir, rm, rmdir, stat } from "node:fs/promises";
 import { agentCommand, buildArgv, commandProgram, piModelOf, resolveExecutable, supportsSessions, withLiveStream, withSession, type StreamProtocol } from "./agents.ts";
-import { RepoState } from "./changes.ts";
+import { RepoState, nothingToMerge } from "./changes.ts";
 import { PiModels } from "./models.ts";
 import { NETWORK_TIMEOUT_MS, REMOTE, baseBranch, directoryKey, git, isFetchableBranch, isGitRepo, resolvesToCommit } from "./git.ts";
 import { Wakefulness, awakeTimeout } from "./awake.ts";
 import { headlessEnv, runInGroup, terminate, type ProcessHandle } from "./process.ts";
 import { PI_NEW_SESSION, agentOutput, buildBatchInstructions, buildPrompt, mergeStillToShip, releaseOutcome, stillToShip, type PreviousRun } from "./prompt.ts";
-import { WAITING_STATES, autoReleaseBlocker, listItems, type Wait } from "./items.ts";
+import { WAITING_STATES, alreadyReleased, autoReleaseBlocker, listItems, type Wait } from "./items.ts";
 import { explicitVerdict, extractFailureReason, summarizePayload } from "./report.ts";
 import {
   NON_RETRYABLE_FAILURES,
@@ -59,6 +59,7 @@ export class QueueFullError extends Error {}
 export class JobPausedError extends Error {}
 /** Why an item can't be released now. */
 export class ReleaseRefusedError extends Error {}
+class NothingToRelease extends ReleaseRefusedError {}
 /** Command jobs' runs can't be followed up: there is no agent or result to continue. */
 export class FollowUpRefusedError extends Error {}
 export { BatchRefusedError } from "./store.ts";
@@ -377,7 +378,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     if (!work || (work.status !== "succeeded" && !RELEASE_MODES.includes(work.mode))) {
       throw new ReleaseRefusedError("Only a succeeded result can be released: follow up until a run succeeds");
     }
-    if (RELEASE_MODES.includes(work.mode) && work.status === "succeeded") {
+    if (alreadyReleased(runs)) {
       throw new ReleaseRefusedError("This item is already released: make changes first to release something new");
     }
     const latest = runs.at(-1)!;
@@ -389,8 +390,19 @@ export class Runner extends EventEmitter<RunnerEvents> {
     if (expectedHead && head.commit !== expectedHead) {
       throw new ReleaseRefusedError(`The item changed since you reviewed it (it is now at ${head.commit.slice(0, 12)}); review it again`);
     }
+    // A failed release may have pushed before deployment or verification failed.
+    // Keep retries available, but don't trust a stale preview for a new release.
+    if (!RELEASE_MODES.includes(work.mode)) {
+      const target = await this.fetchedBase(job);
+      const integrated = await nothingToMerge(job.repoPath, head.commit, target).catch(() => {
+        throw new ReleaseRefusedError("Could not compare the item with its base branch; check the repository before releasing");
+      });
+      if (integrated) throw new NothingToRelease("Nothing to release: no outstanding changes against the base branch");
+    }
     // Checked again after the await above: another release of the item (autoRelease, a second tab) may have been queued meanwhile.
-    if (this.store.itemRuns(of.itemId).some((run) => ACTIVE_STATUSES.includes(run.status))) throw new ReleaseRefusedError("Wait for the item's runs to finish");
+    const current = this.store.itemRuns(of.itemId);
+    if (current.some((run) => ACTIVE_STATUSES.includes(run.status))) throw new ReleaseRefusedError("Wait for the item's runs to finish");
+    if (current.at(-1)?.id !== latest.id) throw new ReleaseRefusedError("The item changed while checking the base branch; review it again");
     if (this.store.countRuns(job.id, WAITING_STATUSES) >= MAX_QUEUED_PER_JOB) {
       throw new QueueFullError(`Job already has ${MAX_QUEUED_PER_JOB} runs waiting to start`);
     }
@@ -422,9 +434,12 @@ export class Runner extends EventEmitter<RunnerEvents> {
     const job = this.store.getJob(of.jobId);
     if (!job?.releaseInstructions) return null;
     const runs = this.store.itemRuns(of.itemId);
+    if (alreadyReleased(runs)) return null;
     const head = await this.itemHead(job, runs.at(-1)!);
     if (!head) return null;
     const target = await this.fetchedBase(job);
+    const latest = runs.findLast((run) => !NON_WORK_MODES.includes(run.mode))!;
+    if (!RELEASE_MODES.includes(latest.mode) && await nothingToMerge(job.repoPath, head.commit, target)) return null;
     const count = async (range: string) => Number(await git(job.repoPath, ["rev-list", "--count", range]).catch(() => "0"));
     const behind = await count(`${head.commit}..${target}`);
     const ahead = await count(`${target}..${head.commit}`);
@@ -1883,6 +1898,10 @@ export class Runner extends EventEmitter<RunnerEvents> {
       this.note(run.id, `Releasing automatically: run #${release.id}`);
     } catch (error) {
       const message = (error as Error).message;
+      if (error instanceof NothingToRelease) {
+        this.note(run.id, message);
+        return;
+      }
       this.store.updateRun(run.id, { autoReleaseNote: `Could not release automatically: ${message}` });
       this.note(run.id, `Could not release automatically: ${message}`);
       this.emit("autoReleaseFailed", run, message);
