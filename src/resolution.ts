@@ -78,6 +78,9 @@ function automatic(run: FailedRun, kind: FailureKind, job: Job | null, retry: Ru
   }
   if (RELEASE_MODES.includes(run.mode)) {
     const never = "A release is never started again by itself: part of it may already be out.";
+    if (auto && job?.enabled && job.autoReverify && run.status === "failed") {
+      return `${never} pi-jobs checks again every 15 minutes and after a successful release or command in the same directory.`;
+    }
     return auto ? `${never} pi-jobs checks this one again when another release or command job in the same directory succeeds, and counts it as released once the verify command passes.` : never;
   }
   if (run.mode === "propose") return "A first look isn't retried.";

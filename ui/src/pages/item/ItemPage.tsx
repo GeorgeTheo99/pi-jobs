@@ -3,11 +3,11 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { Changes } from "@/components/Changes";
 import { HandoffBanner, HandoffDialog } from "@/components/Handoff";
-import { ItemPill } from "@/components/Items";
+import { ItemPill, ReleaseChecks } from "@/components/Items";
 import { CopyButton, Disclosure, ErrorNote, Skeleton } from "@/components/ui";
 import { agentLabel, api, isActive, type Job } from "@/lib/api";
 import { relativeTime, repoName, runDelaySummary } from "@/lib/format";
-import { itemFields, itemTitle, latestProposal, toItem, type Item } from "@/lib/items";
+import { isPendingRelease, itemFields, itemTitle, latestProposal, toItem, type Item } from "@/lib/items";
 import { splitReply } from "@/lib/report";
 import { useNow, usePoll, useRefreshOnChange } from "@/lib/usePoll";
 import { Approval } from "./Approval";
@@ -34,7 +34,6 @@ export function ItemPage() {
   const [diagnosing, setDiagnosing] = useState(false);
   const [runningAgain, setRunningAgain] = useState(false);
   const [reverifying, setReverifying] = useState(false);
-  const [reverifyNote, setReverifyNote] = useState<string | null>(null);
   const [handoffOpen, setHandoffOpen] = useState(false);
   const jobId = run?.jobId;
 
@@ -110,12 +109,9 @@ export function ItemPage() {
   const reverifyRelease = async (manual = false) => {
     setReverifying(true);
     setActionError(null);
-    setReverifyNote(null);
     try {
       const res = await api.reverify(latestWork.id, manual);
       if (res.error) setActionError(`Checked again: ${res.error}`);
-      else if (res.stillToShip.length === 0) setReverifyNote("Verified: everything is now shipped.");
-      else setReverifyNote(`Still to ship: ${res.stillToShip.join("; ")}`);
       await poll.refresh();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
@@ -225,6 +221,7 @@ export function ItemPage() {
               <p className="text-[13px] leading-relaxed break-words text-bone">
                 {failureCause ?? "No error line captured; check the log below."}
               </p>
+              {isPendingRelease(item) && <ReleaseChecks item={item} job={job} now={now} />}
             </div>
             <div className="flex flex-wrap gap-2">
               {resolution?.recheck && (
@@ -321,7 +318,7 @@ export function ItemPage() {
               <p className="font-semibold text-amber">Partly released: still to ship</p>
               <ul className="list-disc pl-5">
                 {item.latestWork.stillToShip.split("\n").map((line) => (
-                  <li key={line}>{line}</li>
+                  <li key={line} className="break-words">{line}</li>
                 ))}
               </ul>
             </div>
@@ -338,7 +335,7 @@ export function ItemPage() {
               </button>
             </div>
           </div>
-          {reverifyNote && <p className="text-[12px] text-fog">{reverifyNote}</p>}
+          <ReleaseChecks item={item} job={job} now={now} />
         </section>
       )}
 

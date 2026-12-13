@@ -14,6 +14,7 @@
   --color-green: #52b788;
   --color-violet: #9b59b6;
   --color-red: #e74c3c;
+  --color-coral: #ff9385;
 
   --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono Variable", ui-monospace, "SF Mono", Menlo, monospace;
@@ -280,13 +281,18 @@
   .pill-solid {
     background: rgb(245 166 35 / 0.12);
   }
+  .pill-blue {
+    color: #91caff;
+    border-color: rgb(109 182 255 / 0.45);
+    background: rgb(109 182 255 / 0.1);
+  }
   .pill-green {
     color: var(--color-green);
     border-color: rgb(82 183 136 / 0.4);
     background: rgb(82 183 136 / 0.1);
   }
   .pill-red {
-    color: var(--color-red);
+    color: var(--color-coral);
     border-color: rgb(231 76 60 / 0.45);
     background: rgb(231 76 60 / 0.1);
   }

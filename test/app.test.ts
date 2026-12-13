@@ -12,6 +12,24 @@ import { Scheduler } from "../src/scheduler.ts";
 import type { Run } from "../src/store.ts";
 import { FAKE_AGENT, fakePiLauncher, git, setup, waitForFinish } from "./helpers.ts";
 
+test("the Inbox keeps old partial releases outside the recent window, not as owner approvals", async (t) => {
+  const app = await startApp(t);
+  const job = app.store.createJob(app.jobInput(), null);
+  const root = app.store.createRun(job.id, "manual", "pi", null);
+  app.store.updateRun(root.id, { status: "succeeded" });
+  const release = app.store.createRelease(root, "pi", "Ship");
+  app.store.updateRun(release.id, { status: "succeeded", stillToShip: "Desktop" });
+  for (let i = 0; i < 501; i++) {
+    const recent = app.store.createRun(job.id, "manual", "pi", null, "queued", "command");
+    app.store.updateRun(recent.id, { status: "succeeded" });
+  }
+  const list = await app.call("GET", "/api/items?limit=1");
+  assert.deepEqual(list.json.map((i: { state: string }) => i.state), ["closed", "partial"]);
+  assert.deepEqual((await app.call("GET", "/api/items?waiting=1")).json, []);
+  app.store.createFollowUp(root, "pi", "Replace");
+  assert.deepEqual(app.store.pendingReleases(), []);
+});
+
 async function startApp(t: TestContext) {
   const ctx = setup();
   const config = { ...loadConfig({}), stateDir: path.join(ctx.root, "state"), uiDir: path.join(ctx.root, "no-ui"), repoRoots: [ctx.root] };
@@ -258,6 +276,8 @@ test("retired ship/promote fields report migration guidance while empty shipComm
   assert.match(retiredPromote.json.fields.promoteVerifyCommand, /retired/);
   const compatEmpty = await app.call("POST", "/api/jobs", { ...base, name: "compat", shipCommand: "" });
   assert.equal(compatEmpty.status, 201, "API v1 clients sending empty shipCommand still succeed");
+  const missingVerify = await app.call("POST", "/api/jobs", { ...base, autoReverify: true });
+  assert.match(missingVerify.json.fields.autoReverify, /Add a verify command/);
   const lonely = await app.call("POST", "/api/jobs", { ...base, autoRelease: true });
   assert.match(lonely.json.fields.autoRelease, /Add release instructions first/);
   const unchecked = await app.call("POST", "/api/jobs", { ...base, releaseInstructions: "Release it", autoRelease: true });
@@ -268,10 +288,14 @@ test("retired ship/promote fields report migration guidance while empty shipComm
   assert.match(verifyAlone.json.fields.verifyCommand, /Add release instructions first/);
   const job = await app.call("POST", "/api/jobs", { ...base, releaseInstructions: "Release it", autoRelease: true, checkCommand: "true", verifyCommand: "curl -f localhost" });
   assert.equal(job.status, 201, JSON.stringify(job.json));
+  assert.equal(job.json.autoReverify, false);
+  const optedIn = await app.call("PATCH", `/api/jobs/${job.json.id}`, { autoReverify: true });
+  assert.equal(optedIn.json.autoReverify, true);
   assert.deepEqual([job.json.releaseInstructions, job.json.autoRelease, job.json.verifyCommand], ["Release it", true, "curl -f localhost"]);
   // Older clients leave new fields out, and their updates keep them.
-  const { releaseInstructions: _r, autoRelease: _a, verifyCommand: _v, ...older } = job.json;
+  const { releaseInstructions: _r, autoRelease: _a, autoReverify: _ar, verifyCommand: _v, ...older } = job.json;
   const kept = await app.call("PUT", `/api/jobs/${job.json.id}`, older);
+  assert.equal(kept.json.autoReverify, true);
   assert.deepEqual([kept.json.releaseInstructions, kept.json.autoRelease, kept.json.verifyCommand], ["Release it", true, "curl -f localhost"]);
   // PATCH (and PUT) change only the fields sent: the check command survives a rename.
   const renamed = await app.call("PATCH", `/api/jobs/${job.json.id}`, { name: "renamed" });

@@ -144,6 +144,8 @@ export async function validateJob(request: Record<string, unknown>, settings: Se
     }
   }
 
+  const autoReverify = body.autoReverify === true;
+  if (autoReverify && !verifyCommand) fields.autoReverify = "Add a verify command first";
   const autoRelease = body.autoRelease === true;
   if (autoRelease && !releaseInstructions) fields.autoRelease = "Add release instructions first";
   // Without a check, "succeeded" means only that the agent exited 0: too little to release on. Checked
@@ -185,6 +187,7 @@ export async function validateJob(request: Record<string, unknown>, settings: Se
     releaseInstructions,
     verifyCommand,
     autoRelease,
+    autoReverify,
     enabled: body.enabled !== false,
   };
 }

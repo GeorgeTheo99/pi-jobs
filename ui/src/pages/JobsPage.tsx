@@ -476,7 +476,7 @@ export function JobsPage() {
             {job.lastRun ? (
               <Link to={`/runs/${job.lastRun.id}`} className="flex min-w-0 items-center gap-2.5 hover:text-bone">
                 <span className="shrink-0">
-                  <StatusPill status={job.lastRun.status} />
+                  <StatusPill run={job.lastRun} />
                 </span>
                 <span className="min-w-0 truncate text-fog">{relativeTime(job.lastRun.createdAt, now)}</span>
               </Link>

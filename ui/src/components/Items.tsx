@@ -2,23 +2,21 @@ import { Check, ChevronDown, ChevronRight, CornerDownRight, ExternalLink, Loader
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { HandoffChip, ReturnToJobs } from "@/components/Handoff";
-import { ErrorNote } from "@/components/ui";
+import { ErrorNote, ReleasePill } from "@/components/ui";
 import { agentLabel, api, isReleaseMode, type Job } from "@/lib/api";
 import { relativeTime, repoName, runDelaySummary } from "@/lib/format";
 import { focusLabel, openHandoffSession } from "@/lib/handoff";
 import { commonFailure, failureText, isGroup, type ItemGroup } from "@/lib/inbox";
-import { ITEM_STATE_LABELS, isPastFailure, itemFields, itemRun, itemTitle, latestProposal, type Item, type ItemState } from "@/lib/items";
+import { ITEM_STATE_LABELS, isPastFailure, isPendingRelease, itemFields, itemRun, itemTitle, latestProposal, type Item, type ItemState } from "@/lib/items";
 import { VERDICT_LABELS } from "@/lib/report";
 import { useNow } from "@/lib/usePoll";
 
-const PILL_CLASSES: Record<ItemState, string> = {
+const PILL_CLASSES: Record<Exclude<ItemState, "released" | "partial">, string> = {
   approval: "pill-amber",
   running: "pill-amber pill-solid",
   decision: "pill-amber",
-  review: "pill-green",
+  review: "pill-blue",
   failed: "pill-red",
-  released: "pill-violet",
-  partial: "pill-amber",
   merged: "pill-violet",
   closed: "pill-muted",
 };
@@ -31,22 +29,26 @@ export function ItemPill({ item }: { item: Item }) {
   const verdict = (item.state === "review" || item.state === "closed") && item.verdict !== "unknown" ? VERDICT_LABELS[item.verdict] : null;
   return (
     <span className="inline-flex flex-wrap items-center gap-1.5">
-      <span className={`pill ${PILL_CLASSES[item.state]}`}>
-        {item.state === "running" ? (
-          <LoaderCircle aria-hidden className="size-3 animate-spin motion-reduce:animate-none" />
-        ) : (
-          <span aria-hidden className="size-1.5 rounded-full bg-current" />
-        )}
-        {proposing
-          ? "Preparing proposal"
-          : failedRelease
-            ? "Release failed"
-            : item.state === "closed" && item.latestWork.mode === "command" && item.latestWork.status === "succeeded" && item.latestWork.closedAt === null
-              ? "Succeeded"
-              : isPastFailure(item) && item.latestWork.closedAt === null
-                ? "Failed, since succeeded"
-                : ITEM_STATE_LABELS[item.state]}
-      </span>
+      {item.state === "released" || item.state === "partial" ? (
+        <ReleasePill partial={item.state === "partial"} />
+      ) : (
+        <span className={`pill ${PILL_CLASSES[item.state]}`}>
+          {item.state === "running" ? (
+            <LoaderCircle aria-hidden className="size-3 animate-spin motion-reduce:animate-none" />
+          ) : (
+            <span aria-hidden className="size-1.5 rounded-full bg-current" />
+          )}
+          {proposing
+            ? "Preparing proposal"
+            : failedRelease
+              ? "Release failed"
+              : item.state === "closed" && item.latestWork.mode === "command" && item.latestWork.status === "succeeded" && item.latestWork.closedAt === null
+                ? "Succeeded"
+                : isPastFailure(item) && item.latestWork.closedAt === null
+                  ? "Failed, since succeeded"
+                  : ITEM_STATE_LABELS[item.state]}
+        </span>
+      )}
       {verdict && <span className="chip">{verdict}</span>}
       {item.latestHandoff && <HandoffChip handoff={item.latestHandoff} />}
     </span>
@@ -93,6 +95,20 @@ function ItemMeta({ item, job, now }: { item: Item; job: Job | undefined; now: n
   );
 }
 
+export function ReleaseChecks({ item, job, now }: { item: Item; job?: Job | null; now: number }) {
+  const { recheckedAt, recheckError } = item.latestWork;
+  const schedule = !job?.verifyCommand ? "No verify command"
+    : !job.autoReverify ? "Periodic checks off"
+    : !job.enabled ? "Periodic checks paused" : "Checks every 15 min";
+  return (
+    <span className="flex flex-wrap items-baseline gap-x-2 text-[12px] text-fog">
+      <span>{schedule}</span>
+      {recheckedAt && <span>Last checked {relativeTime(recheckedAt, now)}</span>}
+      {recheckError && <span className="break-words text-coral">Check failed: {recheckError}</span>}
+    </span>
+  );
+}
+
 /** A compact, linked row for an item. */
 export function ItemRow({ item, job }: { item: Item; job: Job | undefined }) {
   const now = useNow(30_000);
@@ -113,6 +129,14 @@ export function ItemRow({ item, job }: { item: Item; job: Job | undefined }) {
           <span className="line-clamp-2 text-[14px] leading-snug font-semibold text-bone sm:truncate">{itemTitle(item, job?.name)}</span>
           {liveHeadline && <span className="truncate font-mono text-[12px] text-amber/90">{liveHeadline}</span>}
           <ItemMeta item={item} job={job} now={now} />
+          {isPendingRelease(item) && (
+            <>
+              <span className="line-clamp-2 text-[13px] break-words text-bone">
+                {item.latestWork.stillToShip?.split("\n").join(" · ") ?? "Waiting for verification"}
+              </span>
+              <ReleaseChecks item={item} job={job} now={now} />
+            </>
+          )}
         </span>
         <ChevronRight aria-hidden className="size-4 text-fog" />
       </Link>

@@ -222,7 +222,7 @@ export function reverifyTarget(runs: Run[], run: Run): Run | null {
   return [...runs].reverse().find((r) => RELEASE_MODES.includes(r.mode) && r.status === "succeeded") ?? null;
 }
 
-/** The newest 500 items (one job's, or every job's), newest activity first, as lists show them: without reports. */
+/** The newest 500 items plus older pending releases, as lists show them: without reports. */
 export async function listItems(
   store: Store,
   repos: Pick<RepoState, "mergedRuns">,
@@ -231,7 +231,10 @@ export async function listItems(
   liveStatusOf?: (run: Run) => LiveStatus | null,
   summarizeHandoffs?: (itemIds: number[]) => Promise<Map<number, HandoffSummary>>,
 ): Promise<ItemView<ListedRun>[]> {
-  const ids = store.itemIds({ jobId, limit: 500 });
+  const ids = [...new Set([
+    ...store.itemIds({ jobId, limit: 500 }),
+    ...store.pendingReleases(jobId).map((run) => run.itemId),
+  ])];
   const runs = store.runsOfItems(ids);
   const [merged, latestHandoffs] = await Promise.all([
     repos.mergedRuns(runs),

@@ -207,6 +207,14 @@ its page. **Approve & release** sends it out when a job has **release instructio
   item's verify command and marks it **Released** (linked to the run that completed it) once nothing
   is left to ship. You can also re-check or mark it released directly from its page
   (`POST /api/runs/<id>/reverify`, with `{"manual": true}` when there is no verify command).
+- **Re-check pending releases every 15 minutes** (job editor, `autoReverify`, or
+  `pi-jobs job update <id> --auto-reverify true`) is off by default. Enable it when delivery
+  may finish outside pi-jobs. The server checks partial releases and releases that failed verification
+  even with the Inbox closed. It never launches the release agent again. Checks run one at a time
+  as capacity allows and pause when the job is disabled. The last check survives a restart.
+  Use a repeatable verify command that checks every delivery: exit nonzero on errors and print
+  a `Still to ship:` line for each outstanding delivery. A successful re-check without those lines
+  means **Released**, even if the original report listed missing packages.
 
 - **What you approve.** The item's page shows a compact **Release** bar after its changes: the commit
   that goes out, its size, how far `origin/<base>` has moved since and whether it merges cleanly,
@@ -328,7 +336,10 @@ and releases (a support report's triage, your questions about it, the run that i
 its release are one item). **Waiting for you** holds failures (a release that didn't finish first),
 runs to approve (**Start**, or **Select all** → **Actions** for bulk approval or dismissal), proposals that need your decision
 (**Implement it** opens the composer with that instruction filled in), and changes ready to review.
-Then **In progress** and **Recent** (released, merged, closed). **Check now** checks every watch at
+Then **In progress**, **Pending releases** and **Recent** (released, merged, closed).
+**Pending releases** lists what is still to ship across jobs, the background check setting and
+the last re-check. Failed verification also stays under **Waiting for you** until resolved.
+**Check now** checks every watch at
 once (`POST /api/watches/check`). The nav badge and the tab title count what is waiting for you.
 
 When a lot is waiting:

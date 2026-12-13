@@ -36,6 +36,8 @@ const run = (overrides: Partial<Run> & { merged?: boolean }): ReturnType<typeof 
       pushedTo: null,
       stillToShip: null,
       verifiedAt: null,
+      recheckedAt: null,
+      recheckError: null,
       verifiedByRunId: null,
       sourceChatId: null,
       scheduledFor: null,

@@ -186,7 +186,8 @@ export class Runner extends EventEmitter<RunnerEvents> {
   private wakeTimer: NodeJS.Timeout | null = null;
   /** Jobs whose watch command is running, so checks of one job never overlap. */
   private readonly watching = new Map<number, Promise<WatchResult>>();
-  /** Partial releases currently being re-verified, so concurrent checks of one run share one execution. */
+  private sweepingReleases = false;
+  /** Concurrent checks of one release share one execution. */
   private readonly reverifying = new Map<number, Promise<ReverifyResult>>();
   readonly logDir: string;
   readonly watchLogDir: string;
@@ -1602,7 +1603,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
    * the verify command must pass; then the run counts as released. Both by the job's verify command,
    * or, with `manual: true`, on the owner's word (git still decides whether a failed release is out).
    */
-  async reverify(given: Run, options: { triggerRunId?: number; manual?: boolean } = {}): Promise<ReverifyResult> {
+  async reverify(given: Run, options: { triggerRunId?: number; manual?: boolean; background?: boolean } = {}): Promise<ReverifyResult> {
     // One check of a release at a time. A second check by the verify command shares the first's answer;
     // the owner's word waits for it and then acts on what it left, like any check of a run seen earlier.
     for (let running = this.reverifying.get(given.id); running; running = this.reverifying.get(given.id)) {
@@ -1611,6 +1612,10 @@ export class Runner extends EventEmitter<RunnerEvents> {
     }
     const run = this.store.getRun(given.id) ?? given;
     const failed = run.status === "failed" || run.status === "timed_out";
+    // A scheduled or repository-triggered check may have waited behind another release.
+    if (!failed && !run.stillToShip && (options.background || options.triggerRunId)) {
+      return { run, stillToShip: [], error: null };
+    }
     if (!RELEASE_MODES.includes(run.mode) || (run.status !== "succeeded" && !failed)) {
       throw new ReleaseRefusedError("Only a finished release can be checked again");
     }
@@ -1626,6 +1631,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     if (options.manual && !failed) {
       const updated = this.store.updateRun(run.id, {
         stillToShip: null,
+        recheckError: null,
         verifiedAt: new Date().toISOString(),
         verifiedByRunId: options.triggerRunId ?? null,
       });
@@ -1654,13 +1660,14 @@ export class Runner extends EventEmitter<RunnerEvents> {
         },
       };
       const timer = awakeTimeout(() => active.stop("timed_out"), Math.min(job.timeoutMinutes, 10) * 60_000);
-      const by = options.triggerRunId ? ` after run #${options.triggerRunId}` : "";
+      const by = options.triggerRunId ? ` after run #${options.triggerRunId}` : options.background ? " in the background" : "";
       // Settling a failed release removes its checkout, which the item's next run would reuse: no run
       // of the item starts while this one is checked (it waits, as for any run of its item).
-      if (failed) this.active.set(run.id, active);
+      this.active.set(run.id, active);
       const unchanged = (error: string): ReverifyResult => {
         this.note(run.id, `Checked again${by}: ${error}`);
-        const result: ReverifyResult = { run: this.store.getRun(run.id)!, stillToShip: run.stillToShip ? run.stillToShip.split("\n") : [], error };
+        const updated = this.store.updateRun(run.id, { recheckedAt: new Date().toISOString(), recheckError: error });
+        const result: ReverifyResult = { run: updated, stillToShip: run.stillToShip ? run.stillToShip.split("\n") : [], error };
         this.emit("reverified", result);
         return result;
       };
@@ -1676,6 +1683,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
         const trusted = (await this.resolveBase(job, run.id)).commit;
         const commit = run.headCommit ?? run.baseCommit ?? trusted;
         const verified = await this.verify(job, run, active, trusted, releaseEnv(job, run, commit, run.branch));
+        if (active.stopReason) return unchanged(`Verification ${active.stopReason === "timed_out" ? "timed out" : "interrupted"}`);
         if (verified.error) return unchanged(verified.error);
         if (failed) {
           const left = verified.stillToShip;
@@ -1685,6 +1693,8 @@ export class Runner extends EventEmitter<RunnerEvents> {
         if (verified.stillToShip.length === 0) {
           const updated = this.store.updateRun(run.id, {
             stillToShip: null,
+            recheckedAt: new Date().toISOString(),
+            recheckError: null,
             verifiedAt: new Date().toISOString(),
             verifiedByRunId: options.triggerRunId ?? null,
           });
@@ -1696,14 +1706,18 @@ export class Runner extends EventEmitter<RunnerEvents> {
           this.emit("reverified", result);
           return result;
         }
-        const updated = this.store.updateRun(run.id, { stillToShip: verified.stillToShip.join("\n") });
+        const updated = this.store.updateRun(run.id, {
+          stillToShip: verified.stillToShip.join("\n"),
+          recheckedAt: new Date().toISOString(),
+          recheckError: null,
+        });
         this.note(run.id, `Re-verified release${by}: still to ship: ${verified.stillToShip.join("; ")}`);
         const result: ReverifyResult = { run: updated, stillToShip: verified.stillToShip, error: null };
         this.emit("reverified", result);
         return result;
       } finally {
         timer.clear();
-        if (failed && this.active.get(run.id) === active) {
+        if (this.active.get(run.id) === active) {
           this.active.delete(run.id);
           this.pump();
         }
@@ -1771,6 +1785,8 @@ export class Runner extends EventEmitter<RunnerEvents> {
       branch,
       commits,
       stillToShip: done ? null : left.join("\n"),
+      recheckedAt: new Date().toISOString(),
+      recheckError: null,
       verifiedAt: done ? new Date().toISOString() : null,
       verifiedByRunId: done ? (triggerRunId ?? null) : null,
     });
@@ -1782,6 +1798,31 @@ export class Runner extends EventEmitter<RunnerEvents> {
     return result;
   }
 
+  /** One serial sweep, oldest first. Every check (including a manual one) resets the interval. */
+  async reverifyDue(now = Date.now()): Promise<void> {
+    if (this.stopping || this.sweepingReleases || this.wakefulness.settlesIn() > 0) return;
+    this.sweepingReleases = true;
+    try {
+      for (const candidate of this.store.pendingReleases().reverse()) {
+        if (this.stopping || this.active.size >= this.store.getSettings().maxConcurrent) break;
+        const job = this.store.getJob(candidate.jobId);
+        if (!job?.enabled || !job.autoReverify || !job.verifyCommand || this.blocker(candidate)) continue;
+        const runs = this.store.itemRuns(candidate.itemId);
+        const run = runs.filter((r) => !NON_WORK_MODES.includes(r.mode)).at(-1);
+        if (run?.id !== candidate.id || run.closedAt || runs.some((r) => ACTIVE_STATUSES.includes(r.status))) continue;
+        if (now - Date.parse(run.recheckedAt ?? run.finishedAt ?? run.createdAt) < 15 * 60_000) continue;
+        try {
+          await this.reverify(run, { background: true });
+        } catch (error) {
+          // A missing checkout or a git error shouldn't starve other releases or retry every tick.
+          this.store.updateRun(run.id, { recheckedAt: new Date().toISOString(), recheckError: (error as Error).message.slice(0, 300) });
+        }
+      }
+    } finally {
+      this.sweepingReleases = false;
+    }
+  }
+
   /**
    * When a command or release run succeeds on `repoPath`, checks again the releases of jobs on the
    * same repository that it may have completed: partly-released items (a package-release job finishing
@@ -1791,7 +1832,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
   private reverifyPartialForRepo(repoPath: string, triggerRunId: number): void {
     if (this.stopping) return;
     const targetRepo = directoryKey(repoPath);
-    const matches = [...this.store.partialReleases(), ...this.store.unconfirmedReleases()].filter((release) => {
+    const matches = this.store.pendingReleases().filter((release) => {
       if (release.id === triggerRunId) return false;
       const job = this.store.getJob(release.jobId);
       if (!job || directoryKey(job.repoPath) !== targetRepo) return false;

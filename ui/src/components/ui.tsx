@@ -1,6 +1,6 @@
-import { Check, Copy, LoaderCircle } from "lucide-react";
+import { Check, CircleCheck, CircleDashed, Copy, LoaderCircle } from "lucide-react";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { agentLabel, type AgentId, type RunStatus } from "@/lib/api";
+import { agentLabel, isReleaseMode, type AgentId, type Run, type RunStatus } from "@/lib/api";
 
 const STATUS_STYLES: Record<RunStatus, { label: string; className: string }> = {
   awaiting_approval: { label: "Needs approval", className: "border-amber/45 text-amber" },
@@ -12,7 +12,19 @@ const STATUS_STYLES: Record<RunStatus, { label: string; className: string }> = {
   canceled: { label: "Canceled", className: "border-steel/70 text-fog" },
 };
 
-export function StatusPill({ status }: { status: RunStatus }) {
+export function ReleasePill({ partial }: { partial: boolean }) {
+  const Icon = partial ? CircleDashed : CircleCheck;
+  return (
+    <span className={`pill ${partial ? "pill-amber pill-solid" : "pill-green"}`}>
+      <Icon aria-hidden className="size-3.5" />
+      {partial ? "Partly released" : "Released"}
+    </span>
+  );
+}
+
+export function StatusPill({ run }: { run: Run }) {
+  const { status } = run;
+  if (isReleaseMode(run.mode) && status === "succeeded") return <ReleasePill partial={Boolean(run.stillToShip)} />;
   const { label, className } = STATUS_STYLES[status];
   return (
     <span

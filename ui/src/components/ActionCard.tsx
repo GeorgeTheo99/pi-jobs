@@ -53,6 +53,7 @@ const FIELD_META: Record<string, FieldMeta> = {
   releaseInstructions: { label: "Release instructions", kind: "prose" },
   verifyCommand: { label: "Verify command", kind: "code", mono: true },
   autoRelease: { label: "Release automatically", kind: "scalar" },
+  autoReverify: { label: "Re-check pending releases every 15 minutes", kind: "scalar" },
   enabled: { label: "Status", kind: "scalar" },
   maxConcurrent: { label: "Max concurrent runs", kind: "scalar" },
   notifyCommand: { label: "Notify command", kind: "code", mono: true },

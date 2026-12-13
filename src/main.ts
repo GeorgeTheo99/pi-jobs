@@ -113,6 +113,11 @@ for (const job of store.listJobs()) {
   if (missedAt) fireSchedule(job.id, true, missedAt, "server_down");
 }
 runner.pump();
+// Poll for due checks even if no browser is connected and no other job finishes.
+const releaseTimer = setInterval(() => {
+  void runner.reverifyDue().catch((error) => console.error("Could not check pending releases:", error));
+}, 60_000);
+releaseTimer.unref();
 
 const chats = new ChatRunner({
   store,
@@ -129,6 +134,7 @@ server.listen(config.port, config.host, () => {
 });
 
 const shutdown = async () => {
+  clearInterval(releaseTimer);
   scheduler.stop();
   server.close();
   await Promise.all([runner.shutdown(), chats.shutdown()]);

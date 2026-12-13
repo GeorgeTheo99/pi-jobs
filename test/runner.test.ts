@@ -1278,6 +1278,49 @@ test("stillToShip reads a release's Still to ship lines", async () => {
   assert.deepEqual(stillToShip("Released\nnothing left"), []);
 });
 
+test("background verification is opt-in, serial, and stops when everything ships", async (t) => {
+  const ctx = setup();
+  t.after(ctx.cleanup);
+  const result = path.join(ctx.root, "result");
+  const calls = path.join(ctx.root, "checks");
+  const input = ctx.jobInput({
+    releaseInstructions: "Release it",
+    verifyCommand: `echo checked >> "${calls}"; cat "${result}"`,
+  });
+  const job = ctx.store.createJob(input, null);
+  const root = ctx.store.createRun(job.id, "manual", "pi", null);
+  ctx.store.updateRun(root.id, { status: "succeeded" });
+  const release = ctx.store.createRelease(root, "pi", "Ship");
+  const finishedAt = new Date(Date.now() - 16 * 60_000).toISOString();
+  ctx.store.updateRun(release.id, { status: "succeeded", stillToShip: "Package", finishedAt });
+  await ctx.runner.reverifyDue();
+  ctx.store.updateJob(job.id, { ...input, autoReverify: true, enabled: false }, null);
+  await ctx.runner.reverifyDue();
+  assert.equal(existsSync(calls), false);
+  ctx.store.updateJob(job.id, { ...input, autoReverify: true }, null);
+  await Promise.all([ctx.runner.reverifyDue(), ctx.runner.reverifyDue()]);
+  const failed = ctx.store.getRun(release.id)!;
+  assert.equal(failed.stillToShip, "Package");
+  assert.match(failed.recheckError!, /verify command failed/);
+  assert.ok(failed.recheckedAt);
+  writeFileSync(result, "Still to ship: TestFlight");
+  await ctx.runner.reverifyDue();
+  assert.equal(readFileSync(calls, "utf8"), "checked\n");
+  ctx.store.updateRun(release.id, { recheckedAt: finishedAt });
+  await ctx.runner.reverifyDue();
+  const partial = ctx.store.getRun(release.id)!;
+  assert.equal(partial.stillToShip, "TestFlight");
+  assert.equal(partial.recheckError, null);
+  writeFileSync(result, "Done");
+  ctx.store.updateRun(release.id, { recheckedAt: finishedAt });
+  await ctx.runner.reverifyDue();
+  assert.ok(ctx.store.getRun(release.id)!.verifiedAt);
+  assert.deepEqual(ctx.store.pendingReleases(), []);
+  await ctx.runner.reverifyDue(Date.now() + 60 * 60_000);
+  assert.equal(readFileSync(calls, "utf8"), "checked\nchecked\nchecked\n");
+  assert.equal(ctx.store.itemRuns(root.id).length, 2, "no new release run");
+});
+
 test("a partial release is automatically re-verified and marked Released when another job on the same repo finishes shipping", async (t) => {
   const ctx = setup();
   t.after(ctx.cleanup);
@@ -1665,7 +1708,7 @@ test("a failed release that is out is checked again without releasing again, by 
   );
   assert.equal(failed.failureKind, "release");
   assert.ok(failed.worktree, "its worktree is kept");
-  assert.deepEqual(ctx.store.unconfirmedReleases().map((r) => r.id), [failed.id]);
+  assert.deepEqual(ctx.store.pendingReleases().map((r) => r.id), [failed.id]);
   const resolution = resolve(ctx.store, failed)!;
   assert.equal(resolution.title, "The release went out, but isn't confirmed");
   assert.equal(resolution.recheck, true);
@@ -1700,7 +1743,7 @@ test("a failed release that is out is checked again without releasing again, by 
   assert.ok(!existsSync(failed.worktree!));
   assert.equal(itemView(ctx.store.itemRuns(item.itemId).map((r) => runView(r, false)), triage).state, "partial");
   assert.match(readFileSync(ctx.runner.logPath(failed.id), "utf8"), new RegExp(`Checked again after run #${fix.run.id}: its result is on main and the verify command passes, still to ship: Mac package\\. It counts as released`));
-  assert.deepEqual(ctx.store.unconfirmedReleases(), []);
+  assert.deepEqual(ctx.store.pendingReleases().map((r) => r.status), ["succeeded"]);
   assert.equal(resolve(ctx.store, now), null);
 });
 

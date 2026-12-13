@@ -20,24 +20,22 @@ const RUN_PILL: Record<Verdict, string> = {
 };
 
 export function RunPill({ run }: { run: Run }) {
-  if (run.status !== "succeeded") return <StatusPill status={run.status} />;
+  if (run.status !== "succeeded" || isReleaseMode(run.mode)) return <StatusPill run={run} />;
   const verdict = run.verdict ?? "unknown";
   const [label, tone] =
     run.mode === "command"
       ? ["Succeeded", "pill-green"]
-      : isReleaseMode(run.mode)
-        ? ["Released", "pill-violet"]
-        : run.mode === "ask"
-          ? ["Answered", "pill-muted"]
-          : run.mode === "propose"
-            ? ["Proposal", "pill-muted"]
-            : run.merged
-              ? ["Merged", "pill-violet"]
-              : verdict !== "unknown"
-                ? [VERDICT_LABELS[verdict], RUN_PILL[verdict]]
-                : (run.commits ?? 0) > 0
-                  ? ["Changes on branch", "pill-green"]
-                  : ["No changes", "pill-muted"];
+      : run.mode === "ask"
+        ? ["Answered", "pill-muted"]
+        : run.mode === "propose"
+          ? ["Proposal", "pill-muted"]
+          : run.merged
+            ? ["Merged", "pill-violet"]
+            : verdict !== "unknown"
+              ? [VERDICT_LABELS[verdict], RUN_PILL[verdict]]
+              : (run.commits ?? 0) > 0
+                ? ["Changes on branch", "pill-green"]
+                : ["No changes", "pill-muted"];
   return (
     <span className={`pill ${tone}`}>
       <span aria-hidden className="size-1.5 rounded-full bg-current" />

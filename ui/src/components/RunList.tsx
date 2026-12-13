@@ -24,12 +24,12 @@ export function RunList({ runs, jobNames, compact = false }: { runs: Run[]; jobN
               to={`/runs/${run.id}`}
               className={`grid items-center gap-x-4 gap-y-1.5 px-4 py-3 transition-colors duration-150 hover:bg-inkwell/70 ${
                 compact
-                  ? "grid-cols-[104px_minmax(0,1fr)_auto]"
+                  ? "grid-cols-[auto_minmax(0,1fr)_auto]"
                   : "sm:grid-cols-[136px_minmax(0,1.4fr)_minmax(0,1fr)_auto] sm:px-5"
               }`}
             >
               <span className="justify-self-start">
-                <StatusPill status={run.status} />
+                <StatusPill run={run} />
               </span>
               <div className="min-w-0">
                 <div className="truncate text-[14px] font-semibold">

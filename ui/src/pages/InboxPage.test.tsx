@@ -51,7 +51,7 @@ const item = (id: number, state: ItemState, overrides: Partial<Run> = {}): ItemD
 
 const jobs = [
   { id: 1, name: "Site sync", enabled: true, repoPath: "/repo", watchCommand: null },
-  { id: 2, name: "Gateway models", enabled: true, repoPath: "/repo", watchCommand: null },
+  { id: 2, name: "Gateway models", enabled: true, repoPath: "/repo", watchCommand: null, verifyCommand: "check", autoReverify: true },
 ];
 
 /** A stand-in server: the Inbox's items, closing them in bulk, and chats. Records every request that changes something. */
@@ -157,6 +157,28 @@ const renderInbox = () =>
   );
 
 afterEach(() => vi.unstubAllGlobals());
+
+test("pending releases stay visible apart from Recent, with outstanding deliveries and check status", async () => {
+  const server = serve(false);
+  server.items = [
+    item(10, "released", { mode: "release", status: "succeeded", error: null }),
+    item(9, "partial", {
+      mode: "release", status: "succeeded", error: null, jobId: 2, stillToShip: "Mac package\nTestFlight",
+      recheckedAt: new Date().toISOString(), recheckError: "Offline",
+    }),
+  ];
+  renderInbox();
+  const jump = await screen.findByRole("link", { name: "Pending releases (1)" });
+  expect(jump.getAttribute("href")).toBe("#pending-releases");
+  const pending = document.getElementById("pending-releases")!;
+  expect(pending.querySelector("a")?.getAttribute("href")).toBe("/runs/9");
+  expect(pending.textContent).toContain("Mac package · TestFlight");
+  expect(pending.textContent).toContain("Checks every 15 min");
+  expect(pending.textContent).toContain("Last checked");
+  expect(pending.textContent).toContain("Check failed: Offline");
+  expect(screen.getAllByText("Partly released")).toHaveLength(1);
+  expect(screen.getByText("Released").closest("section")?.textContent).toContain("Recent");
+});
 
 test("a job's failures wait as one card; Select all and Close N close them at once, saying what was left, and Undo reopens them", async () => {
   const server = serve(true);

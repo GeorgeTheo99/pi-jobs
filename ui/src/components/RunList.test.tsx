@@ -53,6 +53,17 @@ test("shows status, job name, branch and links to the run", () => {
   expect(screen.getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(["/runs/7", "/runs/8"]);
 });
 
+test("release status distinguishes outstanding deliveries from fully shipped runs", () => {
+  render(
+    <MemoryRouter>
+      <RunList runs={[{ ...base, mode: "release", stillToShip: "Package" }, { ...base, id: 8, mode: "release" }]} />
+    </MemoryRouter>,
+  );
+  expect(screen.getByText("Partly released").classList.contains("pill-amber")).toBe(true);
+  expect(screen.getByText("Released").classList.contains("pill-green")).toBe(true);
+  expect(screen.queryByText("Succeeded")).toBeNull();
+});
+
 test("names webhook and watch runs by their payload", () => {
   const waiting: Run = {
     ...base,

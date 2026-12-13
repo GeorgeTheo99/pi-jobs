@@ -49,6 +49,7 @@ const EMPTY_DRAFT: JobDraft = {
   releaseInstructions: "",
   verifyCommand: "",
   autoRelease: false,
+  autoReverify: false,
   approveRuns: false,
   proposeBeforeApproval: false,
   enabled: true,
@@ -147,6 +148,7 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
               releaseInstructions: "",
               verifyCommand: "",
               autoRelease: false,
+              autoReverify: false,
             }
           : { ...draft, command: "", proposeBeforeApproval: draft.approveRuns && draft.proposeBeforeApproval };
       delete changes.enabled;
@@ -236,7 +238,7 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
   if (chosen && !agentIds.includes(chosen)) agentIds.push(chosen);
 
   const showWatch = watchExpanded || Boolean(draft.watchCommand.trim() || fields.watchCommand);
-  const showRelease = releaseExpanded || Boolean(draft.releaseInstructions.trim() || draft.verifyCommand.trim() || fields.releaseInstructions || fields.verifyCommand || fields.autoRelease);
+  const showRelease = releaseExpanded || Boolean(draft.releaseInstructions.trim() || draft.verifyCommand.trim() || fields.releaseInstructions || fields.verifyCommand || fields.autoRelease || fields.autoReverify);
   const advancedHasError = Boolean(fields.agent || fields.setupCommand || fields.checkTimeoutMinutes || fields.timeoutMinutes || fields.retries);
   const effectiveAgentLabel = isCommand
     ? null
@@ -598,6 +600,13 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
                         />
                       )}
                     </Field>
+                    <ToggleRow
+                      label="Re-check pending releases every 15 minutes"
+                      hint="Runs only the verify command, even with the Inbox closed. Use a repeatable check that prints “Still to ship:” for each missing delivery. A pass without those lines means fully released."
+                      checked={draft.autoReverify}
+                      onChange={(on) => set("autoReverify", on)}
+                    />
+                    {fields.autoReverify && <p className="text-[12px] text-red">{fields.autoReverify}</p>}
                     <div className="grid gap-1.5">
                       <span className="control-label text-bone">Release gate</span>
                       <div role="radiogroup" aria-label="Release gate" className="segmented justify-self-start">
@@ -855,7 +864,9 @@ export function JobOverview({ job }: { job: Job }) {
     job.releaseInstructions
       ? job.autoRelease ? "Releases eligible changes automatically." : "Requires your approval to release."
       : "Leaves changes on a branch for review.",
-    job.verifyCommand && "Verifies the release afterwards.",
+    job.verifyCommand && (job.autoReverify
+      ? "Verifies the release and re-checks every 15 minutes until fully shipped."
+      : "Verifies the release afterwards."),
   ].filter(Boolean).join(" ");
   const details = [
     ["Directory", job.repoPath], ["Schedule", job.schedule], ["Watch command", job.watchCommand],

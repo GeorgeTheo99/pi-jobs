@@ -136,6 +136,7 @@ function jobState(job: Job, store: Store, nextRun: ChatRunnerOptions["nextRun"],
     proposeBeforeApproval: job.proposeBeforeApproval,
     verifyCommand: job.verifyCommand,
     autoRelease: job.autoRelease,
+    autoReverify: job.autoReverify,
     lastRun: last ? { id: last.id, status: last.status } : null,
   };
   if (!full) {
@@ -272,7 +273,7 @@ export function buildState(
   for (const r of selectedRuns) focusJobIds.add(r.jobId);
   // Unscoped chats working directly in user folders get a lean snapshot so coding turns stay fast.
   const compact = !chat.inbox && chat.jobId === null && chat.runId === null && selectedRuns.length === 0 && chat.allowedDirs.length > 0;
-  const partialReleases = store.partialReleases().map((run) => ({
+  const partialReleases = store.pendingReleases().filter((r) => r.status === "succeeded").slice(0, 50).map((run) => ({
     runId: run.id,
     itemId: run.itemId,
     jobId: run.jobId,

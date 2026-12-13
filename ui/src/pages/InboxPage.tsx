@@ -10,7 +10,7 @@ import { agentLabel, api, isReleaseMode, type AgentId, type ChatIntent, type Job
 import { setCachedChat } from "@/lib/chatState";
 import { relativeTime, repoName } from "@/lib/format";
 import { foldPastFailures, groupWaiting, isGroup, itemsOfRuns, sortWaiting, suggestedQuestions } from "@/lib/inbox";
-import { WAITING_STATES, canClose, itemRun, type Item, type ItemState } from "@/lib/items";
+import { WAITING_STATES, canClose, isPendingRelease, itemRun, type Item, type ItemState } from "@/lib/items";
 import { useInboxChat } from "@/lib/useInboxChat";
 import { useItems } from "@/lib/useItems";
 import { useNow, usePoll } from "@/lib/usePoll";
@@ -165,7 +165,8 @@ export function InboxPage() {
       }),
   };
   const running = pick(["running"]);
-  const recent = foldPastFailures(pick(["released", "partial", "merged", "closed"]));
+  const pending = items?.filter(isPendingRelease) ?? [];
+  const recent = foldPastFailures(pick(["released", "merged", "closed"]));
   const questions = useMemo(() => suggestedQuestions(waiting), [waiting]);
   const { setOpen: setChatOpen } = chat;
   const closeChat = useCallback(() => setChatOpen(false), [setChatOpen]);
@@ -327,6 +328,11 @@ export function InboxPage() {
         }
         actions={
           <>
+            {pending.length > 0 && (
+              <a href="#pending-releases" className="text-[13px] font-semibold text-amber hover:underline">
+                Pending releases ({pending.length})
+              </a>
+            )}
             <button type="button" className="btn btn-ghost" aria-expanded={chat.open} onClick={() => chat.setOpen(!chat.open)}>
               <MessagesSquare aria-hidden className="size-3.5" />
               {chat.open ? "Hide chat" : chat.chatId ? "Resume chat" : "Inbox chat"}
@@ -643,6 +649,13 @@ export function InboxPage() {
               <p className="-mt-2 text-[14px] text-fog">Nothing needs you right now.</p>
             )}
             {running.length > 0 && <ItemSection title="In progress" items={running} jobs={jobs} />}
+            {pending.length > 0 && (
+              <div id="pending-releases" tabIndex={-1} className="scroll-mt-6">
+                <Section title="Pending releases" count={pending.length}>
+                  <ItemList items={pending} jobs={jobs} />
+                </Section>
+              </div>
+            )}
             {recent.length > 0 && (
               <Section
                 title="Recent"

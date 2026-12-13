@@ -28,7 +28,7 @@ export function runRoutes(ctx: AppContext): Route[] {
       async (_req, _params, url) => {
         // Newest activity first. ?waiting=1 keeps only items waiting on the owner; without it, items
         // waiting on the owner come too even when they are older than the newest `limit`, so the
-        // Inbox never loses one. Both look at the newest 500 items.
+        // Inbox never loses one. Include pending releases even beyond the newest 500 items.
         const limit = Math.min(Math.max(intParam(url, "limit") ?? 100, 1), 500);
         const items = await listItems(
           store,
@@ -40,7 +40,7 @@ export function runRoutes(ctx: AppContext): Route[] {
         );
         const waiting = (item: (typeof items)[number]) => WAITING_STATES.includes(item.state);
         if (url.searchParams.get("waiting") === "1") return items.filter(waiting);
-        return items.filter((item, index) => index < limit || waiting(item));
+        return items.filter((item, index) => index < limit || waiting(item) || item.state === "partial");
       },
     ],
     [

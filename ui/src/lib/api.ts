@@ -288,6 +288,8 @@ export interface Run {
   stillToShip: string | null;
   /** When a partial release was later verified (or marked) as fully shipped; null otherwise. */
   verifiedAt?: string | null;
+  recheckedAt?: string | null;
+  recheckError?: string | null;
   /** Another run whose completion triggered the re-verification that cleared `stillToShip`. */
   verifiedByRunId?: number | null;
   /** Chat whose applied action started this run; null otherwise. */
@@ -343,6 +345,7 @@ export interface Job {
   verifyCommand: string | null;
   /** Release each result that succeeds with changes, without waiting for the owner. */
   autoRelease: boolean;
+  autoReverify?: boolean;
   enabled: boolean;
   lastFiredAt: string | null;
   watchCheckedAt: string | null;
@@ -389,6 +392,7 @@ export interface JobDraft {
   releaseInstructions: string;
   verifyCommand: string;
   autoRelease: boolean;
+  autoReverify: boolean;
   enabled: boolean;
 }
 
@@ -810,6 +814,7 @@ export function jobToDraft(job: Job): JobDraft {
     releaseInstructions: job.releaseInstructions ?? "",
     verifyCommand: job.verifyCommand ?? "",
     autoRelease: job.autoRelease,
+    autoReverify: job.autoReverify ?? false,
     enabled: job.enabled,
   };
 }

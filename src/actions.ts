@@ -56,6 +56,7 @@ const JOB_FIELDS = [
   "releaseInstructions",
   "verifyCommand",
   "autoRelease",
+  "autoReverify",
   "enabled",
 ] as const;
 type JobField = (typeof JOB_FIELDS)[number];
@@ -70,6 +71,7 @@ const RISKY_JOB_FIELDS: ReadonlySet<JobField> = new Set([
   "releaseInstructions",
   "verifyCommand",
   "autoRelease",
+  "autoReverify",
   "pushBranch",
   "webhookEnabled",
 ]);
@@ -144,6 +146,7 @@ export function jobBody(job: Job): Record<JobField, unknown> {
     releaseInstructions: job.releaseInstructions ?? "",
     verifyCommand: job.verifyCommand ?? "",
     autoRelease: job.autoRelease,
+    autoReverify: job.autoReverify ?? false,
     enabled: job.enabled,
   };
 }
@@ -238,6 +241,7 @@ function checkJobFieldsSync(sent: Partial<Record<JobField, unknown>>, existing: 
       problems.push("checkTimeoutMinutes: Use a whole number of minutes from 1 to 1440");
     }
   }
+  if (body.autoReverify === true && !verifyCommand) problems.push("autoReverify: Add a verify command first");
   const autoRelease = body.autoRelease === true;
   if (autoRelease && !releaseInstructions) {
     problems.push("autoRelease: Add release instructions first");

@@ -78,6 +78,8 @@ export interface JobInput {
   verifyCommand: string | null;
   /** Release an item as soon as a run of it succeeds with changes, without waiting for the owner. */
   autoRelease: boolean;
+  /** Periodically retry verification (never the release itself) while shipping is incomplete. */
+  autoReverify?: boolean;
   enabled: boolean;
 }
 
@@ -154,6 +156,8 @@ export interface Run {
   stillToShip: string | null;
   /** When a partial release was later re-verified (or marked) as fully shipped; null otherwise. */
   verifiedAt: string | null;
+  recheckedAt: string | null;
+  recheckError: string | null;
   /** Another run whose completion triggered the re-verification that cleared `stillToShip`; null otherwise. */
   verifiedByRunId: number | null;
   /** Chat whose applied action started this run; null for runs not started from Chat. */
@@ -505,6 +509,7 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ["jobs", "ship_command", "TEXT"],
   ["jobs", "release_instructions", "TEXT"],
   ["jobs", "auto_release", "INTEGER NOT NULL DEFAULT 0"],
+  ["jobs", "auto_reverify", "INTEGER NOT NULL DEFAULT 0"],
   ["jobs", "verify_command", "TEXT"],
   ["runs", "requested_by", "TEXT"],
   ["jobs", "kind", "TEXT NOT NULL DEFAULT 'agent'"],
@@ -522,6 +527,8 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ["jobs", "propose_before_approval", "INTEGER NOT NULL DEFAULT 0"],
   ["chats", "cwd", "TEXT"],
   ["runs", "verified_at", "TEXT"],
+  ["runs", "rechecked_at", "TEXT"],
+  ["runs", "recheck_error", "TEXT"],
   ["runs", "verified_by_run_id", "INTEGER"],
   ["runs", "source_chat_id", "INTEGER"],
   ["chats", "allowed_dirs", "TEXT NOT NULL DEFAULT '[]'"],
@@ -561,6 +568,8 @@ const RUN_COLUMNS: Record<keyof RunPatch, string> = {
   pushedTo: "pushed_to",
   stillToShip: "still_to_ship",
   verifiedAt: "verified_at",
+  recheckedAt: "rechecked_at",
+  recheckError: "recheck_error",
   verifiedByRunId: "verified_by_run_id",
   sourceChatId: "source_chat_id",
   scheduledFor: "scheduled_for",
@@ -621,6 +630,7 @@ function toJob(row: Row): Job {
     watchCommand: (row.watch_command as string | null) ?? null,
     releaseInstructions: (row.release_instructions as string | null) ?? null,
     autoRelease: row.auto_release === 1,
+    autoReverify: row.auto_reverify === 1,
     verifyCommand: (row.verify_command as string | null) ?? null,
     approveRuns: row.approve_runs === 1,
     proposeBeforeApproval: row.propose_before_approval === 1,
@@ -752,6 +762,8 @@ function toRun(row: Row): Run {
     pushedTo: (row.pushed_to as string | null) ?? null,
     stillToShip: (row.still_to_ship as string | null) ?? null,
     verifiedAt: (row.verified_at as string | null) ?? null,
+    recheckedAt: (row.rechecked_at as string | null) ?? null,
+    recheckError: (row.recheck_error as string | null) ?? null,
     verifiedByRunId: num(row.verified_by_run_id),
     sourceChatId: num(row.source_chat_id),
     scheduledFor: (row.scheduled_for as string | null) ?? null,
@@ -826,6 +838,7 @@ export class Store {
     });
     // After the columns exist: databases from before items get item_id from ALTER TABLE above.
     this.db.exec("CREATE INDEX IF NOT EXISTS runs_by_item ON runs(item_id, id)");
+    this.db.exec("CREATE INDEX IF NOT EXISTS release_candidates ON runs(id) WHERE mode = 'release' AND closed_at IS NULL AND (status = 'failed' OR still_to_ship IS NOT NULL)");
   }
 
   /** Records each pre-migration turn's chat session id so later cwd/mode changes don't falsely resume a new session. */
@@ -1048,9 +1061,9 @@ export class Store {
       .prepare(
         `INSERT INTO jobs (name, description, folder, kind, command, repo_path, base_ref, prompt, agent, schedule, webhook_token,
            timeout_minutes, setup_command, check_command, check_timeout_minutes, push_branch, catch_up, retries, watch_command, approve_runs, propose_before_approval,
-           release_instructions, verify_command, auto_release, enabled,
+           release_instructions, verify_command, auto_release, auto_reverify, enabled,
            created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.name,
@@ -1077,6 +1090,7 @@ export class Store {
         input.releaseInstructions,
         input.verifyCommand,
         input.autoRelease ? 1 : 0,
+        input.autoReverify ? 1 : 0,
         input.enabled ? 1 : 0,
         ts,
         ts,
@@ -1090,7 +1104,7 @@ export class Store {
         `UPDATE jobs SET name = ?, description = ?, folder = ?, kind = ?, command = ?, repo_path = ?, base_ref = ?, prompt = ?, agent = ?, schedule = ?,
            webhook_token = ?, timeout_minutes = ?, setup_command = ?, check_command = ?, check_timeout_minutes = ?, push_branch = ?, catch_up = ?, retries = ?,
            watch_command = ?, approve_runs = ?, propose_before_approval = ?, ship_command = NULL, release_instructions = ?, verify_command = ?,
-           promote_instructions = NULL, promote_verify_command = NULL, auto_release = ?, enabled = ?,
+           promote_instructions = NULL, promote_verify_command = NULL, auto_release = ?, auto_reverify = ?, enabled = ?,
            updated_at = ?
          WHERE id = ?`,
       )
@@ -1119,6 +1133,7 @@ export class Store {
         input.releaseInstructions,
         input.verifyCommand,
         input.autoRelease ? 1 : 0,
+        input.autoReverify ? 1 : 0,
         input.enabled ? 1 : 0,
         now(),
         id,
@@ -1530,44 +1545,26 @@ export class Store {
       .map((r) => toRun(r as Row));
   }
 
-  /**
-   * Succeeded release runs that still have items left to ship and remain the latest
-   * work of their item (newest first, capped at 50).
-   */
-  partialReleases(limit = 50): Run[] {
-    const candidates = this.db
+  /** Only the latest work counts. Filter before limiting so older, still-open items aren't starved. */
+  pendingReleases(jobId?: number): Run[] {
+    return this.db
       .prepare(
-        `SELECT * FROM runs
-         WHERE mode = 'release' AND status = 'succeeded' AND still_to_ship IS NOT NULL
-         ORDER BY id DESC LIMIT ?`,
+        `SELECT r.* FROM runs r
+         WHERE r.mode = 'release' AND r.closed_at IS NULL AND (r.status = 'failed' OR r.still_to_ship IS NOT NULL)
+           AND (? IS NULL OR r.job_id = ?)
+           AND ((r.status = 'succeeded' AND r.still_to_ship IS NOT NULL)
+             OR (r.status = 'failed' AND EXISTS (
+               SELECT 1 FROM json_each(r.phases)
+               WHERE value ->> 'name' = 'verify' AND value ->> 'status' = 'failed'
+             )))
+           AND NOT EXISTS (
+             SELECT 1 FROM runs newer WHERE newer.item_id = r.item_id
+               AND newer.id > r.id AND newer.mode NOT IN ('ask', 'propose')
+           )
+         ORDER BY r.id DESC`,
       )
-      .all(limit)
-      .map((r) => toRun(r as Row));
-    return candidates.filter((run) => {
-      const work = this.itemRuns(run.itemId).filter((r) => !NON_WORK_MODES.includes(r.mode));
-      return work.at(-1)?.id === run.id;
-    });
-  }
-
-  /**
-   * Failed releases whose result went out but whose verify command failed, still their item's newest
-   * work and not closed (newest first, from the newest 50): a later run may have shipped what the
-   * verify command was missing.
-   */
-  unconfirmedReleases(limit = 50): Run[] {
-    const candidates = this.db
-      .prepare(
-        `SELECT * FROM runs
-         WHERE mode = 'release' AND status = 'failed' AND closed_at IS NULL AND phases LIKE '%"verify"%'
-         ORDER BY id DESC LIMIT ?`,
-      )
-      .all(limit)
-      .map((r) => toRun(r as Row));
-    return candidates.filter((run) => {
-      if (!run.phases?.some((phase) => phase.name === "verify" && phase.status === "failed")) return false;
-      const work = this.itemRuns(run.itemId).filter((r) => !NON_WORK_MODES.includes(r.mode));
-      return work.at(-1)?.id === run.id;
-    });
+      .all(jobId ?? null, jobId ?? null)
+      .map((row) => toRun(row as Row));
   }
 
   /**

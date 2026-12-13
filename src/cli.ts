@@ -30,7 +30,8 @@ const USAGE = `Usage:
   pi-jobs job update <id> [flags] [--json]        Update job fields (--description, --folder, --check-command, --release-instructions,
                                                   --setup-command, --check-timeout, --watch-command, --prompt,
                                                   --verify-command, --schedule, --timeout, --retries, --agent,
-                                                  --auto-release true|false, --approve-runs true|false,
+                                                  --auto-release true|false, --auto-reverify true|false,
+                                                  --approve-runs true|false,
                                                   --enable, --pause, --patch-json '<obj>')
   pi-jobs job preflight <id> [--no-watch] [--check] [--json]
                                                   Dry-run repo, baseRef, agent, shell syntax, watch & optional check
@@ -495,6 +496,7 @@ async function runApiCommand(argv: string[]): Promise<number> {
 
       for (const [flag, key] of [
         ["--auto-release", "autoRelease"],
+        ["--auto-reverify", "autoReverify"],
         ["--approve-runs", "approveRuns"],
         ["--propose-before-approval", "proposeBeforeApproval"],
         ["--push-branch", "pushBranch"],

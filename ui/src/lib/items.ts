@@ -57,6 +57,12 @@ export const ITEM_STATE_LABELS: Record<ItemState, string> = {
   closed: "Closed",
 };
 
+/** Failed verification can still settle, unlike a release that never made it out. */
+export function isPendingRelease({ state, latestWork: run }: Item): boolean {
+  return state === "partial" || (state === "failed" && isReleaseMode(run.mode) && run.status === "failed" &&
+    !run.closedAt && Boolean(run.phases?.some((phase) => phase.name === "verify" && phase.status === "failed")));
+}
+
 /** Items waiting on the owner: they head the Inbox and count in its badge. */
 export const WAITING_STATES: readonly ItemState[] = ["approval", "decision", "review", "failed"];
 
