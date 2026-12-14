@@ -254,6 +254,8 @@ export interface RelatedChat {
   updatedAt: string;
   /** Applied actions from this chat that touched the target job or item. */
   actions: string[];
+  /** Parent chat whose applied action started this session. */
+  viaChatId?: number;
 }
 
 export type HandoffKind = "item" | "job";
@@ -479,6 +481,13 @@ CREATE TABLE IF NOT EXISTS handoffs (
 );
 CREATE INDEX IF NOT EXISTS handoffs_by_item ON handoffs(item_id, id DESC);
 CREATE INDEX IF NOT EXISTS handoffs_by_job ON handoffs(job_id, id DESC);
+CREATE TABLE IF NOT EXISTS handoff_reports (
+  id INTEGER PRIMARY KEY,
+  handoff_id INTEGER NOT NULL REFERENCES handoffs(id) ON DELETE CASCADE,
+  message TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS reports_by_handoff ON handoff_reports(handoff_id);
 `;
 
 /** Columns added after the first release; ALTER TABLE adds them to existing databases. */
@@ -1612,33 +1621,85 @@ export class Store {
       .map((r) => toRun(r as Row));
   }
 
-  /** Chats connected to an item: started from any of its runs, started one of its runs, or applied actions touching it. */
-  chatsForItem(itemId: number, limit = 10): RelatedChat[] {
-    const runs = this.itemRuns(itemId);
-    const runIds = new Set(runs.map((r) => r.id));
-    const sourceChats = new Set(runs.map((r) => r.sourceChatId).filter((id): id is number => id !== null));
-    const related: RelatedChat[] = [];
-    for (const chat of this.listChats(100)) {
-      if (chat.mode === "directory") continue;
-      const direct = (chat.runId !== null && runIds.has(chat.runId)) || chat.runIds.some((id) => runIds.has(id)) || sourceChats.has(chat.id);
-      const actions: string[] = [];
-      for (const turn of this.chatTurns(chat.id)) {
-        for (const action of turn.actions) {
-          if (action.status !== "applied") continue;
-          const touches =
-            (action.resultRunId !== undefined && runIds.has(action.resultRunId)) ||
-            (typeof action.args.runId === "number" && runIds.has(action.args.runId)) ||
-            (Array.isArray(action.args.runIds) && action.args.runIds.some((id) => typeof id === "number" && runIds.has(id))) ||
-            (action.result !== null && [...runIds].some((id) => new RegExp(`\\brun #${id}\\b`).test(action.result!)));
-          if (touches) actions.push(action.result ?? action.title);
-        }
-      }
-      if (direct || actions.length > 0) {
-        related.push({ id: chat.id, title: chat.title, updatedAt: chat.updatedAt, actions });
-        if (related.length >= limit) break;
+  /** Related references, newest first. Only a chat scoped to this item can start a chain of child sessions. */
+  chatsForItem(itemId: number, limit?: number): RelatedChat[] {
+    const runIds = new Set<number>();
+    const references = new Set<number>();
+    const shared = new Set<number>();
+    const runs = this.db.prepare("SELECT id, item_id, source_chat_id FROM runs WHERE item_id = ? OR source_chat_id IS NOT NULL");
+    for (const run of runs.iterate(itemId)) {
+      if (run.item_id === itemId) {
+        runIds.add(Number(run.id));
+        if (run.source_chat_id !== null) references.add(Number(run.source_chat_id));
+      } else {
+        shared.add(Number(run.source_chat_id));
       }
     }
-    return related;
+    if (!runIds.size) return [];
+
+    // Read action metadata only, never transcripts. A title, reply or result string isn't evidence of a link.
+    const labels = new Map<number, string[]>();
+    const children = new Map<number, number[]>();
+    const parents = new Map<number, number>();
+    const turns = this.db.prepare("SELECT chat_id, actions FROM chat_turns WHERE actions <> '[]' ORDER BY id");
+    for (const turn of turns.iterate()) {
+      const id = Number(turn.chat_id);
+      for (const action of JSON.parse(String(turn.actions)) as ChatAction[]) {
+        if (action.status !== "applied") continue;
+        const targets = [action.resultRunId, action.args.runId, ...(Array.isArray(action.args.runIds) ? action.args.runIds : [])]
+          .filter((target): target is number => typeof target === "number");
+        if (targets.some((target) => !runIds.has(target))) shared.add(id);
+        if (targets.some((target) => runIds.has(target))) {
+          references.add(id);
+          if (!labels.has(id)) labels.set(id, []);
+          labels.get(id)!.push(action.result ?? action.title);
+        }
+        const child = action.resultChatId;
+        if (child === undefined || !Number.isSafeInteger(child) || child <= 0 || child === id) continue;
+        if (parents.has(child) && parents.get(child) !== id) shared.add(child);
+        parents.set(child, id);
+        if (!children.has(id)) children.set(id, []);
+        children.get(id)!.push(child);
+      }
+    }
+
+    // Include old item chats and recorded links independently of the recent-chat window.
+    const chats = this.db.prepare(`
+      SELECT * FROM chats
+      WHERE run_id IN (SELECT id FROM runs WHERE item_id = ?) OR run_ids <> '[]'
+         OR id IN (SELECT value FROM json_each(?))
+      ORDER BY updated_at DESC, id DESC
+    `).all(itemId, JSON.stringify([...references, ...parents.keys()])).map((row) => toChat(row as Row));
+    const scoped = new Set<number>();
+    const unscoped = new Set<number>();
+    for (const chat of chats) {
+      const targets = chat.runId === null ? chat.runIds : [chat.runId, ...chat.runIds];
+      if (targets.some((id) => runIds.has(id))) {
+        references.add(chat.id);
+        if (!chat.inbox && targets.every((id) => runIds.has(id))) scoped.add(chat.id);
+      } else if (!chat.inbox && chat.jobId === null && !targets.length) {
+        unscoped.add(chat.id);
+      }
+    }
+
+    // Set iteration visits newly added children once. Never cross into another scope or follow a shared reference.
+    const via = new Map<number, number>();
+    for (const parent of scoped) {
+      if (shared.has(parent)) continue;
+      for (const child of children.get(parent) ?? []) {
+        if (!unscoped.has(child) || scoped.has(child)) continue;
+        references.add(child);
+        if (shared.has(child)) continue;
+        scoped.add(child);
+        via.set(child, parent);
+      }
+    }
+    return chats
+      .filter((chat) => references.has(chat.id))
+      .slice(0, limit)
+      .map(({ id, title, updatedAt }) => ({
+        id, title, updatedAt, actions: labels.get(id) ?? [], ...(via.has(id) ? { viaChatId: via.get(id) } : {}),
+      }));
   }
 
   /** Chats connected to a job: scoped to the job or one of its runs, or applied actions creating/changing/running it. */
@@ -1700,6 +1761,23 @@ export class Store {
     if (this.launchingHandoffs.has(itemId) || this.handoffsForItem(itemId, 1)[0]?.returnedAt === null) {
       throw new ItemHandedOffError(`Item #${itemId} is with Pi. Return it to pi-jobs before starting work.`);
     }
+  }
+
+  /** Reports are evidence, never approvals or release records. The API authenticates
+   * the client; the session ID prevents a superseded window writing to this item. */
+  reportHandoff(itemId: number, sessionId: string, message: string): void {
+    const handoff = this.handoffsForItem(itemId, 1)[0];
+    if (!handoff || handoff.returnedAt || handoff.sessionId !== sessionId || this.launchingHandoffs.has(itemId)) {
+      throw new ItemHandedOffError("This session no longer owns the item.");
+    }
+    this.db.prepare("INSERT INTO handoff_reports(handoff_id, message, created_at) VALUES (?, ?, ?)").run(handoff.id, message, now());
+  }
+
+  handoffReports(itemId: number) {
+    return this.db.prepare(`
+      SELECT r.id, r.handoff_id AS handoffId, r.message, r.created_at AS createdAt
+      FROM handoff_reports r JOIN handoffs h ON h.id = r.handoff_id WHERE h.item_id = ? ORDER BY r.id
+    `).all(itemId) as { id: number; handoffId: number; message: string; createdAt: string }[];
   }
 
   returnHandoffs(ids: number[]): void {

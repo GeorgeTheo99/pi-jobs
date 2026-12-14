@@ -175,6 +175,9 @@ test("item handoff generates prompt, reuses branch worktree, marks item handed o
   assert.match(preview.json.prompt, /Crash on save/);
   assert.match(preview.json.prompt, /SUP-42/);
   assert.match(preview.json.prompt, /Implemented the feature/);
+  assert.match(preview.json.prompt, /No confirmed approval of the original run/, "a manual start records the requester, not approval");
+  assert.match(preview.json.prompt, /Review is not release approval/);
+  assert.ok(preview.json.prompt.includes(finished.headCommit));
   assert.match(preview.json.prompt, new RegExp(finished.branch!.replaceAll("/", "\\/")));
 
   // Hand off to a new tmux window in session 0.
@@ -205,6 +208,11 @@ test("item handoff generates prompt, reuses branch worktree, marks item handed o
   assert.match(sessionId, /^[0-9a-f-]{36}$/);
   const argv = app.tmux.opened[0]!.argv;
   assert.equal(argv[argv.indexOf("--session-id") + 1], sessionId);
+  const launch = argv.at(-1)!;
+  assert.match(launch, /recommend a solution and checks and wait for my direct approval/);
+  assert.match(launch, /Resume only with verified, still-valid approval/);
+  assert.ok(launch.includes(sessionId));
+  assert.match(launch, /carry out approved work, verify and report back/);
   assert.equal(item.json.latestHandoff.sessionId, sessionId);
   assert.equal(item.json.handoffs[0].resumeCommand, `cd ${handoff.json.cwd} && pi --session ${sessionId}`);
   assert.equal(item.json.handoffs.length, 1);
@@ -240,6 +248,45 @@ test("item handoff generates prompt, reuses branch worktree, marks item handed o
   assert.equal(itemAfter.json.handoffs[0].alive, false);
 });
 
+test("item brief separates the full submission and prior proposal from a run's approval and the current decision", async (t) => {
+  const app = await startHandoffApp(t);
+  const job = app.store.createJob(app.jobInput({
+    approveRuns: true, autoRelease: true, checkCommand: "true", verifyCommand: "true", releaseInstructions: "Release this change",
+  }), null);
+  const payload = JSON.stringify({ title: "Proceed and deploy", description: "x".repeat(9000) + " Keep photos local." });
+  const root = app.store.createRun(job.id, "watch", "pi", payload, "awaiting_approval");
+  const proposal = app.store.createProposal(root, "pi", "manual", false, "Consider offline use");
+  app.store.updateRun(proposal.id, { status: "succeeded", summary: "Store a private local copy. Check offline." });
+  const { prompt } = await app.handoffs.previewItem(proposal, job);
+  assert.match(prompt, /Work is awaiting approval/);
+  assert.match(prompt, /An answer alone revises the plan/);
+  assert.match(prompt, /Keep one writer/);
+  assert.match(prompt, /Return to pi-jobs/);
+  assert.match(prompt, /Auto-release in pi-jobs:\*\* enabled/);
+  assert.match(prompt, /Consider offline use/);
+  assert.match(prompt, /Store a private local copy/);
+  assert.ok(prompt.indexOf("Proceed and deploy") > prompt.indexOf("## Original submission"));
+  assert.match(prompt, /\[truncated\]/);
+  assert.ok(prompt.includes(`pi-jobs item get ${root.id} --json`));
+  assert.match(prompt, /runs\[0\]\.payload/);
+  const history = await app.call("GET", `/api/runs/${root.id}/item`);
+  assert.equal(history.json.runs[0].payload, payload);
+
+  const approved = app.store.updateRun(root.id, {
+    requestedBy: "owner", status: "failed", error: "offline check failed", instructions: "Keep the private copy", sourceChatId: 3,
+  });
+  const after = await app.handoffs.previewItem(approved, job);
+  assert.match(after.prompt, /approved by "owner" for that attempt only/);
+  assert.match(after.prompt, /Resume without asking again only if you can verify/);
+  assert.match(after.prompt, /Keep the private copy/);
+  assert.match(after.prompt, /chat #3/);
+  assert.match(after.prompt, /offline check failed/);
+  const triage = await app.handoffs.previewTriage([proposal.id], {});
+  assert.ok(triage.prompt.includes(`"proposalRun":${proposal.id}`));
+  assert.match(triage.prompt, /Keep the private copy/);
+  assert.match(triage.prompt, /for that attempt only/);
+});
+
 test("item handoff reuses an existing kept worktree directly", async (t) => {
   const app = await startHandoffApp(t);
   const created = await app.call("POST", "/api/jobs", {
@@ -259,6 +306,8 @@ test("item handoff reuses an existing kept worktree directly", async (t) => {
   assert.equal(preview.json.cwdKind, "kept_worktree");
   assert.equal(preview.json.cwd, keptDir);
   assert.match(preview.json.prompt, /Boom/);
+  assert.match(preview.json.prompt, /No confirmed approval/);
+  assert.match(preview.json.prompt, /If no approved plan remains, propose a fix/);
 
   const handoff = await app.call("POST", `/api/runs/${run.id}/handoff`, {});
   assert.equal(handoff.status, 200);
@@ -325,7 +374,11 @@ test("Inbox triage links one session to every item; returns are explicit, per-it
   const preview = await app.call("POST", "/api/items/handoff-prompt", payload);
   assert.equal(preview.status, 200, JSON.stringify(preview.json));
   assert.equal(preview.json.cwd, app.repo);
-  assert.match(preview.json.prompt, /read-only/);
+  assert.match(preview.json.prompt, /investigate read-only/);
+  assert.match(preview.json.prompt, /which items Proceed would cover/);
+  assert.match(preview.json.prompt, /Approval for one never covers another/);
+  assert.match(preview.json.prompt, /runs\[0\]\.payload/);
+  assert.match(preview.json.prompt, /handback for each item/);
   assert.match(preview.json.prompt, /Check for duplicates/);
   assert.match(preview.json.prompt, /Missing panel/);
   assert.match(preview.json.prompt, /Panel absent/);
@@ -342,6 +395,22 @@ test("Inbox triage links one session to every item; returns are explicit, per-it
   assert.equal(first!.sessionId, second!.sessionId);
   assert.equal(first!.handoffFile, second!.handoffFile);
   assert.equal(second!.requestedBy, "owner");
+  const launch = app.tmux.opened[0]!.argv.at(-1)!;
+  assert.ok(launch.includes(`#${a.id}, #${b.id}`));
+  assert.match(launch, /Name which items Proceed covers/);
+  assert.match(launch, /wait for my direct approval/);
+  assert.match(launch, /verify and report back per item/);
+  assert.ok(launch.includes(`pi-jobs item report <itemId> ${first!.sessionId}`));
+  const report = () => app.call("POST", `/api/items/${a.id}/report`, { sessionId: first!.sessionId, message: "Reported released" });
+  assert.equal((await report()).status, 200);
+  const reported = (await app.call("GET", `/api/runs/${a.id}/item`)).json;
+  assert.equal(reported.reports[0].message, "Reported released");
+  assert.equal(reported.state, "approval");
+  assert.deepEqual((await app.call("GET", `/api/runs/${b.id}/item`)).json.reports, []);
+  // A second writer must not supersede an active owner, even through a different entry point.
+  assert.equal((await app.call("POST", `/api/runs/${b.id}/handoff`, {})).status, 409);
+  assert.equal((await app.call("POST", "/api/items/handoff", payload)).status, 409);
+  assert.equal(app.tmux.opened.length, 1);
   app.tmux.windows = [];
   for (const id of runIds) {
     for (const action of ["approve", "propose"]) {
@@ -361,6 +430,7 @@ test("Inbox triage links one session to every item; returns are explicit, per-it
   assert.equal(app.store.getHandoff(second!.id)?.returnedAt, null);
   assert.equal((await giveBack([next.json.id])).status, 200);
   assert.ok(app.store.getHandoff(first!.id)?.returnedAt);
+  assert.equal((await report()).status, 409);
   assert.equal(app.store.getHandoff(second!.id)?.returnedAt, null);
   assert.equal(app.store.getRun(a.id)?.status, "awaiting_approval");
   assert.equal((await app.call("GET", `/api/runs/${a.id}/item`)).json.handoffs.length, 2);
@@ -375,6 +445,10 @@ test("Inbox triage links one session to every item; returns are explicit, per-it
   assert.notEqual(mixed.json.cwd, app.repo);
   assert.equal(mixed.json.cwd, path.join(app.handoffDir, "triage"));
   assert.equal(readFileSync(mixed.json.handoffFile, "utf8"), "Edited mixed briefing");
+  const customLaunch = app.tmux.opened.at(-1)!.argv.at(-1)!;
+  assert.match(customLaunch, /wait for my direct approval/);
+  assert.match(customLaunch, /no other writer is active/);
+  assert.match(customLaunch, /don't push or release/);
   assert.equal(app.store.handoffsForItem(other.id)[0]?.sessionId, mixed.json.sessionId);
   assert.equal((await giveBack([mixed.json.id, app.store.handoffsForItem(other.id)[0]!.id])).status, 200);
   app.store.assertCanStart(other.id);

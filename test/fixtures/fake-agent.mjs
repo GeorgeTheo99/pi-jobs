@@ -17,6 +17,11 @@ function spawnStubbornChild(detached = false) {
 console.log(`fake agent (${mode}) in ${process.cwd()} run=${process.env.PI_JOBS_RUN_ID}`);
 
 switch (mode) {
+  case "recommend":
+    writeFileSync(process.env.PI_JOBS_RESULT_FILE, JSON.stringify({
+      plan: "ready", summary: "Preserve local links and check offline.",
+    }));
+    break;
   case "edit":
     writeFileSync("agent-output.txt", prompt);
     break;

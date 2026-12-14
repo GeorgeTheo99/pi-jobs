@@ -1,4 +1,4 @@
-import { describeSchedule, duration, queuedBehind, relativeTime, repoName, runDelaySummary, runDuration, summarizePayload } from "./format";
+import { describeSchedule, duration, parseSubmission, queuedBehind, relativeTime, repoName, runDelaySummary, runDuration, submissionTitle, summarizePayload } from "./format";
 
 const NOW = Date.parse("2026-11-09T12:00:00Z");
 
@@ -54,7 +54,50 @@ test("summarizePayload prefers a title and handles text, arrays and nothing", ()
   expect(summarizePayload("plain text body\nsecond line")).toEqual({ headline: "plain text body", fields: [] });
   expect(summarizePayload("[1, 2]")).toEqual({ headline: null, fields: [] });
   expect(summarizePayload(null)).toEqual({ headline: null, fields: [] });
-  expect(summarizePayload("x".repeat(300)).headline).toHaveLength(200);
+  expect(summarizePayload("x".repeat(300)).headline).toHaveLength(100);
+});
+
+test("the item heading uses only a short explicit title or subject alongside another written field", () => {
+  expect(submissionTitle(JSON.stringify({ subject: "Secondary", Title: "Issue", body: "Report" }))).toBe("Issue");
+  expect(submissionTitle(JSON.stringify({ subject: "Question", message: "Why?" }))).toBe("Question");
+  expect(submissionTitle(JSON.stringify({ reference: "APP-42", title: "Just a title", body: "  " }))).toBeNull();
+  expect(submissionTitle(JSON.stringify({ description: "First", summary: "Other" }))).toBeNull();
+  expect(submissionTitle(JSON.stringify({ title: "Title\ncontinued", body: "Report" }))).toBeNull();
+  expect(submissionTitle(JSON.stringify({ title: "x".repeat(300), body: "Report" }))).toBeNull();
+  expect(submissionTitle(null)).toBeNull();
+});
+
+test("preview clipping never consumes written fields or changes their order or whitespace", () => {
+  const title = `${"a".repeat(98)}📷${"b".repeat(80)}`;
+  const payload = JSON.stringify({
+    text: " first\n\nline ", title, BODY: "2026-11-22T00:00:00Z", message: "  ", summary: "A summary",
+    details: { description: "Nested data" }, description: "More", subject: "Last", attempts: 2,
+  });
+  expect(summarizePayload(payload).headline).toBe("Last");
+  expect(summarizePayload(JSON.stringify({ title })).headline).toBe(`${"a".repeat(98)}…`);
+  expect(parseSubmission(payload)).toEqual({
+    written: [
+      { label: "Text", value: " first\n\nline " },
+      { label: "Title", value: title },
+      { label: "Body", value: "2026-11-22T00:00:00Z" },
+      { label: "Summary", value: "A summary" },
+      { label: "Description", value: "More" },
+      { label: "Subject", value: "Last" },
+    ],
+    fields: [{ label: "Attempts", value: "2" }],
+    raw: payload,
+  });
+});
+
+test("plain and JSON strings retain the entire report beyond the first line", () => {
+  const report = "  First line\r\n\nSecond line\n  ";
+  for (const payload of [report, JSON.stringify(report)]) {
+    expect(summarizePayload(payload).headline).toBe("First line");
+    expect(parseSubmission(payload)?.written).toEqual([{ label: "Text", value: report }]);
+  }
+  expect(parseSubmission(null)).toBeNull();
+  expect(parseSubmission(" \n ")).toBeNull();
+  expect(parseSubmission('[{"body":"nested"}]')?.written).toEqual([]);
 });
 
 test("runDuration distinguishes awake runtime from wall-clock elapsed time across sleep", () => {

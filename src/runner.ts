@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { readFile, readdir, rm, rmdir, stat } from "node:fs/promises";
 import { agentCommand, buildArgv, commandProgram, piModelOf, resolveExecutable, supportsSessions, withLiveStream, withSession, type StreamProtocol } from "./agents.ts";
@@ -351,7 +351,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       throw new QueueFullError(`Job already has ${MAX_QUEUED_PER_JOB} runs waiting to start`);
     }
     const job = this.store.getJob(previous.jobId);
-    if (job?.kind === "command" || previous.mode === "command") throw new FollowUpRefusedError("A command job's runs have no agent to follow up with");
+    if (mode !== "ask" && (job?.kind === "command" || previous.mode === "command")) throw new FollowUpRefusedError("A command job's runs have no agent to follow up with");
     const defaultAgent = job?.agent ?? this.store.getSettings().defaultAgent;
     const agentOverride = explicitAgent === undefined ? Boolean(previous.agentOverride) : explicitAgent !== null;
     const agent = explicitAgent === undefined ? (previous.agentOverride ? previous.agent : defaultAgent) : (explicitAgent ?? defaultAgent);
@@ -489,6 +489,21 @@ export class Runner extends EventEmitter<RunnerEvents> {
     const updated = this.store.updateRun(runId, { agent, agentOverride });
     this.note(runId, agentOverride ? `Agent set to ${agent} for this run` : `Agent reset to job default (${agent})`);
     return updated;
+  }
+
+  /** Explicitly re-run this command's original input, not a fresh manual trigger. */
+  retryCommand(work: Run, owner: string): Run {
+    if (work.mode !== "command" || ACTIVE_STATUSES.includes(work.status) || this.store.getJob(work.jobId)?.kind !== "command") {
+      throw new FollowUpRefusedError("Only finished commands can be run again");
+    }
+    if (this.store.countRuns(work.jobId, WAITING_STATUSES) >= MAX_QUEUED_PER_JOB) throw new QueueFullError("Job queue is full");
+    this.store.assertCanStart(work.itemId);
+    this.store.assertIndependent(work.itemId);
+    const next = this.store.createRetry(work, new Date());
+    this.store.updateRun(next.id, { requestedBy: owner });
+    this.note(next.id, `Command re-run requested by ${owner} for #${work.id}`);
+    this.pump();
+    return this.store.getRun(next.id)!;
   }
 
   /** Queues a run that was waiting for approval; null when the run isn't waiting. */
@@ -1042,6 +1057,8 @@ export class Runner extends EventEmitter<RunnerEvents> {
     let branch: string | null = null;
     let baseCommit: string | null = null;
     let resultFile: string | null = null;
+    // A command may have no Git repository. Diagnose its log in a disposable directory.
+    const scratch = job.kind === "command" && run.mode === "ask";
     const tracker = new LiveTracker("prepare", run.mode === "command" ? "Starting command…" : "Preparing workspace…");
     this.live.set(run.id, tracker);
     try {
@@ -1053,19 +1070,21 @@ export class Runner extends EventEmitter<RunnerEvents> {
       const propose = run.mode === "propose";
       const readOnly = ask || propose;
       const release = run.mode === "release";
-      // Every run of an item works in the same place, so the agent's session (kept per directory) carries over.
-      // Freeing it first may commit a kept worktree's leftovers, which the base below then includes.
-      const dir = path.join(this.worktreeDir, `job-${job.id}`, `item-${run.itemId}`);
-      await this.freeWorktree(job, run.id, dir);
+      // Never checkpoint a failed attempt's uncommitted files just to answer a question.
+      const itemDir = path.join(this.worktreeDir, `job-${job.id}`, `item-${run.itemId}`);
+      const dir = readOnly && existsSync(itemDir) ? `${itemDir}-inspect-${run.id}` : itemDir;
+      if (!readOnly) await this.freeWorktree(job, run.id, dir);
       // Before making a checkout: a run whose agent is gone fails at once.
       const command = await this.agentCommand(run.agent);
-      worktree = dir;
       const previous = run.followUpOf === null || propose ? null : await this.previousRun(run.followUpOf);
       const head = previous ? await this.itemHead(job, previous.run) : null;
-      const base = head ?? (await this.resolveBase(job, run.id));
+      const base = scratch ? { commit: "", label: "command log" } : head ?? (await this.resolveBase(job, run.id));
       baseCommit = base.commit;
-      mkdirSync(path.dirname(worktree), { recursive: true });
-      if (readOnly) {
+      mkdirSync(path.dirname(dir), { recursive: true });
+      worktree = scratch ? mkdtempSync(path.join(path.dirname(dir), "diagnose-")) : dir;
+      if (scratch) {
+        this.note(run.id, "Diagnosing command output in a temporary folder");
+      } else if (readOnly) {
         await git(job.repoPath, ["worktree", "add", "--detach", worktree, baseCommit]);
         this.store.updateRun(run.id, { worktree, baseCommit });
         this.note(run.id, `Checkout ${worktree} (discarded after) at ${base.label} (${baseCommit.slice(0, 12)})`);
@@ -1075,7 +1094,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
         this.store.updateRun(run.id, { branch, worktree, baseCommit });
         this.note(run.id, `Worktree ${worktree} on ${branch} from ${base.label} (${baseCommit.slice(0, 12)})`);
       }
-      await this.ensureGitExclude(job.repoPath, ".pi-jobs-result.json");
+      if (!readOnly) await this.ensureGitExclude(job.repoPath, ".pi-jobs-result.json");
       resultFile = path.join(worktree, ".pi-jobs-result.json");
 
       // Optional worktree bootstrap (`setupCommand`) runs before the agent so dependencies are ready cleanly.
@@ -1124,8 +1143,8 @@ export class Runner extends EventEmitter<RunnerEvents> {
       let agentPhase: RunPhase | null = null;
       if (!active.stopReason && resultFile) {
         rmSync(resultFile, { force: true });
-        const session = this.sessionFor(run, command);
-        if (session.id) this.store.updateRun(run.id, { sessionId: session.id });
+        const session = this.sessionFor(run, command, scratch || dir !== itemDir);
+        if (session.id && !scratch && dir === itemDir) this.store.updateRun(run.id, { sessionId: session.id });
         const earlierProposal =
           !readOnly && run.followUpOf === null
             ? this.store
@@ -1137,6 +1156,12 @@ export class Runner extends EventEmitter<RunnerEvents> {
           baseLabel: base.label,
           resumed: session.resumed,
           proposal: earlierProposal,
+          history: [
+            ...this.store.handoffReports(run.itemId).map((r) => ({ time: r.createdAt, piReport: r.message })),
+            ...this.store.itemRuns(run.itemId)
+              .filter((r) => r.id !== run.id && r.finishedAt && (r.mode === "ask" || r.mode === "propose" || readOnly))
+              .map((r) => ({ time: r.finishedAt!, run: r.id, message: r.instructions, report: r.summary, error: r.error })),
+          ].sort((a, b) => a.time.localeCompare(b.time)).map((r) => JSON.stringify(r)).join("\n").slice(-MAX_PREVIOUS_OUTPUT),
           alsoOpen: run.followUpOf === null || propose ? this.alsoOpen(run) : [],
         });
         const sessionArgv = withSession(buildArgv(command, prompt), session.id);
@@ -1186,7 +1211,8 @@ export class Runner extends EventEmitter<RunnerEvents> {
       }
 
       if (readOnly) {
-        await this.removeWorktree(job, worktree);
+        if (scratch) rmSync(worktree, { recursive: true, force: true });
+        else await this.removeWorktree(job, worktree);
         const status: RunStatus = runStatus(active.stopReason, exitCode === 0);
         this.note(run.id, propose ? "Removed the checkout; a proposal keeps no changes" : "Removed the checkout; a question keeps no changes");
         const failureReason = status === "failed" ? (extractFailureReason(summaryText) ?? (exitCode ? `The agent exited with code ${exitCode}` : null)) : null;
@@ -1210,7 +1236,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
             structuredResult,
             failureKind,
             worktree: null,
-            headCommit: baseCommit,
+            headCommit: scratch ? null : baseCommit,
             commits: 0,
             error: active.stopReason === "interrupted" ? INTERRUPTED : active.stopReason === "timed_out" ? timeoutError : failureReason,
           },
@@ -1424,7 +1450,8 @@ export class Runner extends EventEmitter<RunnerEvents> {
       this.note(run.id, `Error: ${message}`);
       // A read-only checkout is never worth keeping.
       if (NON_WORK_MODES.includes(run.mode) && worktree) {
-        await this.removeWorktree(job, worktree).catch(() => undefined);
+        if (scratch) rmSync(worktree, { recursive: true, force: true });
+        else await this.removeWorktree(job, worktree).catch(() => undefined);
         worktree = null;
       }
       const isConfigErr = error instanceof AgentMissingError;
@@ -1956,10 +1983,10 @@ export class Runner extends EventEmitter<RunnerEvents> {
       .map((other) => `Run #${other.id} (${state[other.status]}): ${summarizePayload(other.payload) ?? "no payload"}`);
   }
 
-  private sessionFor(run: Run, command: string): { id: string | null; resumed: boolean } {
+  private sessionFor(run: Run, command: string, separateDirectory = false): { id: string | null; resumed: boolean } {
     if (!supportsSessions(command)) return { id: null, resumed: false };
     // A retry starts over in a fresh checkout, so it must not inherit the failed attempt's conversation.
-    if (run.retryOf !== null) return { id: randomUUID(), resumed: false };
+    if (run.retryOf !== null || separateDirectory) return { id: randomUUID(), resumed: false };
     const parent = run.followUpOf === null ? null : this.store.getRun(run.followUpOf);
     // Only an agent that actually ran left a session to continue.
     if (parent?.sessionId && parent.agent === run.agent && parent.itemId === run.itemId && parent.exitCode !== null) {

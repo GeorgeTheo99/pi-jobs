@@ -60,6 +60,9 @@ export type StructuredVerdict = Exclude<Verdict, "unknown"> | "answered";
  */
 export interface StructuredRunResult {
   verdict?: StructuredVerdict;
+  /** A recommendation is never itself permission to execute. */
+  plan?: "ready" | "decision" | "answer";
+  choices?: string[];
   headline?: string;
   summary?: string;
   released?: boolean;
@@ -93,6 +96,11 @@ export function parseStructuredResult(raw: string | null | undefined): Structure
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
   const obj = parsed as Record<string, unknown>;
   const result: StructuredRunResult = {};
+  if (obj.plan === "ready" || obj.plan === "answer" || obj.plan === "decision") result.plan = obj.plan;
+  if (result.plan === "decision" && Array.isArray(obj.choices) && obj.choices.length <= 6 &&
+      obj.choices.every((c) => typeof c === "string" && c.trim() && c.length <= 100 && !/[\r\n]/.test(c))) {
+    result.choices = obj.choices.map((c: string) => c.trim());
+  }
   const verdict = normalizeVerdict(obj.verdict);
   if (verdict) result.verdict = verdict;
   if (typeof obj.headline === "string" && obj.headline.trim()) {

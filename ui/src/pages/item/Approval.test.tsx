@@ -1,7 +1,10 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { api, type Job, type Run } from "@/lib/api";
 import { Approval } from "./Approval";
+import { ItemPage } from "./ItemPage";
+import { Composer } from "./Composer";
+import { toItem } from "@/lib/items";
 
 const baseRun = (overrides: Partial<Run> = {}): Run => ({
   id: 51,
@@ -76,65 +79,56 @@ const baseJob: Job = {
   webhookPath: "/api/hooks/6",
 };
 
-test("a handed off approval keeps its report but cannot start another run", () => {
-  const proposal = baseRun({ id: 2, mode: "propose", status: "succeeded", summary: "Proposal text" });
-  render(
-    <MemoryRouter>
-      <Approval withPi run={baseRun()} job={baseJob} proposal={proposal} onApprove={vi.fn()} onDismiss={vi.fn()} onPropose={vi.fn()} />
-    </MemoryRouter>,
-  );
-  expect(screen.getByText("Proposal text")).toBeTruthy();
-  expect(screen.getByText(/Return this item to pi-jobs/)).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Re-run proposal" })).toBeNull();
+const root = baseRun();
+const item = toItem({ id: 51, jobId: 6, state: "approval", verdict: "unknown", latestWorkId: 51, withChangesId: null,
+  runs: [root, baseRun({ id: 52, mode: "propose", status: "succeeded" })], replied: false, canRelease: false });
+const thread = { revision: "snapshot", action: "proceed" as const, choices: [] as string[], autoRelease: true, command: null };
+
+test("the original report, Pi handback, decision and next attempt remain together", async () => {
+  const description = "Opening paragraph.\n\n" + "A".repeat(3500) + " Final constraint.";
+  const proposal = baseRun({ id: 52, mode: "propose", followUpOf: root.id, status: "succeeded", summary: "Keep photos local." });
+  const before = { id: 51, jobId: 6, state: "approval" as const, verdict: "unknown" as const, latestWorkId: 51,
+    runs: [{ ...root, payload: JSON.stringify({ description }) }, proposal], withChangesId: null, replied: false, canRelease: false,
+    reports: [{ id: 1, handoffId: 2, message: "Offline test still needed.", createdAt: root.createdAt }], thread };
+  const fetchItem = vi.spyOn(api, "item").mockResolvedValue(before);
+  vi.spyOn(api, "job").mockResolvedValue(baseJob);
+  vi.spyOn(api, "settings").mockRejectedValue(new Error("no settings"));
+  vi.spyOn(api, "piModels").mockResolvedValue({ models: [], error: null });
+  vi.spyOn(api, "log").mockRejectedValue(new Error("no log"));
+  const message = vi.spyOn(api, "message").mockResolvedValue(root);
+  render(<MemoryRouter initialEntries={["/runs/51"]}><Routes><Route path="/runs/:id" element={<ItemPage />} /></Routes></MemoryRouter>);
+  expect(await screen.findByText(/Final constraint/)).toBeTruthy();
+  expect(screen.getByText("Keep photos local.")).toBeTruthy();
+  expect(screen.getByText("Offline test still needed.")).toBeTruthy();
+  expect(screen.queryByText("Chat about it")).toBeNull();
+  fetchItem.mockResolvedValue({ ...before, state: "closed", runs: [
+    { ...before.runs[0], status: "succeeded", instructions: "Proceed", summary: "Passed offline." }, proposal,
+  ], thread: { ...thread, action: null } });
+  fireEvent.click(screen.getByRole("button", { name: "Proceed" }));
+  expect(await screen.findByText("Passed offline.")).toBeTruthy();
+  expect(screen.getByText(/Final constraint/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Proceed" })).toBeNull();
+  expect(message).toHaveBeenCalledWith(51, "snapshot", "Proceed", "proceed", undefined);
+  vi.restoreAllMocks();
 });
 
-test("renders a ready agent proposal and passes an optional approval note to onApprove", () => {
-  const onApprove = vi.fn();
-  const onPropose = vi.fn();
-  const proposal = baseRun({
-    id: 52,
-    mode: "propose",
-    status: "succeeded",
-    followUpOf: 51,
-    summary: "**Recommend: Start — show attachment thumbnails on the downvote screen.**\n\n- Found missing AttachmentList in DownvoteView.tsx.",
-    startedAt: "2026-12-04T20:02:30.000Z",
-    finishedAt: "2026-12-04T20:03:00.000Z",
-  });
-  render(
-    <MemoryRouter>
-      <Approval run={baseRun()} job={baseJob} proposal={proposal} onApprove={onApprove} onDismiss={() => {}} onPropose={onPropose} />
-    </MemoryRouter>,
-  );
-
-  expect(screen.getByText("Agent proposal")).toBeTruthy();
-  expect(screen.getByText(/show attachment thumbnails on the downvote screen/)).toBeTruthy();
-  expect(screen.getByText(/DownvoteView\.tsx/)).toBeTruthy();
-  expect(screen.getByRole("link", { name: "Chat about it" }).getAttribute("href")).toBe("/chats?runId=52");
-
-  fireEvent.change(screen.getByLabelText("Optional note when starting"), { target: { value: "Keep thumbnails compact" } });
-  fireEvent.click(screen.getByRole("button", { name: "Start" }));
-  expect(onApprove).toHaveBeenCalledWith("Keep thumbnails compact");
+test("a proposed solution shows its release policy and offers the decisions inline", () => {
+  const send = vi.fn();
+  render(<Approval item={item} thread={{ ...thread, choices: ["Keep it", "Discard it"] }} job={baseJob} disabled={false} send={send} />);
+  expect(screen.getByText(/can release automatically/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Proceed" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Keep it · Proceed" }));
+  expect(send).toHaveBeenCalledWith("Keep it. Proceed.", "proceed");
 });
 
-test("offers Review & propose first when no proposal exists yet", () => {
-  const onPropose = vi.fn();
-  render(
-    <MemoryRouter>
-      <Approval run={baseRun()} job={baseJob} proposal={null} onApprove={() => {}} onDismiss={() => {}} onPropose={onPropose} />
-    </MemoryRouter>,
-  );
-
-  expect(screen.getByRole("link", { name: "Chat about it" }).getAttribute("href")).toBe("/chats?runId=51");
-  fireEvent.click(screen.getByRole("button", { name: /Review & propose first/ }));
-  expect(onPropose).toHaveBeenCalledTimes(1);
-
-  fireEvent.change(screen.getByLabelText("Optional note when starting"), { target: { value: "Check duplicate reports first" } });
-  fireEvent.click(screen.getByRole("button", { name: /Review & propose first/ }));
-  expect(onPropose).toHaveBeenLastCalledWith(undefined, "Check duplicate reports first");
+test("before a proposal the owner can investigate without approving", () => {
+  const send = vi.fn();
+  render(<Approval item={item} thread={{ ...thread, action: "start" }} job={baseJob} disabled={false} send={send} />);
+  fireEvent.click(screen.getByRole("button", { name: "Propose a solution" }));
+  expect(send).toHaveBeenCalledWith("Investigate the submission and recommend a solution.");
 });
 
-test("lets the owner switch a triaged waiting run from Claude Opus to Pi Antigravity before clicking Start", async () => {
+test("one composer preserves a draft across polling and sends the reviewed revision with a model override", async () => {
   vi.spyOn(api, "settings").mockResolvedValue({
     defaultAgent: "pi:claude",
     agents: { pi: { command: "pi -p {prompt}" }, claude: { command: "claude -p {prompt}" } },
@@ -154,36 +148,27 @@ test("lets the owner switch a triaged waiting run from Claude Opus to Pi Antigra
     error: null,
   });
 
-  const onApprove = vi.fn();
-  const onChangeAgent = vi.fn();
-  const proposal = baseRun({
-    id: 82,
-    mode: "propose",
-    status: "succeeded",
-    followUpOf: 81,
-    summary: "Start it. The bug is real and small.",
-  });
-  render(
+  const message = vi.spyOn(api, "message").mockResolvedValue(root);
+  const refresh = vi.fn().mockResolvedValue(null);
+  const view = (revision: string) => (
     <MemoryRouter>
-      <Approval
-        run={baseRun({ id: 81, itemId: 81 })}
-        job={baseJob}
-        proposal={proposal}
-        onApprove={onApprove}
-        onDismiss={() => {}}
-        onChangeAgent={onChangeAgent}
-      />
-    </MemoryRouter>,
+      <Composer item={item} job={baseJob} busy={null} stale={false} thread={{ ...thread, revision }} onStarted={refresh} />
+    </MemoryRouter>
   );
-
-  const select = await screen.findByRole("combobox", { name: "Model for this run" });
-  expect( await screen.findByRole("option", { name: /Pi · agy neon/ }) ).toBeTruthy();
-
+  const { rerender } = render(view("first"));
+  const select = await screen.findByRole("combobox", { name: "Model for next message" });
+  await screen.findByRole("option", { name: /Pi · agy neon/ });
   fireEvent.change(select, { target: { value: "pi:agy neon" } });
-  expect(onChangeAgent).toHaveBeenCalledWith("pi:agy neon");
-  expect(screen.getByText(/Approving starts Pi · agy neon/)).toBeTruthy();
-
-  fireEvent.click(screen.getByRole("button", { name: "Start" }));
-  expect(onApprove).toHaveBeenCalledWith(undefined, "pi:agy neon");
+  const box = screen.getByRole("textbox");
+  fireEvent.change(box, { target: { value: "Proceed" } });
+  rerender(view("changed"));
+  expect(screen.getByDisplayValue("Proceed")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  expect(message).not.toHaveBeenCalled();
+  fireEvent.change(box, { target: { value: "Proceed." } });
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  expect(message).toHaveBeenCalledWith(51, "changed", "Proceed.", undefined, "pi:agy neon");
+  await screen.findByDisplayValue("");
+  expect(refresh).toHaveBeenCalled();
   vi.restoreAllMocks();
 });

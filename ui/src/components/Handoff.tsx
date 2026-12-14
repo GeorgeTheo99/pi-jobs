@@ -147,7 +147,7 @@ export function HandoffDialog({
           <div className="grid gap-1">
             <h2 id="handoff-dialog-title" className="flex items-center gap-2 text-[17px] font-semibold text-bone">
               <Terminal aria-hidden className="size-4 text-amber" />
-              {launched ? "Handed to Pi session" : target.kind === "triage" ? "Triage in Pi" : "Prompt for agent & Pi handoff"}
+              {launched ? "Pi session opened" : target.kind === "job" ? "Open job in Pi" : "Continue in Pi"}
             </h2>
             <p className="text-[12.5px] text-fog">{target.title}</p>
           </div>
@@ -252,13 +252,15 @@ export function HandoffDialog({
 
             {target.kind !== "job" && (
               <p className="text-[13px] text-fog">
-                {target.kind === "triage" && "One interactive session for the selection. Pi is asked to review first, not sandboxed. "}
-                Starting work in pi-jobs will be blocked until you return {target.kind === "triage" ? "the items" : "this item"}.
+                {target.kind === "triage" && "One session covers the selection. You decide which items to approve. "}
+                Pi is asked to investigate without changes, recommend a solution and checks, then carry out only the plan you approve.
+                Opening Pi grants no approval. These are instructions, not a sandbox.
+                {" "}pi-jobs blocks new runs until you return {target.kind === "triage" ? "each item" : "this item"}.
               </p>
             )}
             <div className="grid gap-1.5">
               <label htmlFor="handoff-agent" className="text-[12px] font-semibold text-fog">
-                Pi agent / model for tmux session
+                Pi agent or model
               </label>
               <AgentSelect
                 id="handoff-agent"
@@ -294,7 +296,8 @@ export function HandoffDialog({
                 disabled={launching}
               />
               <p className="text-[11.5px] text-fog">
-                Copy this prompt into any agent, or hand off directly: pi-jobs saves it under <code className="font-mono text-bone">~/.pi/handoffs/</code> and opens a fresh interactive Pi window in tmux session <code className="font-mono text-bone">{preview.tmuxSession}</code>.
+                Opening Pi saves the prompt in <code className="font-mono text-bone">~/.pi/handoffs/</code> and opens a new tmux window.
+                {target.kind !== "job" && " Copying the prompt alone does not reserve work in pi-jobs."}
               </p>
             </div>
 
@@ -313,7 +316,7 @@ export function HandoffDialog({
                 onClick={() => void launch()}
               >
                 <Terminal aria-hidden className="size-3.5" />
-                {launching ? "Starting Pi session…" : target.kind === "triage" ? "Open one Pi session" : "Hand off to Pi session"}
+                {launching ? "Starting Pi session…" : target.kind === "triage" ? "Open one Pi session" : target.kind === "job" ? "Open Pi session" : "Continue in Pi"}
               </button>
             </div>
           </>
@@ -352,7 +355,7 @@ export function ReturnToJobs({ ids, onReturned, bulk = false }: { ids: number[];
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const giveBack = async () => {
-    if (!window.confirm(`Return ${ids.length === 1 ? "this item" : ids.length + " items"} to pi-jobs? This enables starting work again. It does not stop Pi or start a run.`)) return;
+    if (!window.confirm(`Return ${ids.length === 1 ? "this item" : ids.length + " items"} to pi-jobs? Save the outcome and stop Pi work on ${ids.length === 1 ? "this item" : "these items"} first. Returning allows new runs. It does not stop Pi, copy the conversation or start a run.`)) return;
     setBusy(true);
     setError(null);
     try {
@@ -410,7 +413,7 @@ export function HandoffBanner({
 
   return (
     <section
-      aria-label="Handed to Pi session"
+      aria-label={latest.returnedAt ? "Returned to pi-jobs" : "With Pi"}
       className={`grid gap-2.5 rounded-[12px] border px-4 py-3 text-[13px] ${
         latest.alive ? "border-amber/45 bg-amber/10" : "border-steel/45 bg-inkwell/45"
       }`}
@@ -419,7 +422,7 @@ export function HandoffBanner({
         <div className="grid min-w-0 gap-1">
           <div className="flex flex-wrap items-center gap-2">
             <Terminal aria-hidden className={`size-4 shrink-0 ${latest.alive ? "text-amber" : "text-fog"}`} />
-            <span className={`font-semibold ${latest.alive ? "text-amber" : "text-bone"}`}>{latest.returnedAt ? "Returned to pi-jobs" : "Handed to Pi session"}</span>
+            <span className={`font-semibold ${latest.alive ? "text-amber" : "text-bone"}`}>{latest.returnedAt ? "Returned to pi-jobs" : "With Pi"}</span>
             <span className={`chip ${live ? "border-green/40 text-green" : ""}`}>
               <span aria-hidden className={`mr-1 inline-block size-1.5 rounded-full ${live ? "bg-green" : "bg-fog"}`} />
               {handoffStatus(latest)}
@@ -459,7 +462,7 @@ export function HandoffBanner({
             onNewHandoff && (
               <button type="button" className="btn btn-ghost btn-sm" onClick={onNewHandoff}>
                 <Terminal aria-hidden className="size-3.5" />
-                New Pi session
+                Continue in Pi
               </button>
             )
           )}

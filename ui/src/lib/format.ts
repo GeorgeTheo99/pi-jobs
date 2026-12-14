@@ -143,50 +143,74 @@ export function describeSchedule(expression: string | null): string {
   return expression;
 }
 
-/** Keys whose string value best says what a webhook or watch item is about, in order of preference. */
-const HEADLINE_KEYS = ["title", "subject", "summary", "description", "message", "name", "text"];
-const MAX_HEADLINE = 200;
+const WRITTEN_KEYS = ["title", "subject", "summary", "description", "message", "text", "body"];
+const MAX_HEADLINE = 100;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
 
-export interface PayloadSummary {
-  /** One line saying what the item is about, if the payload has one. */
-  headline: string | null;
-  /** The payload's top-level plain values, labeled for people; nested values stay in the raw payload. */
-  fields: { label: string; value: string }[];
+type PayloadField = { label: string; value: string };
+
+export interface SubmissionData {
+  /** Unmodified report text, in source order, including any title used for a preview. */
+  written: PayloadField[];
+  /** Other simple values for the details view. Nested values stay in the original JSON. */
+  fields: PayloadField[];
+  raw: string | null;
 }
 
-/** Makes a run's payload readable: a JSON object's headline and fields, or the first line of other text. */
-export function summarizePayload(payload: string | null): PayloadSummary {
-  if (!payload?.trim()) return { headline: null, fields: [] };
+export function parseSubmission(payload: string | null): SubmissionData | null {
+  if (!payload?.trim()) return null;
   let value: unknown;
   try {
     value = JSON.parse(payload);
   } catch {
-    return { headline: clip(payload.trim().split("\n")[0]), fields: [] };
+    return { written: [{ label: "Text", value: payload }], fields: [], raw: null };
   }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return { headline: null, fields: [] };
-  const entries = Object.entries(value as Record<string, unknown>);
-  const headlineKey = HEADLINE_KEYS.find((key) => entries.some(([k, v]) => k.toLowerCase() === key && typeof v === "string" && v.trim()));
-  let headline: string | null = null;
-  const fields: PayloadSummary["fields"] = [];
-  for (const [key, raw] of entries) {
-    if (headline === null && key.toLowerCase() === headlineKey) {
-      headline = clip((raw as string).trim());
-      continue;
-    }
+  const written: PayloadField[] = [];
+  const fields: PayloadField[] = [];
+  if (typeof value === "string" && value.trim()) written.push({ label: "Text", value });
+  if (!value || typeof value !== "object" || Array.isArray(value)) return { written, fields, raw: payload };
+  for (const [key, raw] of Object.entries(value)) {
     if (typeof raw === "string" && raw.trim()) {
-      fields.push({ label: humanize(key), value: ISO_DATE.test(raw) && !Number.isNaN(Date.parse(raw)) ? dateTime(raw) : raw });
+      if (WRITTEN_KEYS.includes(key.toLowerCase())) {
+        written.push({ label: humanize(key.toLowerCase()), value: raw });
+      } else {
+        fields.push({ label: humanize(key), value: ISO_DATE.test(raw) && !Number.isNaN(Date.parse(raw)) ? dateTime(raw) : raw });
+      }
     } else if (typeof raw === "number") {
       fields.push({ label: humanize(key), value: String(raw) });
     } else if (typeof raw === "boolean") {
       fields.push({ label: humanize(key), value: raw ? "Yes" : "No" });
     }
   }
-  return { headline, fields };
+  return { written, fields, raw: payload };
 }
 
-function clip(text: string): string {
-  return text.length > MAX_HEADLINE ? `${text.slice(0, MAX_HEADLINE - 1)}…` : text;
+function conciseTitle(written: PayloadField[]): string | null {
+  for (const label of ["Title", "Subject"]) {
+    const title = written.find((field) => field.label === label)?.value.trim();
+    if (title && title.length <= MAX_HEADLINE && !/[\r\n]/.test(title)) return title;
+  }
+  return null;
+}
+
+/** A title-only report belongs in the submission, not repeated in the item heading. */
+export function submissionTitle(payload: string | null): string | null {
+  const written = parseSubmission(payload)?.written;
+  return written && written.length > 1 ? conciseTitle(written) : null;
+}
+
+export interface PayloadSummary {
+  headline: string | null;
+  fields: PayloadField[];
+}
+
+/** A compact list preview, never the source of the full submission. */
+export function summarizePayload(payload: string | null): PayloadSummary {
+  const { written, fields } = parseSubmission(payload) ?? { written: [], fields: [] };
+  const line = conciseTitle(written) ?? written[0]?.value.trim().split(/[\r\n]/, 1)[0];
+  if (!line || line.length <= MAX_HEADLINE) return { headline: line ?? null, fields };
+  const preview = line.slice(0, MAX_HEADLINE - 1).replace(/[\uD800-\uDBFF]$/, "");
+  return { headline: `${preview}…`, fields };
 }
 
 /** "received_at", "receivedAt" and "received-at" all become "Received at". */

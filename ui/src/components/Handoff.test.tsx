@@ -48,8 +48,7 @@ beforeEach(() => {
   vi.restoreAllMocks();
 });
 
-test("HandoffDialog loads generated prompt, allows editing, and launches a bespoke Pi session", async () => {
-  vi.spyOn(api, "runHandoffPrompt").mockResolvedValue(samplePreview);
+function mockAgents() {
   vi.spyOn(api, "settings").mockResolvedValue({
     defaultAgent: "pi",
     agents: { pi: { command: "pi -p {prompt}" }, codex: { command: "codex exec {prompt}" } },
@@ -64,6 +63,11 @@ test("HandoffDialog loads generated prompt, allows editing, and launches a bespo
     ],
   });
   vi.spyOn(api, "piModels").mockResolvedValue({ models: [], error: null });
+}
+
+test("HandoffDialog explains approval before launching an editable item handoff", async () => {
+  mockAgents();
+  vi.spyOn(api, "runHandoffPrompt").mockResolvedValue(samplePreview);
   const handoffSpy = vi.spyOn(api, "handoffRun").mockResolvedValue(sampleHandoff);
   const onHandedOff = vi.fn();
 
@@ -77,13 +81,41 @@ test("HandoffDialog loads generated prompt, allows editing, and launches a bespo
   expect((textarea as HTMLTextAreaElement).value).toContain("Fix crash");
   expect(screen.getByText(/Will attach worktree on item branch/)).toBeTruthy();
 
+  expect(screen.getByRole("dialog", { name: "Continue in Pi" })).toBeTruthy();
+  expect(screen.getByText(/recommend a solution and checks/).textContent).toContain("Opening Pi grants no approval");
+  expect(screen.getByText(/not a sandbox/)).toBeTruthy();
+  expect(screen.getByText(/Copying the prompt alone does not reserve work/)).toBeTruthy();
   fireEvent.change(textarea, { target: { value: "Edited handoff prompt" } });
-  fireEvent.click(screen.getByRole("button", { name: "Hand off to Pi session" }));
+  fireEvent.click(screen.getByRole("button", { name: "Continue in Pi" }));
 
   await waitFor(() => expect(handoffSpy).toHaveBeenCalledWith(51, { prompt: "Edited handoff prompt" }));
   expect(onHandedOff).toHaveBeenCalledWith(sampleHandoff);
   expect(await screen.findByText(/Opened tmux window/)).toBeTruthy();
   expect(screen.getByRole("button", { name: "Open Pi session" })).toBeTruthy();
+});
+
+test("a selection shares a Pi session but keeps approval and return per item", async () => {
+  mockAgents();
+  vi.spyOn(api, "triageHandoffPrompt").mockResolvedValue({ ...samplePreview, kind: "triage" });
+  render(
+    <MemoryRouter>
+      <HandoffDialog target={{ kind: "triage", runIds: [51, 53], note: "", agent: null, title: "2 selected" }}
+        onClose={() => {}} onHandedOff={() => {}} />
+    </MemoryRouter>,
+  );
+  const notice = await screen.findByText(/You decide which items to approve/);
+  expect(notice.textContent).toContain("not a sandbox");
+  expect(notice.textContent).toContain("until you return each item");
+  expect(screen.getByRole("button", { name: "Open one Pi session" })).toBeTruthy();
+});
+
+test("return warns that work must stop first and cancel leaves ownership with Pi", () => {
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  const giveBack = vi.spyOn(api, "returnHandoffs");
+  render(<HandoffBanner handoffs={[sampleHandoff]} onReturned={() => {}} />);
+  fireEvent.click(screen.getByRole("button", { name: "Return to pi-jobs" }));
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Save the outcome and stop Pi work"));
+  expect(giveBack).not.toHaveBeenCalled();
 });
 
 test("HandoffBanner marks an item as handed to Pi session and focuses the tmux window when opened", async () => {
@@ -97,7 +129,7 @@ test("HandoffBanner marks an item as handed to Pi session and focuses the tmux w
     </MemoryRouter>,
   );
 
-  expect(screen.getByText("Handed to Pi session")).toBeTruthy();
+  expect(screen.getByRole("region", { name: "With Pi" })).toBeTruthy();
   expect(screen.getByText("pj-51-triage")).toBeTruthy();
   expect(screen.getByText("Live")).toBeTruthy();
   fireEvent.click(screen.getByText("Session details"));

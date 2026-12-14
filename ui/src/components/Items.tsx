@@ -2,6 +2,7 @@ import { Check, ChevronDown, ChevronRight, CornerDownRight, ExternalLink, Loader
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { HandoffChip, ReturnToJobs } from "@/components/Handoff";
+import { Submission } from "@/components/Submission";
 import { ErrorNote, ReleasePill } from "@/components/ui";
 import { agentLabel, api, isReleaseMode, type HandoffSummary, type Job } from "@/lib/api";
 import { relativeTime, repoName, runDelaySummary } from "@/lib/format";
@@ -117,16 +118,16 @@ export function ItemRow({ item, job }: { item: Item; job: Job | undefined }) {
       ? item.runs.find((r) => r.status === "running")?.live?.headline ?? null
       : null;
   return (
-    <li>
+    <li className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 sm:grid-cols-[230px_minmax(0,1fr)_auto]">
       <Link
-        to={`/runs/${itemRun(item).id}`}
-        className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 px-4 py-3 transition-colors duration-150 hover:bg-inkwell/70 sm:grid-cols-[210px_minmax(0,1fr)_auto] sm:px-5"
+        to={`/runs/${item.id}`}
+        className="col-span-full grid grid-cols-subgrid items-center gap-y-1.5 px-4 py-3 transition-colors duration-150 hover:bg-inkwell/70 sm:px-5"
       >
         <span className="col-span-2 sm:col-span-1">
           <ItemPill item={item} />
         </span>
         <span className="grid min-w-0 gap-1">
-          <span className="line-clamp-2 text-[14px] leading-snug font-semibold text-bone sm:truncate">{itemTitle(item, job?.name)}</span>
+          <span className="line-clamp-2 text-[14px] leading-snug font-semibold wrap-anywhere text-bone sm:truncate">{itemTitle(item, job?.name)}</span>
           {liveHeadline && <span className="truncate font-mono text-[12px] text-amber/90">{liveHeadline}</span>}
           <ItemMeta item={item} job={job} now={now} />
           {isPendingRelease(item) && (
@@ -140,6 +141,7 @@ export function ItemRow({ item, job }: { item: Item; job: Job | undefined }) {
         </span>
         <ChevronRight aria-hidden className="size-4 text-fog" />
       </Link>
+      <Submission payload={item.root.payload} inboxItem={item.id} className="col-span-full -mt-2 px-4 pb-2 sm:col-start-2 sm:pr-5 sm:pl-0" />
     </li>
   );
 }
@@ -241,13 +243,14 @@ export function WaitingCard({ item, job, onChanged, selection, inTriage = false 
               : null}
         </span>
       </div>
-      <Link to={`/runs/${run.id}`} className="group col-start-1 grid min-w-0 gap-1">
-        <span className="line-clamp-3 text-[15px] leading-snug font-semibold text-bone group-hover:text-amber">{title}</span>
+      <Link to={`/runs/${item.id}`} className="group col-start-1 grid min-w-0 gap-1">
+        <span className="line-clamp-2 text-[15px] leading-snug font-semibold wrap-anywhere text-bone group-hover:text-amber">{title}</span>
         <ItemMeta item={item} job={job} now={now} />
       </Link>
+      <Submission payload={item.root.payload} inboxItem={item.id} className="col-span-full -my-1" />
       {proposalHeadline && (
         <Link
-          to={`/runs/${run.id}`}
+          to={`/runs/${item.id}#latest`}
           className="col-span-full grid gap-1 border-l-2 border-amber/40 pl-3 text-[13px] leading-relaxed text-bone hover:border-amber"
         >
           <span className="text-[11px] font-bold tracking-wider text-amber uppercase">Agent proposal</span>
@@ -281,7 +284,8 @@ export function WaitingCard({ item, job, onChanged, selection, inTriage = false 
                   {busy === "propose" ? "Reviewing…" : "Review first"}
                 </button>
               )}
-              {!handedOff && (
+              {!handedOff && proposal && <Link to={`/runs/${item.id}#latest`} className="btn btn-primary btn-sm">Review</Link>}
+              {!handedOff && !proposal && (
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
@@ -304,12 +308,12 @@ export function WaitingCard({ item, job, onChanged, selection, inTriage = false 
                 {busy === "close" ? "Closing…" : "Close"}
               </button>
               {!handedOff && item.state === "decision" ? (
-                <Link to={`/runs/${run.id}?followUp=implement`} className="btn btn-primary btn-sm">
+                <Link to={`/runs/${item.id}#latest`} className="btn btn-primary btn-sm">
                   <CornerDownRight aria-hidden className="size-3.5" />
-                  Implement it
+                  Continue
                 </Link>
               ) : (
-                <Link to={`/runs/${run.id}`} className="btn btn-primary btn-sm">
+                <Link to={`/runs/${item.id}`} className="btn btn-primary btn-sm">
                   {failed ? "See what failed" : "Review"}
                 </Link>
               )}
@@ -477,7 +481,7 @@ export function FailingCard({
       {open && (
         <ul className="divide-y divide-steel/30 overflow-hidden rounded-[10px] border border-steel/30 bg-midnight/40">
           {[...items].reverse().map((item) => (
-            <li key={item.id} className={`flex items-center gap-3 px-3 py-2 ${selection.pointed.has(item.id) ? "pointed pointed-inside" : ""}`}>
+            <li key={item.id} className={`flex flex-wrap items-center gap-3 px-3 py-2 ${selection.pointed.has(item.id) ? "pointed pointed-inside" : ""}`}>
               <Tick
                 checked={selection.selected.has(item.id)}
                 label={`Select run #${itemRun(item).id}`}
@@ -491,6 +495,7 @@ export function FailingCard({
                   {item.runs.length > 1 && ` · ${item.runs.length} runs`}
                 </span>
               </Link>
+              <Submission payload={item.root.payload} inboxItem={item.id} className="-mt-2 basis-full pl-7" />
             </li>
           ))}
         </ul>

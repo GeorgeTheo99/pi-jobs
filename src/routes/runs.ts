@@ -1,3 +1,4 @@
+import { approvalReply, threadView } from "../thread.ts";
 import { stat } from "node:fs/promises";
 import { summarizeHandoff } from "../handoff.ts";
 import { HttpError, intParam, readChunk, readJson } from "../http.ts";
@@ -94,6 +95,47 @@ export function runRoutes(ctx: AppContext): Route[] {
       "GET",
       /^\/api\/runs\/(\d+)\/item$/,
       async (_req, [id]) => itemOf(ctx.findRun(id)),
+    ],
+    [
+      "POST",
+      /^\/api\/runs\/(\d+)\/message$/,
+      async (req, [id]) => {
+        const owner = ctx.sessions.get(req);
+        if (!owner || ctx.chatSessions.has(req)) throw new HttpError(403, "Reply directly from the item");
+        const body = await readJson(req);
+        const message = typeof body.message === "string" ? body.message.trim() : "";
+        if (!message || message.length > MAX_INSTRUCTIONS) throw new HttpError(400, "Enter a shorter, non-empty message");
+        const agent = await parseRunAgent(body, false);
+        // No await between checking the snapshot and consuming it (enqueue or change status).
+        const target = ctx.findRun(id);
+        const runs = store.itemRuns(target.itemId);
+        const last = runs.at(-1)!;
+        const work = runs.findLast((r) => r.mode !== "ask" && r.mode !== "propose") ?? last;
+        const job = findJob(String(target.jobId));
+        const thread = threadView(runs, job, store.handoffsForItem(target.itemId, 1)[0]);
+        if (body.revision !== thread.revision || runs.some((r) => r.status === "running" || r.status === "queued")) {
+          throw new HttpError(409, "The item changed. Review the latest plan before replying.");
+        }
+        store.assertCanStart(target.itemId);
+        store.assertIndependent(target.itemId);
+        const waiting = work.status === "awaiting_approval";
+        const command = job.kind === "command" || work.mode === "command";
+        if (body.action !== undefined && body.action !== thread.action) throw new HttpError(409, "That action is no longer available");
+        const proceed = thread.action === "proceed" && approvalReply(message, thread.choices);
+        if (body.action === "proceed" && !proceed) throw new HttpError(409, "Choose an offered option before proceeding");
+        if (body.action === "retry") return runner.retryCommand(work, owner.name);
+        if (body.action === "start" && message !== "Start work") throw new HttpError(400, "Use Start work or reply to discuss the plan");
+        if (waiting && (body.action === "start" || proceed)) {
+          const approved = runner.approve(work.id, owner.name, command ? null : message, agent);
+          if (!approved) throw new HttpError(409, "This item is no longer waiting");
+          return approved;
+        }
+        if (waiting && !command) return runner.propose(work.id, agent, message);
+        // The initial proposal may have a higher ID than the work it preceded.
+        const parent = last.mode === "propose" ? work : last;
+        const next = runner.followUp(parent, message, proceed ? "change" : "ask", agent);
+        return store.updateRun(next.id, { requestedBy: owner.name });
+      },
     ],
     [
       "GET",
@@ -351,6 +393,7 @@ export function runRoutes(ctx: AppContext): Route[] {
     );
     const handoffs = await ctx.handoffs.enrich(store.handoffsForItem(run.itemId));
     const latest = handoffs[0] ?? null;
+    const job = store.getJob(run.jobId);
     return {
       ...itemView(
         runs.map((r) => ({ ...runView(r, merged.has(r.id), runner.wait(r), runner.liveStatus(r.id)), resolution: resolve(store, r, runs) })),
@@ -358,6 +401,8 @@ export function runRoutes(ctx: AppContext): Route[] {
         store.succeededItems().get(run.jobId) ?? null,
         store.batchFor(run.itemId),
       ),
+      thread: job ? threadView(runs, job, latest ?? undefined) : undefined,
+      reports: store.handoffReports(run.itemId),
       latestHandoff: latest ? summarizeHandoff(latest) : null,
       handoffs,
       chats: store.chatsForItem(run.itemId),

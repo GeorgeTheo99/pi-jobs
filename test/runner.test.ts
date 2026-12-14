@@ -864,8 +864,9 @@ test("a question answers from the item's latest commits and keeps nothing", asyn
   assert.equal(ask.baseCommit, changed.headCommit, "it sees the item's latest commits");
   assert.match(ask.summary ?? "", /fake agent \(edit\)/);
   assert.equal(git(ctx.repo, "branch", "--list", `pi-jobs/*/run-${ask.id}`), "");
-  assert.equal(ctx.store.getRun(changed.id)!.worktree, null, "the item's next run reused the failed run's kept worktree directory");
-  assert.equal(existsSync(path.join(ctx.root, "state", "worktrees", `job-${job.id}`)), false, "and the question removed its checkout");
+  assert.equal(ctx.store.getRun(changed.id)!.worktree, changed.worktree, "diagnosis preserves a kept checkout");
+  assert.equal(existsSync(changed.worktree!), true);
+  assert.equal(existsSync(`${changed.worktree}-inspect-${ask.id}`), false);
 
   // A change after a question builds on the last commits, through the question.
   const next = await waitForFinish(ctx.runner, ctx.runner.followUp(ask, "Now do it", "change").id);
@@ -981,7 +982,7 @@ test("question prompts forbid changes; Pi's new-session note stays out of the re
     assert.match(prompt, /read-only question on run #/);
     assert.match(prompt, /temporary detached checkout .* deleted on exit/);
     assert.match(prompt, /make no edits, commits, pushes or deploys/);
-    assert.doesNotMatch(prompt, /PI_JOBS_RESULT_FILE/, "an answer gives no structured verdict");
+    assert.match(prompt, /PI_JOBS_RESULT_FILE.*"plan":"ready".*"plan":"decision".*"plan":"answer"/);
     assert.doesNotMatch(prompt, /committed to/);
   } finally {
     await ctx.cleanup();

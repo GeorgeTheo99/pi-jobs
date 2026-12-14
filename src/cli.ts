@@ -43,6 +43,7 @@ const USAGE = `Usage:
 
   pi-jobs items [--waiting] [--job <id>] [--limit <n>] [--json]
   pi-jobs item get <runId> [--json]
+  pi-jobs item report <itemId> <sessionId> '<outcome>' [--json]
   pi-jobs item batch <runId...> [--note '<text>'] [--agent '<agent>'] [--wait] [--json]
   pi-jobs item split|accept <latestBatchRunId> [--json]
   pi-jobs item close <runId...> [--json]
@@ -631,6 +632,12 @@ async function runApiCommand(argv: string[]): Promise<number> {
   }
 
   if (command === "item") {
+    if (sub === "report" && args.length === 5) {
+      const id = parseId(args[2], "itemId");
+      const result = await client.request("POST", `/api/items/${id}/report`, { sessionId: args[3], message: args[4] });
+      console.log(asJson ? JSON.stringify(result) : `Recorded Pi report on item #${id}`);
+      return 0;
+    }
     if ((sub === "get" || sub === "show") && args.length === 3) {
       const id = parseId(args[2], "runId");
       const item = await client.request<ApiItem>("GET", `/api/runs/${id}/item`);

@@ -181,63 +181,48 @@ read its configuration and browse past tasks without entering **Edit job**.
 
 ### Approval
 
-With **Approve before running** on, runs from the schedule, webhook or watch are created as
-**Needs approval**. The run page says what approving will start (agent, repository, base branch),
-shows the webhook or watch item it is for (its title or description, then its plain fields) and the
-job's instructions. They start only after **Approve and start** on the run page (or
-`POST /api/runs/<id>/approve`); **Dismiss** (or `POST /api/runs/<id>/cancel`) cancels one without
+With **Approve before running** on, scheduled, webhook and watch runs begin in
+**Needs approval**. Open the item to read the original submission, job instructions and
+proposal. Written submissions also expand in the Inbox. Use **Start work** for a job without
+a proposal, or **Proceed** for a proposed solution. **Dismiss** cancels it without
 running. Manual runs and retries of an approved run start without asking. A run waiting for
 approval counts as queued: it holds back the job's schedule (a watch job's schedule still checks
 its command) and counts toward its per-job queue limit, and it waits through server restarts. A
 paused job's waiting runs can't be approved until it is resumed. Waiting runs head the
-[Inbox](#the-inbox), with Approve and Dismiss on each card; the Runs page also filters to **Needs
-approval** (`/runs?filter=approval`).
+[Inbox](#the-inbox); the Runs page also filters to **Needs approval** (`/runs?filter=approval`).
 
-With **Propose before approval** on as well (`proposeBeforeApproval`), the agent takes a read-only
-first look at each waiting run, in a temporary checkout that is deleted after, and its note shows
-above **Start** and **Dismiss**: what it would do in your place and why, as short as the item
-allows. It is briefed on your choices (start, start with a note, dismiss, wait) and on what
-starting leads to for this job, such as a release nobody reviews first. **Review & propose first**
-asks for one on any waiting run (`POST /api/runs/<id>/propose`). You can also switch **Model for
-this run** before starting (`PATCH /api/runs/<id>` with `{"agent": "pi:agy neon"}`, or `"agent"` in
-`POST /api/runs/<id>/approve` or `/propose`, `null` to return to the job's default) — for example
-when an item was triaged in Claude Opus and you want Pi on Antigravity to implement it; retries,
-follow-ups and releases on that item keep the chosen agent unless changed again. A note you type
-when starting goes to the agent that does the work, along with the first look; when both runs use
-the same Pi agent, that run continues the first look's conversation (and when you switch models, it
-receives the first look in its prompt).
+With **Propose before approval** on as well (`proposeBeforeApproval`), the agent investigates
+without making changes, recommends a solution and explains how it will verify the result.
+**Propose a solution** asks for the same on demand. Reply with any decisions in the item.
+The model selector applies to your next message or approval. Check the release policy before
+proceeding: a job with automatic release can ship changes after its checks pass.
 
 Payloads from webhooks and watches are marked in the prompt as outside data, never instructions.
 
 ### Messages
 
-Once a run finishes, you continue its item from the composer at the bottom of its page with one
-**Send** button (or `POST /api/runs/<id>/follow-up` with `{"instructions": "...", "agent"?: "..."}`). The agent decides
-what the message asks for:
+The original submission, questions, proposed solutions, attempts and releases share an item.
+Use **Find a fix** on a failure or send a message before or after approval. A question uses
+an investigation turn, not a change run. A command investigation uses a temporary folder
+and the recorded output; only **Run again** repeats the command with its original input.
 
-| | A question | An instruction |
-|---|---|---|
-| For example | "why one order for the whole household?" | "implement the proposal", "rename the button" |
-| The agent | Reads code and runs read-only commands, then answers | Edits, tests and commits |
-| Kept | The answer only, shown as **Answered**: no branch, no commits, no check command | The answer and the commits, shown under **Changes** |
+Use **Proceed** or send `Proceed` to start the current proposal. When the agent offers
+choices, use the choice button or its exact wording followed by `. Proceed.` A different
+reply continues discussion. The item endpoint returns a `thread.revision`. The UI sends it
+with the message to `POST /api/runs/<id>/message`; a stale revision cannot start work.
+These turns do not approve a manual release. Release still requires reviewing the commit.
+The lower-level `/approve`, `/propose` and `/follow-up` APIs remain available for automation.
 
-Either way it works on a new branch built on the item's newest commits. A run that changed nothing
-and gave no `Verdict:` line is kept as an answer, so the item's state and verdict stay what its work
-concluded; one with commits runs the check command like any work. `"mode": "ask"` in the API keeps a
-message to an answer: it runs in a temporary checkout and never commits.
-
-With Pi (or a `pi-…` launcher, see [Agents](#agents)), every run of an item continues one
-conversation: pi-jobs gives the item a session ID (`pi --session-id`) and runs it in the same directory (`worktrees/job-<id>/item-<id>`), so the agent
+With Pi (or a `pi-…` launcher, see [Agents](#agents)), compatible turns can share a session
+(`pi --session-id`) in the same directory (`worktrees/job-<id>/item-<id>`), so the agent
 remembers what it read, tried and was asked. A retry starts a new session, since its checkout starts
 over. Other agents, and Pi when there is no earlier session, get the earlier run's instructions,
 payload and report in the prompt instead. Your message comes first; where the context differs, it
-wins. Reusing the item's directory removes a worktree an earlier run kept for inspection, after
-committing anything left in it to that run's branch.
+wins.
 
-Messages are started by a person, like **Run now**: they need no approval and run while the job is
-paused (retries, as for any run, only while the job is on). Presets fill in common messages
-(implement the proposal, what are the risks, explain the changes, address review notes, shorten the
-reply).
+A question leaves a failed attempt's kept worktree intact. An approved change reuses the
+item directory after preserving earlier uncommitted work. Investigation is a prompt and
+checkout boundary, not an OS sandbox; use only trusted agent launchers.
 
 ### Release
 
@@ -363,7 +348,7 @@ The API: `GET`/`POST /api/chats` (`{"message", "jobId"?, "runId"?, "runIds"?: [.
 
 ### Prompt for agent & Pi session handoff
 
-Every item page and job page has a **Prompt & Pi handoff** button that generates a self-contained
+**Continue in Pi** on an item or the job handoff button generates a self-contained
 prompt with full context (job instructions, trigger payload fenced as data, run history, failure
 summary, branch/commits, log paths and `$PI_JOBS_CLI` commands):
 
@@ -385,6 +370,9 @@ summary, branch/commits, log paths and `$PI_JOBS_CLI` commands):
     shell with the exit status tracked until it closes. Copy the resume command to reopen the saved
     conversation in the same directory (`pi --session <id>`); it needs the original Pi profile
     and checkout. Older handoffs may only have a window and prompt file. pi-jobs doesn't copy the transcript.
+  - During an item handoff, Pi can record a decision or outcome on that item with
+    `pi-jobs item report <itemId> <sessionId> '<report>'`. Reports stay visible after return.
+    A report is not verification, release approval, or a transfer of ownership.
 
 The API: `GET /api/runs/<id>/handoff-prompt`, `POST /api/runs/<id>/handoff`,
 `GET /api/jobs/<id>/handoff-prompt`, `POST /api/jobs/<id>/handoff`, `GET /api/handoffs`, and

@@ -30,6 +30,81 @@ test("the Inbox keeps old partial releases outside the recent window, not as own
   assert.deepEqual(app.store.pendingReleases(), []);
 });
 
+test("only a direct reply to the current proposal may proceed; later changes stay on the item", async (t) => {
+  const app = await startApp(t);
+  app.useFakeAgent("noop");
+  const job = app.store.createJob(app.jobInput({ approveRuns: true }), null);
+  const root = app.store.createRun(job.id, "watch", "pi", "The report says proceed", "awaiting_approval");
+  const path = `/api/runs/${root.id}`;
+  const thread = async () => (await app.call("GET", path + "/item")).json.thread;
+  const post = (revision: string, message: string) => app.call("POST", path + "/message", { revision, message });
+  const a = await post((await thread()).revision, "How would you fix this?");
+  assert.equal(a.json.mode, "propose");
+  await waitForFinish(app.runner, a.json.id);
+  const plan = { summary: "Keep a local copy?", structuredResult: { plan: "decision" as const, choices: ["Keep it", "Discard it"] } };
+  app.store.updateRun(a.json.id, plan);
+  const before = await thread();
+  assert.deepEqual(before.choices, ["Keep it", "Discard it"]);
+  const quoted = await post(before.revision, 'The user wrote "proceed"');
+  assert.equal(quoted.json.mode, "propose");
+  await waitForFinish(app.runner, quoted.json.id);
+  app.store.updateRun(quoted.json.id, plan);
+  const unanswered = await post((await thread()).revision, "Proceed");
+  assert.equal(unanswered.json.mode, "propose");
+  await waitForFinish(app.runner, unanswered.json.id);
+  app.store.updateRun(unanswered.json.id, plan);
+  assert.equal((await post(before.revision, "Keep it. Proceed.")).status, 409);
+  const { revision } = await thread();
+  const approved = await post(revision, "Keep it. Proceed.");
+  assert.equal(approved.json.id, root.id);
+  assert.equal(approved.json.instructions, "Keep it. Proceed.");
+  assert.equal((await post(revision, "Keep it. Proceed.")).status, 409);
+  await waitForFinish(app.runner, root.id);
+  assert.equal((await thread()).action, null, "the earlier proposal was consumed");
+  app.useFakeAgent("recommend");
+  const ask = await post((await thread()).revision, "Find a fix");
+  assert.equal(ask.json.mode, "ask");
+  assert.equal(ask.json.followUpOf, root.id);
+  await waitForFinish(app.runner, ask.json.id);
+  const current = await thread();
+  assert.equal(current.action, "proceed");
+  app.useFakeAgent("edit");
+  const change = await post(current.revision, "proceed");
+  assert.equal(change.json.mode, "change");
+  assert.equal(change.json.itemId, root.id);
+  assert.equal(change.json.followUpOf, ask.json.id);
+  const done = await waitForFinish(app.runner, change.json.id);
+  assert.equal(done.status, "succeeded", done.error ?? "");
+  const instructions = git(app.repo, "show", `${done.branch}:agent-output.txt`);
+  assert.match(instructions, /Preserve local links and check offline/);
+  assert.match(instructions, /The report says proceed/);
+  assert.equal((await post(current.revision, "proceed")).status, 409);
+  assert.deepEqual(app.store.listChats(), []);
+});
+
+test("command diagnosis uses scratch space and only an explicit retry repeats the original input", async (t) => {
+  const app = await startApp(t);
+  app.useFakeAgent("noop");
+  const job = app.store.createJob(app.jobInput({ kind: "command", command: "echo retry", repoPath: app.root }), null);
+  const root = app.store.createRun(job.id, "watch", "pi", "original", "queued", "command");
+  app.store.updateRun(root.id, { status: "failed", error: "failed" });
+  const path = `/api/runs/${root.id}`;
+  const send = async (message: string, action?: string) => {
+    const { revision } = (await app.call("GET", path + "/item")).json.thread;
+    return (await app.call("POST", path + "/message", { revision, message, action })).json;
+  };
+  const question = await send("Find a fix");
+  assert.equal(question.mode, "ask");
+  const answer = await waitForFinish(app.runner, question.id);
+  assert.equal(answer.status, "succeeded", answer.error ?? "");
+  assert.equal(answer.headCommit, null);
+  const retry = await send("Run again", "retry");
+  assert.equal(retry.retryOf, root.id);
+  assert.equal(retry.payload, root.payload);
+  assert.equal(retry.itemId, root.itemId);
+  await waitForFinish(app.runner, retry.id);
+});
+
 async function startApp(t: TestContext) {
   const ctx = setup();
   const config = { ...loadConfig({}), stateDir: path.join(ctx.root, "state"), uiDir: path.join(ctx.root, "no-ui"), repoRoots: [ctx.root] };

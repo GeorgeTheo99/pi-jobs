@@ -1,16 +1,16 @@
-import { AlertTriangle, CheckCircle2, MessagesSquare, Play, RefreshCw, Sparkles, Square, Terminal } from "lucide-react";
+import { AlertTriangle, CheckCircle2, RefreshCw, Square, Terminal } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useParams } from "react-router-dom";
 import { Changes } from "@/components/Changes";
 import { HandoffBanner, HandoffDialog } from "@/components/Handoff";
 import { ItemPill, ReleaseChecks } from "@/components/Items";
 import { CopyButton, Disclosure, ErrorNote, Skeleton } from "@/components/ui";
 import { agentLabel, api, isActive, type Job } from "@/lib/api";
-import { relativeTime, repoName, runDelaySummary } from "@/lib/format";
-import { isPendingRelease, itemFields, itemTitle, latestProposal, toItem, type Item } from "@/lib/items";
+import { relativeTime, repoName, runDelaySummary, submissionTitle } from "@/lib/format";
+import { isPendingRelease, itemFields, itemTitle, toItem, type Item } from "@/lib/items";
 import { splitReply } from "@/lib/report";
 import { useNow, usePoll, useRefreshOnChange } from "@/lib/usePoll";
-import { Approval } from "./Approval";
+import { Submission } from "@/components/Submission";
 import { Composer } from "./Composer";
 import { Turn } from "./Conversation";
 import { ReleaseBox } from "./ReleaseBox";
@@ -19,7 +19,8 @@ import { LogView, RunDetails } from "./RunDetails";
 
 export function ItemPage() {
   const runId = Number(useParams().id);
-  const navigate = useNavigate();
+  const { hash } = useLocation();
+
   const now = useNow(30_000);
   const poll = usePoll(
     () => api.item(runId),
@@ -30,12 +31,18 @@ export function ItemPage() {
   const item = useMemo(() => (poll.data ? toItem(poll.data) : null), [poll.data]);
   const run = item?.runs.find((r) => r.id === runId) ?? null;
   const [job, setJob] = useState<Job | null>(null);
+
   const [actionError, setActionError] = useState<string | null>(null);
-  const [diagnosing, setDiagnosing] = useState(false);
-  const [runningAgain, setRunningAgain] = useState(false);
   const [reverifying, setReverifying] = useState(false);
   const [handoffOpen, setHandoffOpen] = useState(false);
   const jobId = run?.jobId;
+  const loaded = !!run;
+  useEffect(() => {
+    if (!loaded || !hash) return;
+    const target = document.getElementById(hash.slice(1));
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView?.({ block: "start" });
+  }, [loaded, hash, runId]);
 
   useEffect(() => {
     if (jobId === undefined) return;
@@ -78,7 +85,7 @@ export function ItemPage() {
   const replyStale =
     replyRun !== null &&
     item.runs.slice(replyIndex + 1).some((r) => r.mode !== "ask" && r.mode !== "propose" && r.status === "succeeded");
-  const proposal = latestProposal(item);
+
   const selectedActive = isActive(run.status);
   const selectedFailed = run.status === "failed" || run.status === "timed_out";
   const latestWork = item.latestWork;
@@ -88,23 +95,29 @@ export function ItemPage() {
   const fixCommand = latestWork.fixCommand ?? item.root.fixCommand ?? null;
   const autoReleaseNote = latestWork.autoReleaseNote ?? null;
   const rootDelay = runDelaySummary(item.latest, now);
-  const isCommandItem = job?.kind === "command" || run.mode === "command";
-  const hasResumableWorktree = !isCommandItem && !(itemFailed && latestWork.failureKind === "config" && !latestWork.sessionId);
-
-  const diagnoseInChat = async () => {
-    setDiagnosing(true);
-    setActionError(null);
-    try {
-      const prompt = itemFailed
-        ? `What went wrong in run #${latestWork.id} and what is the cleanest fix? Only propose a pi-jobs change or retry if that is the right fix (if the real fix belongs in the repo or on this machine, say so first).`
-        : `What does run #${latestWork.id} need from me?`;
-      const chat = await api.createChat(prompt, { runId: latestWork.id });
-      navigate(`/chats/${chat.id}`);
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
-      setDiagnosing(false);
-    }
-  };
+  // The work run may be allocated before its proposals. Order by execution,
+  // not ID, and anchor the active response even when it has a lower ID.
+  const turns = item.runs.filter((r) => r.status !== "awaiting_approval").sort((a, b) => {
+    if (a.mode === "propose" && b.id === a.followUpOf) return -1;
+    if (b.mode === "propose" && a.id === b.followUpOf) return 1;
+    return a.id - b.id;
+  });
+  const timeline = [
+    ...turns.map((entry, index) => ({
+      key: `run-${entry.id}`,
+      time: entry.startedAt ?? entry.finishedAt ?? (isActive(entry.status) ? "pending" : entry.createdAt),
+      content: <Turn run={entry} selected={entry.id === run.id} latest={index === turns.length - 1} />,
+    })),
+    ...(poll.data?.reports ?? []).map((report) => ({
+      key: `report-${report.id}`, time: report.createdAt,
+      content: <div className="turn-agent">
+        <p className="turn-label">Pi report · Handoff #{report.handoffId} · {relativeTime(report.createdAt, now)}</p>
+        <p className="whitespace-pre-wrap text-bone">{report.message}</p>
+        <p className="text-[12px] text-fog">Reported by Pi, not a verified release.</p>
+      </div>,
+    })),
+  ].sort((a, b) => a.time.localeCompare(b.time));
+  const thread = poll.data?.thread;
 
   const reverifyRelease = async (manual = false) => {
     setReverifying(true);
@@ -117,19 +130,6 @@ export function ItemPage() {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setReverifying(false);
-    }
-  };
-
-  const runJobAgain = async () => {
-    if (!job) return;
-    setRunningAgain(true);
-    setActionError(null);
-    try {
-      const started = await api.runJob(job.id);
-      navigate(`/runs/${started.id}`);
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
-      setRunningAgain(false);
     }
   };
 
@@ -146,20 +146,11 @@ export function ItemPage() {
                 {activeRun.status === "queued" ? "Cancel" : "Stop"}
               </button>
             )}
-            <button type="button" className="btn btn-ghost" onClick={() => setHandoffOpen(true)}>
+            {!withPi && !activeRun && !held && <button type="button" className="btn btn-ghost" onClick={() => setHandoffOpen(true)}>
               <Terminal aria-hidden className="size-3.5" />
-              Prompt &amp; Pi handoff
-            </button>
-            <Link to={`/chats?runId=${item.latest.id}`} className="btn btn-ghost">
-              <MessagesSquare aria-hidden className="size-3.5" />
-              Chat about it
-            </Link>
-            {!withPi && itemFinished && isCommandItem && !itemFailed && (
-              <button type="button" className="btn btn-primary" disabled={runningAgain} onClick={() => void runJobAgain()}>
-                <Play aria-hidden className="size-3.5" />
-                {runningAgain ? "Starting…" : "Run again"}
-              </button>
-            )}
+              Continue in Pi
+            </button>}
+            <Link to="#latest" className="btn btn-ghost">{waiting ? "Jump to decision" : "Latest activity"} ↓</Link>
             {!inBatch && itemFinished && item.state !== "merged" && item.state !== "released" && item.state !== "partial" && (
               <button
                 type="button"
@@ -173,7 +164,13 @@ export function ItemPage() {
         }
       />
 
+      {item.root.payload && (
+        <div id="submission" tabIndex={-1} className="min-w-0 border-y border-steel/30 py-5">
+          <Submission payload={item.root.payload} />
+        </div>
+      )}
       <ErrorNote error={actionError} />
+      {poll.error && <p role="alert" className="text-red">Couldn't refresh this item. Showing the last known activity.</p>}
 
       {item.handoffs && item.handoffs.length > 0 && (
         <HandoffBanner onReturned={() => void poll.refresh()} handoffs={item.handoffs} onNewHandoff={() => setHandoffOpen(true)} />
@@ -242,16 +239,7 @@ export function ItemPage() {
                   </button>
                 </>
               )}
-              <button type="button" className="btn btn-ghost btn-sm" disabled={diagnosing} onClick={() => void diagnoseInChat()}>
-                <Sparkles aria-hidden className="size-3.5" />
-                {diagnosing ? "Opening chat…" : "Diagnose in Chat"}
-              </button>
-              {!withPi && isCommandItem && (
-                <button type="button" className="btn btn-primary btn-sm" disabled={runningAgain} onClick={() => void runJobAgain()}>
-                  <Play aria-hidden className="size-3.5" />
-                  {runningAgain ? "Starting…" : "Run again"}
-                </button>
-              )}
+
             </div>
           </div>
           {resolution && (
@@ -375,27 +363,28 @@ export function ItemPage() {
         </section>
       )}
 
-      {waiting && (
-        <Approval
-          withPi={withPi}
-          run={waiting}
-          job={job}
-          proposal={proposal}
-          onApprove={(instructions, agent) => void act(() => api.approveRun(waiting.id, instructions, agent))}
-          onDismiss={() => void act(() => api.cancelRun(waiting.id))}
-          onPropose={(agent, instructions) => void act(() => api.proposeRun(waiting.id, agent, instructions))}
-          onChangeAgent={(agent) => void act(() => api.setRunAgent(waiting.id, agent))}
-          onHandoff={() => setHandoffOpen(true)}
-        />
-      )}
-
-      {!held && !waiting && (
-        <section aria-label="Conversation" className="grid gap-7">
-          {item.runs.map((r) => (
-            <Turn key={r.id} run={r} selected={r.id === run.id} latest={r.id === item.latest.id} />
+      {timeline.length > 0 && (
+        <section aria-label="Conversation" className="grid min-w-0 gap-7">
+          {timeline.map(({ key, content }, index) => (
+            <div key={key} id={index === timeline.length - 1 ? "latest" : undefined} tabIndex={-1} className="min-w-0 wrap-anywhere">
+              {content}
+            </div>
           ))}
         </section>
       )}
+      {!timeline.length && <div id="latest" tabIndex={-1} />}
+      {item.chats && item.chats.length > 0 && (
+        <section aria-label="Earlier conversations" className="grid gap-1.5 text-[13px]">
+          <h2 className="section-heading">Earlier conversations</h2>
+          {item.chats.map((c) => (
+            <Link key={c.id} to={`/chats/${c.id}`} className="wrap-anywhere text-bone hover:text-amber">
+              {c.viaChatId && `From chat #${c.viaChatId} → `}Chat #{c.id}: {c.title}
+              <span className="text-fog"> · {relativeTime(c.updatedAt, now)}</span>
+            </Link>
+          ))}
+        </section>
+      )}
+
 
       {reply && replyRun && (
         <Reply
@@ -412,7 +401,7 @@ export function ItemPage() {
         />
       )}
 
-      {!withPi && item.canRelease && job && <ReleaseBox key={`release-${item.latest.id}`} item={item} job={job} onReleased={() => void poll.refresh()} />}
+      {!withPi && !poll.error && item.canRelease && job && <ReleaseBox key={`release-${item.latest.id}`} item={item} job={job} onReleased={() => void poll.refresh()} />}
 
       {item.withChanges && itemFinished && (
         <Changes
@@ -424,21 +413,12 @@ export function ItemPage() {
         />
       )}
 
-      {!held && !waiting && !withPi && (
-        hasResumableWorktree ? (
-          <Composer key={`composer-${item.root.id}`} item={item} job={job} busy={activeRun} onStarted={() => void poll.refresh()} />
-        ) : (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-steel/30 bg-inkwell/35 px-4 py-3 text-[13px]">
-            <span className="text-fog">
-              {isCommandItem ? "Command runs have no worktree session to resume." : "Setup failed before an agent session started."}
-            </span>
-            <Link to={`/chats?runId=${item.latest.id}`} className="btn btn-ghost btn-sm">
-              <MessagesSquare aria-hidden className="size-3.5" />
-              Ask or edit job in Chat
-            </Link>
-          </div>
-        )
+      {!held && !withPi && thread && (
+        <Composer key={item.id} item={item} job={job} thread={thread} busy={activeRun} stale={!!poll.error}
+          onStarted={poll.refresh} onDismiss={waiting ? () => void act(() => api.cancelRun(waiting.id)) : undefined} />
       )}
+      {item.root.payload && <Link to="#submission" className="justify-self-start text-[13px] text-fog hover:text-bone">↑ Original submission</Link>}
+
 
       <Disclosure
         key={`inspect-${run.id}`}
@@ -447,29 +427,7 @@ export function ItemPage() {
       >
         <div className="grid gap-4 px-4 py-4">
           <RunDetails run={run} job={job} handoff={item.handoffs?.find((h) => h.runId === run.id) ?? null} />
-          {run.payload && (
-            <details className="text-[12.5px]">
-              <summary className="cursor-pointer font-semibold text-fog hover:text-bone">
-                {item.root.trigger === "watch" ? "Raw report payload" : "Raw payload"}
-              </summary>
-              <pre className="log-view mt-2 overflow-x-auto rounded-[9px] px-4 py-3 whitespace-pre-wrap text-bone">{run.payload}</pre>
-            </details>
-          )}
-          {item.chats && item.chats.length > 0 && (
-            <div className="grid gap-1.5 text-[12.5px]">
-              <span className="font-semibold text-fog">Related chats</span>
-              <ul className="grid gap-1">
-                {item.chats.map((c) => (
-                  <li key={c.id} className="flex flex-wrap items-baseline justify-between gap-2">
-                    <Link to={`/chats/${c.id}`} className="font-semibold text-bone hover:text-amber">
-                      Chat #{c.id}: {c.title}
-                    </Link>
-                    <span className="text-fog">{relativeTime(c.updatedAt, now)}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
+
           <div className="grid gap-1.5">
             <span className="text-[12px] font-semibold text-fog">Log</span>
             <LogView key={run.id} runId={run.id} live={selectedActive} />
@@ -497,11 +455,12 @@ function ItemHeader({ item, job, actions }: { item: Item; job: Job | null; actio
         ← Inbox
       </Link>
       <div className="flex flex-wrap items-center gap-2 text-[12px] text-fog">
+        <span>Item #{item.id}</span>
         {reference && <span className="chip chip-mono">{reference}</span>}
         {kind && <span className="chip capitalize">{kind}</span>}
         {job && (
           <Link to={`/jobs/${job.id}`} className="hover:text-bone">
-            {job.name}
+            {submissionTitle(item.root.payload) ? job.name : "View job"}
           </Link>
         )}
         {item.root.sourceChatId !== null && item.root.sourceChatId !== undefined && (
@@ -510,7 +469,7 @@ function ItemHeader({ item, job, actions }: { item: Item; job: Job | null; actio
           </Link>
         )}
       </div>
-      <h1 className="run-title break-words">{itemTitle(item, job?.name)}</h1>
+      <h1 className="run-title wrap-anywhere">{submissionTitle(item.root.payload) ?? job?.name ?? `Item #${item.id}`}</h1>
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-[13px] text-fog">
           <ItemPill item={item} />

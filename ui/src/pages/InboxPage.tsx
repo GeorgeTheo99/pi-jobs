@@ -1,6 +1,6 @@
 import { AlertTriangle, Check, ChevronDown, Inbox, Layers, MessagesSquare, Moon, Play, RefreshCw, Terminal } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { AgentSelect } from "@/components/AgentSelect";
 import { HandoffDialog, ReturnToJobs, type HandoffTarget } from "@/components/Handoff";
 import { InboxChat } from "@/components/InboxChat";
@@ -27,6 +27,7 @@ const normalizeBaseBranch = (baseRef: string | undefined) =>
     .replace(/^origin\//, "");
 
 export function InboxPage() {
+  const navigate = useNavigate();
   const { items, jobs, jobList, error, refresh } = useItems();
   const [checking, setChecking] = useState(false);
   const [checkNote, setCheckNote] = useState<string | null>(null);
@@ -281,6 +282,11 @@ export function InboxPage() {
     const runIds = selectedItems.map((item) => itemRun(item).id);
     const runRefs = runIds.map((id) => `#${id}`).join(", ");
     const typed = (explicitPrompt ?? commandText).trim();
+    if (selectedItems.length === 1) {
+      const itemId = selectedItems[0].id;
+      navigate(`/runs/${itemId}#latest`, { state: { itemId, draft: typed, agent: selectedAgent } });
+      return;
+    }
     const defaultPrompt =
       intent === "triage"
         ? sameRepoLabel && selectedItems.length > 1
@@ -495,10 +501,10 @@ export function InboxPage() {
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5">
                         <button type="button" className="btn btn-primary btn-sm" disabled={startingChat || bulkActing !== null}
-                          title="Get read-only recommendations for selected items"
+                          title="Review the report and recommend a solution"
                           onClick={() => void startSelectedChat("triage")}>
                           <MessagesSquare aria-hidden className="size-3.5" />
-                          {startingIntent === "triage" ? "Asking…" : "Ask in chat"}
+                          {selectedItems.length === 1 ? "Continue in item" : startingIntent === "triage" ? "Asking…" : "Ask in chat"}
                         </button>
                         <button type="button" className="btn btn-ghost btn-sm text-bone" disabled={startingChat || bulkActing !== null}
                           onClick={() => setTriageTarget({
@@ -567,7 +573,7 @@ export function InboxPage() {
                             </button>
                           )}
                         </div>
-                        <div className="flex flex-wrap items-center gap-3">
+                        {selectedItems.length > 1 && <><div className="flex flex-wrap items-center gap-3">
                           <button type="button" className="btn btn-ghost btn-sm text-bone" disabled={startingChat || bulkActing !== null}
                             onClick={() => void startSelectedChat("action")}>
                             <Play aria-hidden className="size-3.5" />
@@ -580,7 +586,7 @@ export function InboxPage() {
                             </label>
                           )}
                         </div>
-                        <p className="text-[12px] text-bone/75">Act in chat can change jobs and run commands. Ask in chat only recommends changes.</p>
+                        <p className="text-[12px] text-bone/75">Act in chat can change jobs and run commands. Ask in chat only recommends changes.</p></>}
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="mr-1 text-[12px] text-fog">Fill in a note</span>
                           {sameRepoLabel && selected.size > 1 && (

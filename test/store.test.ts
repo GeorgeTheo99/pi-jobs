@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { Store } from "../src/store.ts";
+import { Store, type Chat, type ChatAction } from "../src/store.ts";
 
 test("opening a database from before push_branch/pushed_to and catch-up/retries adds the columns", (t) => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "pi-jobs-store-"));
@@ -60,6 +60,82 @@ test("a job's streak of failed scheduled runs counts each run by its last attemp
   const fixed = finish("manual", "succeeded", "2026-11-25T06:00:00.000Z");
   assert.deepEqual(store.scheduleStreak(finish("schedule", "failed", "2026-11-25T07:00:00.000Z")), { failed: 0, since: null, last: null }, "Run now succeeded: the next failure is a new one");
   assert.equal(store.succeededItems().get(job.id), fixed.itemId);
+});
+
+function itemChats(store: Store) {
+  const job = store.createJob(
+    { name: "Triage", kind: "agent", command: null, repoPath: "/r", baseRef: "main", prompt: "p", agent: null, schedule: null, timeoutMinutes: 5,
+      checkCommand: null, pushBranch: false, catchUp: true, retries: 0, watchCommand: null, approveRuns: false, proposeBeforeApproval: false,
+      releaseInstructions: null, verifyCommand: null, autoRelease: false, enabled: true },
+    null,
+  );
+  const run = store.createRun(job.id, "watch", "pi", null);
+  const chat = (scope: Partial<Chat> = {}) =>
+    store.createChat({ title: "Same title", jobId: null, runId: null, agent: "pi", sessionId: null, ...scope }).id;
+  const turn = (id: number, ...actions: Partial<ChatAction>[]) => store.updateTurn(store.createTurn(id, "Investigate").id, {
+    status: "succeeded",
+    reply: `Released run #${run.id} externally`,
+    actions: actions.map((action) => ({
+      type: "start_session", args: {}, title: "Start session", changes: [], risky: true, basis: null, status: "applied", result: null, error: null, ...action,
+    })),
+  });
+  return { run, chat, turn };
+}
+
+test("item chats follow applied child sessions beyond recent-chat limits, once per chat even with stale or cyclic links", (t) => {
+  const store = new Store(":memory:");
+  t.after(() => store.close());
+  const { run, chat, turn } = itemChats(store);
+  const followUp = store.createFollowUp(run, "pi", "go");
+  const parent = chat({ runId: followUp.id });
+  const child = chat({ cwd: "/r", mode: "manage" });
+  const grandchild = chat({ cwd: "/r", mode: "directory" });
+  const deleted = chat();
+  const unrelated = chat();
+  turn(parent,
+    { resultChatId: child }, { resultChatId: deleted }, { resultChatId: parent },
+    { status: "proposed", resultChatId: unrelated }, { status: "failed", resultChatId: unrelated }, { result: `Started chat #${unrelated}` },
+  );
+  turn(child, { resultChatId: grandchild }, { resultChatId: grandchild });
+  turn(grandchild, { resultChatId: parent });
+  turn(unrelated, { result: `Released run #${run.id}` });
+  store.deleteChat(deleted);
+  for (let i = 0; i < 101; i++) chat();
+  const newer = Array.from({ length: 11 }, () => chat({ runId: run.id }));
+  const related = store.chatsForItem(run.itemId);
+  assert.equal(related.length, newer.length + 3);
+  assert.deepEqual(related.filter(({ id }) => !newer.includes(id)).sort((a, b) => a.id - b.id), [
+    { id: parent, title: "Same title", updatedAt: store.getChat(parent)!.updatedAt, actions: [] },
+    { id: child, title: "Same title", updatedAt: store.getChat(child)!.updatedAt, actions: [], viaChatId: parent },
+    { id: grandchild, title: "Same title", updatedAt: store.getChat(grandchild)!.updatedAt, actions: [], viaChatId: child },
+  ]);
+  assert.deepEqual(store.chatsForItem(run.itemId, 1).map((c) => c.id), [newer.at(-1)]);
+  assert.deepEqual(store.itemRuns(run.itemId), [run, followUp], "a chat report isn't a tracked release");
+});
+
+test("shared selections, source chats, action-only links and ambiguous children stay references, not roots for other conversations", (t) => {
+  const store = new Store(":memory:");
+  t.after(() => store.close());
+  const { run, chat, turn } = itemChats(store);
+  const other = store.createRun(run.jobId, "manual", "pi", null);
+  const selection = chat({ runIds: [run.id, other.id] });
+  const inbox = chat({ inbox: true, runIds: [run.id] });
+  const source = chat();
+  store.updateRun(run.id, { sourceChatId: source });
+  const actionOnly = chat();
+  turn(actionOnly, { type: "approve_run", args: { runId: run.id }, result: "Approved" });
+  const parent = chat({ runId: run.id });
+  const foreign = chat({ runId: other.id });
+  const ambiguous = chat();
+  turn(parent, { resultChatId: ambiguous }, { resultChatId: foreign });
+  turn(foreign, { resultChatId: ambiguous });
+  const mixed = chat({ runId: run.id });
+  store.updateRun(other.id, { sourceChatId: mixed });
+  for (const id of [selection, inbox, source, actionOnly, ambiguous, mixed]) turn(id, { resultChatId: chat() });
+  const related = store.chatsForItem(run.itemId);
+  assert.deepEqual(related.map((c) => c.id).sort((a, b) => a - b), [selection, inbox, source, actionOnly, parent, ambiguous, mixed]);
+  assert.ok(related.every((c) => c.viaChatId === undefined));
+  assert.deepEqual(related.find((c) => c.id === actionOnly)?.actions, ["Approved"]);
 });
 
 test("tokens are stored hashed and authenticate by secret", (t) => {

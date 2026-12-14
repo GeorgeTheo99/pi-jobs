@@ -77,14 +77,14 @@ export function Turn({ run, selected, latest }: { run: Run; selected: boolean; l
         <div className="turn-you">
           <div className="turn-label">
             {release ? <Rocket aria-hidden className="size-3.5" /> : <MessageSquare aria-hidden className="size-3.5" />}
-            {release ? `Release${releasedBy(run)}` : run.followUpOf === null ? "Approved with note" : "You"} · {relativeTime(run.createdAt, now)}
+            {release ? `Release${releasedBy(run)}` : run.followUpOf === null ? "You approved" : "You"} · {relativeTime(run.followUpOf === null && run.startedAt ? run.startedAt : run.createdAt, now)}
           </div>
           <p className="text-[15px] leading-relaxed whitespace-pre-wrap text-bone">{run.instructions}</p>
         </div>
       ) : (
         <p className="text-[12px] text-fog">
           {run.mode === "propose"
-            ? `Read-only proposal · ${relativeTime(run.createdAt, now)}`
+            ? `Proposed solution · ${relativeTime(run.createdAt, now)}`
             : run.retryOf !== null
               ? `Retry of #${run.retryOf} (attempt ${run.attempt})`
               : `${STARTED_BY[run.trigger]} · ${relativeTime(run.createdAt, now)}`}

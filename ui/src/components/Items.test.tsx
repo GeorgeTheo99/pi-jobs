@@ -54,7 +54,7 @@ const job = { id: 1, name: "Site sync", enabled: true, repoPath: "/repo" } as Jo
 const selection = (overrides: Partial<Selection> = {}): Selection => ({ selected: new Set(), pointed: new Set(), select: () => {}, ...overrides });
 
 test("a job that keeps failing is one card: what most failures say, a tick for all of them, and Close all", async () => {
-  const items = [item(2, "failed"), item(4, "failed", { error: "It timed out", status: "timed_out" }), item(6, "failed")];
+  const items = [item(2, "failed"), item(4, "failed", { error: "It timed out", status: "timed_out", payload: "Original report" }), item(6, "failed")];
   const select = vi.fn();
   const onClose = vi.fn(() => Promise.resolve());
   render(
@@ -78,6 +78,9 @@ test("a job that keeps failing is one card: what most failures say, a tick for a
   fireEvent.click(screen.getByRole("button", { name: "Show all 3" }));
   expect((screen.getByRole("checkbox", { name: "Select run #4" }) as HTMLInputElement).checked).toBe(true);
   expect(screen.getByText("It timed out")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Read submission for item #4" }));
+  expect(screen.getByText("Original report")).toBeTruthy();
+  expect(select).toHaveBeenCalledTimes(1);
 
   fireEvent.click(screen.getByRole("button", { name: "Close all 3" }));
   expect(onClose).toHaveBeenCalledWith(items);
@@ -109,6 +112,71 @@ test("every waiting card has a tick (including approvals and failed releases), a
     </MemoryRouter>,
   );
   expect(screen.getAllByRole("checkbox")).toHaveLength(2);
+});
+
+test("reading an approval in place does not select, navigate, or start work, and stays open across refreshes", () => {
+  const select = vi.fn();
+  const onChanged = vi.fn();
+  const description = `Start here\n${"a".repeat(3500)}\nEssential last line`;
+  const approval = item(42, "approval", {
+    status: "awaiting_approval", mode: "change", error: null,
+    payload: JSON.stringify({ reference: "APP-42", title: "Draft attachments", description }),
+  });
+  const card = (selected: Set<number>) => (
+    <MemoryRouter>
+      <ul>
+        <WaitingCard item={{ ...approval }} job={job} onChanged={onChanged} selection={selection({ select, selected })} />
+      </ul>
+    </MemoryRouter>
+  );
+  const { rerender } = render(card(new Set()));
+  const toggle = screen.getByRole("button", { name: /Read submission for item #42/, expanded: false });
+  expect(toggle.closest("a, label")).toBeNull();
+  expect(screen.queryByText(/Essential last line/)).toBeNull();
+  expect(screen.getByRole("link", { name: /Draft attachments/ }).getAttribute("href")).toBe("/runs/42");
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  const body = screen.getByText(/Essential last line/);
+  expect(body.textContent).toBe(description);
+  expect(document.getElementById(toggle.getAttribute("aria-controls")!)?.contains(body)).toBe(true);
+  expect(screen.getByRole("checkbox", { checked: false })).toBeTruthy();
+  rerender(card(new Set([42])));
+  expect(screen.getByText(/Essential last line/)).toBe(body);
+  fireEvent.click(toggle);
+  expect(screen.queryByText(/Essential last line/)).toBeNull();
+  expect(screen.getByRole("checkbox", { checked: true })).toBeTruthy();
+  expect(select).not.toHaveBeenCalled();
+  expect(onChanged).not.toHaveBeenCalled();
+});
+
+test("released rows preview and copy the full root report, not a later attempt", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  try {
+    const report = `📷 ${"A".repeat(250)}\n\nPlease keep the originals.`;
+    const released = item(42, "released", { payload: JSON.stringify(report) });
+    const latest = run({ id: 50, itemId: 42, payload: "Follow-up instructions", mode: "release" });
+    render(
+      <MemoryRouter>
+        <ItemList
+          jobs={new Map([[1, job]])}
+          items={[{ ...released, runs: [released.root, latest], latest, latestWork: latest }, item(43, "closed")]}
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole("link", { name: /📷/ }).textContent).toContain("…");
+    expect(screen.queryByText(/Please keep/)).toBeNull();
+    const toggle = screen.getByRole("button", { name: /Read submission/ });
+    expect(toggle.closest("a")).toBeNull();
+    fireEvent.click(toggle);
+    expect(screen.getByText(/Please keep/).textContent).toBe(report);
+    expect(screen.queryByText(/Follow-up instructions/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Copy submission" }));
+    expect(await screen.findByText("Copied")).toBeTruthy();
+    expect(writeText).toHaveBeenCalledWith(report);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 test("a job's past failures are one row among recent items, listed when opened", () => {

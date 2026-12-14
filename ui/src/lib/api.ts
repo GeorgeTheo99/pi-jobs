@@ -25,6 +25,7 @@ export interface ReleasePreview {
 
 /** A chat connected to a job or item (started from it, or applied actions touching it). */
 export interface RelatedChat {
+  viaChatId?: number;
   id: number;
   title: string;
   updatedAt: string;
@@ -107,7 +108,17 @@ export interface HandoffSummary {
 }
 
 /** An item as the server sends it: its runs (oldest first) and what it needs next. */
+export interface ItemThread {
+  revision: string;
+  action: "start" | "retry" | "proceed" | null;
+  choices: string[];
+  autoRelease: boolean;
+  command: string | null;
+}
+
 export interface ItemData {
+  thread?: ItemThread;
+  reports?: { id: number; handoffId: number; message: string; createdAt: string }[];
   batch?: { id: number; outcome: "active" | "accepted" | "split" | "released"; resolvedBy: number | null; members: { itemId: number }[] };
   id: number;
   jobId: number;
@@ -733,6 +744,8 @@ export const api = {
     return request<ItemData[]>("GET", `/api/items${query.size ? `?${query}` : ""}`);
   },
   /** A run's item, with every run's report. */
+  message: (runId: number, revision: string, message: string, action?: ItemThread["action"], agent?: AgentId | null) =>
+    request<Run>("POST", `/api/runs/${runId}/message`, { revision, message, action, agent }),
   item: (runId: number) => request<ItemData>("GET", `/api/runs/${runId}/item`),
   /** Generated self-contained prompt and workspace preview for handing off an item to Pi. */
   returnHandoffs: (handoffIds: number[]) => request<{ returned: number }>("POST", "/api/handoffs/return", { handoffIds }),
