@@ -19,7 +19,19 @@ export interface ItemGroup {
   items: Item[];
 }
 
-export const isGroup = (entry: Item | ItemGroup): entry is ItemGroup => "kind" in entry;
+export interface TriageGroup {
+  kind: "triage";
+  sessionId: string;
+  items: HandedOffItem[];
+}
+
+export const isGroup = <T extends ItemGroup | TriageGroup>(entry: Item | T): entry is T => "kind" in entry;
+
+type HandedOffItem = Item & { latestHandoff: NonNullable<Item["latestHandoff"]> };
+
+export function withPi(item: Item): item is HandedOffItem {
+  return Boolean(item.latestHandoff && !item.latestHandoff.returnedAt);
+}
 
 /** `items` in order, with each job's matching items folded into one group where the first of them stood, when there are `min` or more. */
 function fold(items: Item[], kind: ItemGroup["kind"], matches: (item: Item) => boolean, min: number): (Item | ItemGroup)[] {
@@ -38,13 +50,28 @@ function fold(items: Item[], kind: ItemGroup["kind"], matches: (item: Item) => b
   return entries;
 }
 
-/**
- * The waiting list (sorted) with a job that keeps failing shown once: its failures are one problem,
- * not one each. A failed release never joins a group (each needs a look), and neither do approvals,
- * proposals and changes, which are each their own piece of work.
- */
-export function groupWaiting(waiting: Item[]): (Item | ItemGroup)[] {
-  return fold(waiting, "failing", (item) => item.state === "failed" && !isReleaseMode(item.latestWork.mode), GROUP_MIN);
+/** Keep handoffs out of failure groups so even the last member can be returned individually.
+ * A tmux window may close or be reused; only the launch's session ID identifies its items. */
+export function groupWaiting(waiting: Item[]): (Item | ItemGroup | TriageGroup)[] {
+  const entries = fold(waiting, "failing", (item) =>
+    !withPi(item) && item.state === "failed" && !isReleaseMode(item.latestWork.mode), GROUP_MIN);
+  const sessions = new Map<string, TriageGroup>();
+  const result: (Item | ItemGroup | TriageGroup)[] = [];
+  for (const entry of entries) {
+    if (isGroup(entry) || !withPi(entry) || !entry.latestHandoff.sessionId) {
+      result.push(entry);
+      continue;
+    }
+    const { sessionId } = entry.latestHandoff;
+    const group = sessions.get(sessionId);
+    if (group) group.items.push(entry);
+    else {
+      const first: TriageGroup = { kind: "triage", sessionId, items: [entry] };
+      sessions.set(sessionId, first);
+      result.push(first);
+    }
+  }
+  return result.map((entry) => isGroup(entry) && entry.kind === "triage" && entry.items.length === 1 ? entry.items[0]! : entry);
 }
 
 /** Recent items (newest first) with each job's past failures (closed, or superseded by a later success) folded into one entry: history, not work. */

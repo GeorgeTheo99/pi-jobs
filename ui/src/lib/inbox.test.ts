@@ -62,10 +62,33 @@ test("a job that keeps failing waits as one group; other waiting items stay thei
     item(11, "decision", { jobId: 3, mode: "change" }),
   ]);
   const entries = groupWaiting(waiting);
-  expect(entries.map((entry) => (isGroup(entry) ? `${entry.kind} job ${entry.jobId}: ${entry.items.map((i) => i.id).join(",")}` : `${entry.state} ${entry.id}`))).toEqual(["failed 8", "failing job 1: 2,4,6", "failed 7", "decision 9", "decision 10", "decision 11"]);
+  expect(entries).toMatchObject([
+    { state: "failed", id: 8 },
+    { kind: "failing", jobId: 1, items: [{ id: 2 }, { id: 4 }, { id: 6 }] },
+    { state: "failed", id: 7 },
+    { state: "decision", id: 9 },
+    { state: "decision", id: 10 },
+    { state: "decision", id: 11 },
+  ]);
   const group = entries.find(isGroup)!;
   expect(commonFailure(group.items)).toEqual({ text: "The command exited with code 1", count: 2 });
   expect(groupWaiting(waiting.filter((i) => i.id !== 6)).some(isGroup)).toEqual(false);
+});
+
+test("triage takes precedence over failure groups, using the latest unreturned session, not the tmux target", () => {
+  const held = (i: Item, sessionId: string | null, returnedAt: string | null = null) => ({
+    ...i, latestHandoff: { id: i.id + 10, sessionId, returnedAt, alive: false, tmuxTarget: "0:3" } as NonNullable<Item["latestHandoff"]>,
+  });
+  const a = held(failed(1, { mode: "release" }), "a");
+  const b = held(failed(2), "b");
+  const other = held(failed(3), null);
+  const returned = held(failed(4), "a", "2026-12-01T00:00:00Z");
+  const last = held(item(8, "review", { jobId: 2 }), "a");
+  expect(groupWaiting([a, b, other, returned, failed(5), failed(6), last])).toEqual([
+    { kind: "triage", sessionId: "a", items: [a, last] },
+    b, other,
+    { kind: "failing", jobId: 1, items: [returned, failed(5), failed(6)] },
+  ]);
 });
 
 test("past failures fold into one row per job, where the newest stood", () => {

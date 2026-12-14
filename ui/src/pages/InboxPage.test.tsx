@@ -90,7 +90,14 @@ function serve(wide: boolean, stored: Record<string, string> = {}) {
       if (pathname === "/api/items/handoff") {
         return json({ id: 12, sessionId: "shared", tmuxWindowName: "triage", tmuxTarget: "0:3", agent: body.agent, cwd: "/repo" });
       }
-      if (pathname === "/api/handoffs/return") return json({ returned: 1 });
+      if (pathname === "/api/handoffs/return") {
+        const ids = body.handoffIds as number[];
+        for (const i of state.items) {
+          if (i.latestHandoff && ids.includes(i.latestHandoff.id)) i.latestHandoff.returnedAt = new Date().toISOString();
+        }
+        return json({ returned: ids.length });
+      }
+      if (pathname.endsWith("/focus")) return json({ tmuxWindowName: "triage", tmuxTarget: "0:3" });
       if (pathname === "/api/items/closed") {
         const ids = body.runIds as number[];
         // Run 6 got a retry meanwhile: it is left, with the reason.
@@ -279,6 +286,47 @@ test("Select all sends one Pi triage prompt, including grouped failures, the not
     runIds: server.posts[0].body.runIds, note: "Check duplicates", agent: "pi:agy carbon", prompt: "Read-only triage please",
   } });
   expect(server.posts).toHaveLength(2);
+});
+
+test("one session card can focus Pi, select its members and return one or all without merging", async () => {
+  const server = serve(false);
+  const pending = { status: "awaiting_approval", mode: "change", error: null } as const;
+  server.items = [item(2, "failed"), item(4, "approval", pending), item(6, "approval", pending), item(8, "approval", pending)];
+  for (const i of server.items) {
+    i.latestHandoff = {
+      id: i.id + 10, sessionId: i.id === 8 ? "other" : "shared", alive: i.id !== 8, returnedAt: null,
+      tmuxTarget: "0:3", createdAt: new Date().toISOString(),
+    } as NonNullable<ItemData["latestHandoff"]>;
+  }
+  renderInbox();
+  const toggle = await screen.findByRole("button", { name: /With Pi · 3 items/ });
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByText("See what failed")).toBeNull();
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Focus in tmux" })));
+  expect(server.posts[0].path).toBe("/api/handoffs/12/focus");
+  fireEvent.click(toggle);
+  expect(screen.getByText("See what failed")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
+  const select = screen.getByRole("checkbox", { name: /Select all 3 items in Pi session/ });
+  fireEvent.click(select);
+  expect(screen.getByText("3 selected")).toBeTruthy();
+  fireEvent.click(select);
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+  try {
+    await act(async () => fireEvent.click(screen.getAllByRole("button", { name: "Return to pi-jobs" })[1]!));
+    expect(await screen.findByRole("button", { name: /With Pi · 2 items/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Start" })).toBeTruthy();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Return 2 to pi-jobs" })));
+    await waitFor(() => expect(screen.queryByText(/With Pi ·/)).toBeNull());
+    expect(screen.getAllByRole("button", { name: "Start" })).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "Return to pi-jobs" })).toBeTruthy();
+    expect(server.posts.slice(1)).toEqual([
+      { path: "/api/handoffs/return", body: { handoffIds: [14] } },
+      { path: "/api/handoffs/return", body: { handoffIds: [12, 16] } },
+    ]);
+  } finally {
+    confirm.mockRestore();
+  }
 });
 
 test("handed-off items stay out of single, selected and all starts until explicitly returned", async () => {

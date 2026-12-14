@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.33.0",
+  "version": "0.34.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Skip unnecessary releases when work has no outstanding changes against the base branch. Keep retries available for failed deployments. Support explicit adoption of independent installations by pi-shared with idle checks, a database backup and rollback."
+    "releaseNotes": "The Inbox now groups items handed to the same Pi session under With Pi. Expand the group, open the session, or return individual items or the whole group to pi-jobs. Items keep their own history and actions; Combine remains a separate choice."
   },
   "private": true,
   "license": "Apache-2.0",

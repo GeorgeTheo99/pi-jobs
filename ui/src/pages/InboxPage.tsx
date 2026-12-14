@@ -4,12 +4,12 @@ import { Link } from "react-router-dom";
 import { AgentSelect } from "@/components/AgentSelect";
 import { HandoffDialog, ReturnToJobs, type HandoffTarget } from "@/components/Handoff";
 import { InboxChat } from "@/components/InboxChat";
-import { FailingCard, ItemList, WaitingCard, type Selection } from "@/components/Items";
+import { FailingCard, ItemList, TriageCard, WaitingCard, type Selection } from "@/components/Items";
 import { ErrorNote, PageHeader, Skeleton } from "@/components/ui";
 import { agentLabel, api, isReleaseMode, type AgentId, type ChatIntent, type Job } from "@/lib/api";
 import { setCachedChat } from "@/lib/chatState";
 import { relativeTime, repoName } from "@/lib/format";
-import { foldPastFailures, groupWaiting, isGroup, itemsOfRuns, sortWaiting, suggestedQuestions } from "@/lib/inbox";
+import { foldPastFailures, groupWaiting, isGroup, itemsOfRuns, sortWaiting, suggestedQuestions, withPi } from "@/lib/inbox";
 import { WAITING_STATES, canClose, isPendingRelease, itemRun, type Item, type ItemState } from "@/lib/items";
 import { useInboxChat } from "@/lib/useInboxChat";
 import { useItems } from "@/lib/useItems";
@@ -98,7 +98,7 @@ export function InboxPage() {
   const selectedClosable = useMemo(() => selectedItems.filter(canClose), [selectedItems]);
   const selectedApprovals = useMemo(() => selectedItems.filter((item) => item.state === "approval"), [selectedItems]);
   const selectedStartable = startable.filter((item) => selected.has(item.id));
-  const selectedHandoffs = selectedItems.flatMap((item) => withPi(item) ? [item.latestHandoff!.id] : []);
+  const selectedHandoffs = selectedItems.filter(withPi).map((item) => item.latestHandoff.id);
   const selectedRepos = useMemo(
     () => [
       ...new Set(
@@ -435,7 +435,9 @@ export function InboxPage() {
               >
                 <ul className="@container grid gap-2">
                   {groupWaiting(waiting).map((entry) =>
-                    isGroup(entry) ? (
+                    isGroup(entry) && entry.kind === "triage" ? (
+                      <TriageCard key={entry.sessionId} group={entry} jobs={jobs} selection={selection} onChanged={() => void refresh()} />
+                    ) : isGroup(entry) ? (
                       <FailingCard key={`failing-${entry.jobId}`} group={entry} job={jobs.get(entry.jobId)} selection={selection} onClose={close} />
                     ) : (
                       <WaitingCard
@@ -699,10 +701,6 @@ export function InboxPage() {
       )}
     </>
   );
-}
-
-function withPi(item: Item) {
-  return item.latestHandoff && !item.latestHandoff.returnedAt;
 }
 
 function Section({ title, count, aside, children }: { title: string; count?: number; aside?: ReactNode; children: ReactNode }) {

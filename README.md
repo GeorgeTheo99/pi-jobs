@@ -409,13 +409,17 @@ When a lot is waiting:
 
 - **A job that keeps failing is one card.** Three or more failures of one job wait as a single
   card: how many, since when, what most of them say, **See the latest**, and **Close all**. **Show
-  all** lists them. Failed releases stay their own cards: each may be half out.
+  all** lists them. Failed releases never join these failure groups: each may be half out.
+  Items handed to Pi stay separate from failure groups until returned.
 - **Select, multi-triage, combine, or act.** Every waiting card (failures, failed groups, failed releases, approvals, proposals and reviews) has a tick, **Select all** ticks them all, and per-repository quick-select pills (e.g. `my-ai · 3`, plus `+N more in <repo>` once an item is ticked) select a repository's waiting items in one click. Type an optional natural-language note, choose an agent/model (`Pi · agy …`, `pi-claude`, Claude Code, Codex), and pick how to proceed:
   - **Triage in Pi** previews a single editable briefing for all selected items with your note
     and Pi model. It opens one interactive tmux session linked to each item, without combining
     their branches or starting any job. One repo opens there; mixed repos use a separate directory.
     Pi is instructed to inspect and recommend first, but this is an interactive shell, not a sandbox.
-    Return the items individually or together from the selection bar when you're ready.
+    The Inbox groups two or more waiting items from the same session under **With Pi**.
+    Expand the group to act on individual items, or return the whole group to pi-jobs.
+    Closing the terminal doesn't return items. Returning them doesn't stop Pi or start work.
+    Use **Combine** separately if you decide they need one implementation.
   - **Ask in chat** opens a read-only multi-item triage beside the Inbox (`intent: "triage"`): the agent inspects the selected items, logs and repository files without mutating anything, spots duplicates or overlapping changes in the same repo, incorporates your note, and proposes ready-to-apply Action Cards (`batch_items`, `approve_run` with notes, `propose_run`, `follow_up`, `cancel_run`, `close_items`).
   - **Actions → Act in chat** opens a direct execution session beside the Inbox (`intent: "action"`): the agent carries out your note immediately across the selected items via `pi-jobs` CLI and granted repository/worktree access.
   - **Direct batch actions** under **Actions** act without a chat turn: **Combine N** (`POST /api/items/batch` / `pi-jobs item batch`) holds 2+ open items of one job for a combined worktree run (one branch, one check, manual review); **Start N** approves waiting runs with your note and model override; **Dismiss N** cancels waiting runs; and **Close N** (`POST /api/items/closed`, with 30s **Undo**) moves finished items to **Recent**, where a job's past failures fold into one row.
