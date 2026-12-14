@@ -43,7 +43,8 @@ const USAGE = `Usage:
 
   pi-jobs items [--waiting] [--job <id>] [--limit <n>] [--json]
   pi-jobs item get <runId> [--json]
-  pi-jobs item report <itemId> <sessionId> '<outcome>' [--json]
+  pi-jobs item report <itemId> <sessionId> '<progress>' [--json]
+  pi-jobs item resolve <itemId> <sessionId> '<outcome and evidence>' [--json]
   pi-jobs item batch <runId...> [--note '<text>'] [--agent '<agent>'] [--wait] [--json]
   pi-jobs item split|accept <latestBatchRunId> [--json]
   pi-jobs item close <runId...> [--json]
@@ -632,10 +633,10 @@ async function runApiCommand(argv: string[]): Promise<number> {
   }
 
   if (command === "item") {
-    if (sub === "report" && args.length === 5) {
+    if ((sub === "report" || sub === "resolve") && args.length === 5) {
       const id = parseId(args[2], "itemId");
-      const result = await client.request("POST", `/api/items/${id}/report`, { sessionId: args[3], message: args[4] });
-      console.log(asJson ? JSON.stringify(result) : `Recorded Pi report on item #${id}`);
+      const result = await client.request("POST", `/api/items/${id}/${sub}`, { sessionId: args[3], message: args[4] });
+      console.log(asJson ? JSON.stringify(result) : sub === "resolve" ? `Closed item #${id} with a Pi report` : `Recorded Pi report on item #${id}`);
       return 0;
     }
     if ((sub === "get" || sub === "show") && args.length === 3) {

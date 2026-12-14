@@ -375,6 +375,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     const runs = this.store.itemRuns(of.itemId);
     if (runs.some((run) => ACTIVE_STATUSES.includes(run.status))) throw new ReleaseRefusedError("Wait for the item's runs to finish");
     const work = runs.filter((run) => !NON_WORK_MODES.includes(run.mode)).at(-1);
+    if (work?.closedAt && !RELEASE_MODES.includes(work.mode)) throw new ReleaseRefusedError("Reopen the item before releasing it");
     if (!work || (work.status !== "succeeded" && !RELEASE_MODES.includes(work.mode))) {
       throw new ReleaseRefusedError("Only a succeeded result can be released: follow up until a run succeeds");
     }
@@ -402,7 +403,9 @@ export class Runner extends EventEmitter<RunnerEvents> {
     // Checked again after the await above: another release of the item (autoRelease, a second tab) may have been queued meanwhile.
     const current = this.store.itemRuns(of.itemId);
     if (current.some((run) => ACTIVE_STATUSES.includes(run.status))) throw new ReleaseRefusedError("Wait for the item's runs to finish");
-    if (current.at(-1)?.id !== latest.id) throw new ReleaseRefusedError("The item changed while checking the base branch; review it again");
+    if (current.at(-1)?.id !== latest.id || current.find((r) => r.id === work.id)?.closedAt !== work.closedAt) {
+      throw new ReleaseRefusedError("The item changed while checking the base branch; review it again");
+    }
     if (this.store.countRuns(job.id, WAITING_STATUSES) >= MAX_QUEUED_PER_JOB) {
       throw new QueueFullError(`Job already has ${MAX_QUEUED_PER_JOB} runs waiting to start`);
     }

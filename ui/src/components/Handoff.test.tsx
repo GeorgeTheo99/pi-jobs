@@ -105,7 +105,8 @@ test("a selection shares a Pi session but keeps approval and return per item", a
   );
   const notice = await screen.findByText(/You decide which items to approve/);
   expect(notice.textContent).toContain("not a sandbox");
-  expect(notice.textContent).toContain("until you return each item");
+  expect(notice.textContent).toContain("close each fixed item with a note");
+  expect(notice.textContent).toContain("separately approved release");
   expect(screen.getByRole("button", { name: "Open one Pi session" })).toBeTruthy();
 });
 

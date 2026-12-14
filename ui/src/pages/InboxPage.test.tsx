@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { Layout } from "@/components/Layout";
 import type { ItemData, ItemState, Run } from "@/lib/api";
@@ -163,7 +163,10 @@ const renderInbox = () =>
     </MemoryRouter>,
   );
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 test("pending releases stay visible apart from Recent, with outstanding deliveries and check status", async () => {
   const server = serve(false);
@@ -274,7 +277,7 @@ test("Select all sends one Pi triage prompt, including grouped failures, the not
   await waitFor(() => expect(select.textContent).toContain("Pi · agy carbon"));
   fireEvent.change(select, { target: { value: "pi:agy carbon" } });
   fireEvent.change(screen.getByLabelText("Note for selected items"), { target: { value: "Check duplicates" } });
-  fireEvent.click(screen.getByRole("button", { name: "Triage in Pi" }));
+  fireEvent.click(screen.getByRole("button", { name: "Continue in Pi" }));
   const prompt = await screen.findByLabelText("Prompt for agent");
   expect(server.posts).toHaveLength(1);
   expect(server.posts[0].path).toBe("/api/items/handoff-prompt");
@@ -286,6 +289,37 @@ test("Select all sends one Pi triage prompt, including grouped failures, the not
     runIds: server.posts[0].body.runIds, note: "Check duplicates", agent: "pi:agy carbon", prompt: "Read-only triage please",
   } });
   expect(server.posts).toHaveLength(2);
+});
+
+test("a single selection still leads with the item, with Pi available separately", async () => {
+  const server = serve(true);
+  server.items = [server.items.at(-1)!];
+  renderInbox();
+  fireEvent.click(await screen.findByRole("checkbox", { name: /^Select:/ }));
+  expect(screen.getByRole("button", { name: "Continue in item" }).classList.contains("btn-primary")).toBe(true);
+  expect(screen.getByRole("button", { name: "Continue in Pi" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Get suggestions" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.queryByRole("button", { name: "Run instructions now" })).toBeNull();
+});
+
+test("Enter previews the group in Pi; chat execution needs explicit instructions", async () => {
+  const server = serve(false);
+  renderInbox();
+  fireEvent.click(await screen.findByRole("button", { name: "Select all" }));
+  expect(screen.getByRole("button", { name: "Continue in Pi" }).classList.contains("btn-primary")).toBe(true);
+  expect(screen.getByRole("button", { name: "Get suggestions" }).getAttribute("aria-describedby")).toBe("suggestions-hint");
+  expect(screen.queryByRole("button", { name: "Run instructions now" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Actions" }));
+  const execute = screen.getByRole("button", { name: "Run instructions now" });
+  const note = screen.getByLabelText("Note for selected items");
+  fireEvent.change(note, { target: { value: "  " } });
+  expect(execute.hasAttribute("disabled")).toBe(true);
+  fireEvent.change(note, { target: { value: "Review together" } });
+  expect(execute.hasAttribute("disabled")).toBe(false);
+  fireEvent.keyDown(note, { key: "Enter" });
+  await screen.findByLabelText("Prompt for agent");
+  expect(server.posts.map((p) => p.path)).toEqual(["/api/items/handoff-prompt"]);
 });
 
 test("one session card can focus Pi, select its members and return one or all without merging", async () => {
@@ -342,7 +376,7 @@ test("handed-off items stay out of single, selected and all starts until explici
   fireEvent.click(screen.getByRole("button", { name: "Select all" }));
   fireEvent.click(screen.getByRole("button", { name: "Actions" }));
   expect(screen.getByRole("button", { name: "Start 1" })).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Combine 2" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Combine 2 into one run" })).toBeNull();
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Return 1 to pi-jobs" })));
   expect(server.posts).toEqual([{ path: "/api/handoffs/return", body: { handoffIds: [15] } }]);
@@ -381,8 +415,8 @@ test("selecting multiple items lets you pick an agent/model (e.g. pi:agy), give 
     expect(bar.textContent).toContain("2 selected");
     expect(bar.textContent).toContain("my-ai");
     fireEvent.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("button", { name: "Combine 2" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Start 2" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Combine 2 into one run" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Start 2 separately" })).toBeTruthy();
 
     // Pick Pi · agy carbon from the dropdown and type a natural-language note.
     const agentSelect = await screen.findByRole("combobox", { name: "Agent for selected items" });
@@ -393,7 +427,7 @@ test("selecting multiple items lets you pick an agent/model (e.g. pi:agy), give 
     fireEvent.change(noteInput, { target: { value: "Keep Full control Settings-only and reuse the shares video pipeline" } });
 
     // Triage runs read-only multi-item triage (`intent: "triage"`).
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Ask in chat" })));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Get suggestions" })));
     expect(server.posts[0]).toEqual({
       path: "/api/chats",
       body: {
@@ -413,7 +447,7 @@ test("selecting multiple items lets you pick an agent/model (e.g. pi:agy), give 
     const noteInput2 = screen.getByRole("textbox", { name: "Note for selected items" });
     fireEvent.change(noteInput2, { target: { value: "Ship both Myai fixes in one branch" } });
     fireEvent.click(screen.getByRole("button", { name: "Actions" }));
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Combine 2" })));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Combine 2 into one run" })));
     expect(server.posts[1]).toEqual({
       path: "/api/items/batch",
       body: {
@@ -429,7 +463,7 @@ test("selecting multiple items lets you pick an agent/model (e.g. pi:agy), give 
     const noteInput3 = screen.getByRole("textbox", { name: "Note for selected items" });
     fireEvent.change(noteInput3, { target: { value: "Check why Site sync failed and fix the script" } });
     fireEvent.click(screen.getByRole("button", { name: "Actions" }));
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Act in chat" })));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Run instructions now" })));
     expect(server.posts[2]).toEqual({
       path: "/api/chats",
       body: {

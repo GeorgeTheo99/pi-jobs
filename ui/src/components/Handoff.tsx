@@ -21,7 +21,7 @@ const CWD_KIND_LABELS: Record<HandoffCwdKind, string> = {
   kept_worktree: "Reusing item worktree",
   branch_worktree: "Will attach worktree on item branch",
   repo: "Repository / job directory",
-  triage: "Separate directory for multi-repository triage",
+  triage: "Separate directory for work across repositories",
 };
 
 export type HandoffTarget =
@@ -255,7 +255,8 @@ export function HandoffDialog({
                 {target.kind === "triage" && "One session covers the selection. You decide which items to approve. "}
                 Pi is asked to investigate without changes, recommend a solution and checks, then carry out only the plan you approve.
                 Opening Pi grants no approval. These are instructions, not a sandbox.
-                {" "}pi-jobs blocks new runs until you return {target.kind === "triage" ? "each item" : "this item"}.
+                {" "}Pi is asked to post progress and close each fixed item with a note after verifying a separately approved release.
+                New runs wait until Pi closes the item or you return it to pi-jobs.
               </p>
             )}
             <div className="grid gap-1.5">

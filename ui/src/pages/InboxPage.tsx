@@ -96,6 +96,7 @@ export function InboxPage() {
   if (!selected.size && expanded) setExpanded(false);
   if (!selected.size && commandText) setCommandText("");
   const selectedItems = useMemo(() => waiting.filter((item) => selected.has(item.id)), [waiting, selected]);
+  const grouped = selectedItems.length > 1;
   const selectedClosable = useMemo(() => selectedItems.filter(canClose), [selectedItems]);
   const selectedApprovals = useMemo(() => selectedItems.filter((item) => item.state === "approval"), [selectedItems]);
   const selectedStartable = startable.filter((item) => selected.has(item.id));
@@ -277,27 +278,25 @@ export function InboxPage() {
     window.requestAnimationFrame(() => commandInputRef.current?.focus());
   };
 
-  const startSelectedChat = async (intent: ChatIntent, explicitPrompt?: string) => {
-    if (selectedItems.length === 0 || startingChat) return;
+  const previewPi = () => setTriageTarget({
+    kind: "triage", runIds: selectedItems.map((item) => item.latest.id),
+    note: commandText.trim(), agent: selectedAgent,
+    title: `${selectedItems.length} selected · ${sameRepoLabel ?? selectedRepos.length + " repositories"}`,
+  });
+
+  const continueInItem = () => {
+    const itemId = selectedItems[0].id;
+    navigate(`/runs/${itemId}#latest`, { state: { itemId, draft: commandText.trim(), agent: selectedAgent } });
+  };
+
+  const startSelectedChat = async (intent: ChatIntent) => {
+    const typed = commandText.trim();
+    if (!grouped || startingChat || (intent === "action" && !typed)) return;
     const runIds = selectedItems.map((item) => itemRun(item).id);
     const runRefs = runIds.map((id) => `#${id}`).join(", ");
-    const typed = (explicitPrompt ?? commandText).trim();
-    if (selectedItems.length === 1) {
-      const itemId = selectedItems[0].id;
-      navigate(`/runs/${itemId}#latest`, { state: { itemId, draft: typed, agent: selectedAgent } });
-      return;
-    }
-    const defaultPrompt =
-      intent === "triage"
-        ? sameRepoLabel && selectedItems.length > 1
-          ? `Triage these ${selectedItems.length} selected items in ${sameRepoLabel} (runs ${runRefs}): check the repository read-only, spot duplicates, overlapping files or shared causes, and propose concrete action cards (combining with batch_items where appropriate, starting with scoping notes, following up, or closing).`
-          : `Triage ${selectedItems.length === 1 ? `selected item ${runRefs}` : `these ${selectedItems.length} selected items (runs ${runRefs})`}: inspect payloads, logs and repository context read-only, and propose concrete action cards.`
-        : anySelectedFailed
-          ? `Diagnose why ${selectedItems.length === 1 ? `run ${runRefs}` : `these ${selectedItems.length} selected items (runs ${runRefs})`} failed, fix the root cause or clean up duplicates, and carry out the next step.`
-          : sameRepoLabel && selectedItems.length > 1
-            ? `Act on these ${selectedItems.length} selected items in ${sameRepoLabel} (runs ${runRefs}): combine overlapping or related items into one batch run where appropriate, dismiss or close duplicates, and start or follow up on the rest.`
-            : `Act on ${selectedItems.length === 1 ? `selected item ${runRefs}` : `these ${selectedItems.length} selected items (runs ${runRefs})`} and carry out the right next step for each.`;
-    const message = typed || defaultPrompt;
+    const message = typed || (sameRepoLabel
+      ? `Triage these ${selectedItems.length} selected items in ${sameRepoLabel} (runs ${runRefs}): check the repository read-only, spot duplicates, overlapping files or shared causes, and propose concrete action cards (combining with batch_items where appropriate, starting with scoping notes, following up, or closing).`
+      : `Triage these ${selectedItems.length} selected items (runs ${runRefs}): inspect payloads, logs and repository context read-only, and propose concrete action cards.`);
     const shouldGrantRepos =
       selectedRepos.length > 0 && (intent === "triage" ? true : grantRepos);
     setBulkError(null);
@@ -470,7 +469,7 @@ export function InboxPage() {
                         Clear
                       </button>
                     </div>
-                    <div className="flex flex-col gap-2 @3xl:flex-row">
+                    <div className="flex flex-col gap-2 @4xl:flex-row">
                       <div className="flex min-w-0 flex-1 items-center gap-2">
                         <input
                           ref={commandInputRef}
@@ -483,10 +482,11 @@ export function InboxPage() {
                           onKeyDown={(e) => {
                             if (e.key === "Enter" && !e.nativeEvent.isComposing && !e.ctrlKey && !e.metaKey) {
                               e.preventDefault();
-                              void startSelectedChat("triage");
+                              if (grouped) previewPi();
+                              else continueInItem();
                             }
                           }}
-                          placeholder="Question or note for the selection…"
+                          placeholder="Note or instructions…"
                         />
                         <AgentSelect
                           ariaLabel="Agent for selected items"
@@ -499,31 +499,42 @@ export function InboxPage() {
                           onChange={setSelectedAgent}
                         />
                       </div>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <button type="button" className="btn btn-primary btn-sm" disabled={startingChat || bulkActing !== null}
-                          title="Review the report and recommend a solution"
-                          onClick={() => void startSelectedChat("triage")}>
-                          <MessagesSquare aria-hidden className="size-3.5" />
-                          {selectedItems.length === 1 ? "Continue in item" : startingIntent === "triage" ? "Asking…" : "Ask in chat"}
+                      <div className="flex flex-wrap items-center gap-1.5 @max-[20rem]:gap-1 @max-[20rem]:[&>button]:px-1">
+                        {!grouped && (
+                          <button type="button" className="btn btn-primary btn-sm" disabled={startingChat || bulkActing !== null}
+                            onClick={continueInItem}>
+                            <MessagesSquare aria-hidden className="hidden size-3.5 @md:block" />
+                            Continue in item
+                          </button>
+                        )}
+                        <button type="button" className={`btn btn-sm ${grouped ? "btn-primary" : "btn-ghost text-bone"}`}
+                          disabled={startingChat || bulkActing !== null} onClick={previewPi}
+                          aria-describedby={grouped ? "pi-selection-hint" : undefined}>
+                          <Terminal aria-hidden className="hidden size-3.5 @md:block" />
+                          Continue in Pi
                         </button>
-                        <button type="button" className="btn btn-ghost btn-sm text-bone" disabled={startingChat || bulkActing !== null}
-                          onClick={() => setTriageTarget({
-                            kind: "triage", runIds: selectedItems.map((item) => item.latest.id),
-                            note: commandText.trim(), agent: selectedAgent,
-                            title: `${selectedItems.length} selected · ${sameRepoLabel ?? selectedRepos.length + " repositories"}`,
-                          })}
-                        >
-                          <Terminal aria-hidden className="hidden size-3.5 sm:block" />
-                          Triage in Pi
-                        </button>
+                        {grouped && (
+                          <button type="button" className="btn btn-ghost btn-sm text-bone" disabled={startingChat || bulkActing !== null}
+                            aria-describedby="suggestions-hint" onClick={() => void startSelectedChat("triage")}>
+                            <MessagesSquare aria-hidden className="hidden size-3.5 @md:block" />
+                            {startingIntent === "triage" ? "Asking…" : "Get suggestions"}
+                          </button>
+                        )}
                         <button type="button" aria-expanded={expanded} aria-controls="selection-actions" className="btn btn-ghost btn-sm ml-auto text-bone" onClick={() => setExpanded(!expanded)}>
-                          Actions <ChevronDown aria-hidden className={`size-3.5 ${expanded ? "rotate-180" : ""}`} />
+                          Actions <ChevronDown aria-hidden className={`size-3.5 @max-[20rem]:hidden ${expanded ? "rotate-180" : ""}`} />
                         </button>
                       </div>
                     </div>
-                    <div id="selection-actions" hidden={!expanded} className="max-h-[38dvh] overflow-y-auto overscroll-contain">
+                    {grouped && (
+                      <div className="flex flex-wrap gap-x-3 text-[12px] text-bone/80">
+                        <span id="pi-selection-hint">Pi: one session, separate items.</span>
+                        <span id="suggestions-hint">Suggestions: read-only Inbox chat.</span>
+                      </div>
+                    )}
+                    <div id="selection-actions" hidden={!expanded} className="max-h-[38dvh] overflow-y-auto overscroll-contain [&_.btn-ghost]:text-bone/90">
                       <div className="grid gap-3 border-t border-steel/40 pt-3 text-[13px]">
-                        <div className="flex flex-wrap items-center gap-2">
+                        <div role="group" aria-label="Apply directly" className="flex flex-wrap items-center gap-2">
+                          <span className="text-[12px] font-semibold text-bone">Apply directly</span>
                           {selectedHandoffs.length > 0 && (
                             <ReturnToJobs ids={selectedHandoffs} bulk onReturned={() => void refresh()} />
                           )}
@@ -531,36 +542,34 @@ export function InboxPage() {
                             <button
                               type="button"
                               className="btn btn-ghost btn-sm"
-                              title="Run these same-repository items together in one worktree, check pass, and release"
+                              title="Start one batch run with a shared branch and checks. Review before release."
                               disabled={bulkActing !== null || closing || startingChat}
                               onClick={() => void combineSelected()}
                             >
                               <Layers aria-hidden className="size-3.5" />
-                              {bulkActing === "combine" ? "Combining…" : `Combine ${selectedItems.length}`}
+                              {bulkActing === "combine" ? "Combining…" : `Combine ${selectedItems.length} into one run`}
+                            </button>
+                          )}
+                          {selectedStartable.length > 0 && (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              disabled={bulkActing !== null || startingChat}
+                              onClick={() => void bulk("approve", selectedStartable, selectedAgent, commandText)}
+                            >
+                              <Check aria-hidden className="size-3.5" />
+                              {bulkActing === "approve" ? "Starting…" : `Start ${selectedStartable.length}${selectedStartable.length > 1 ? " separately" : ""}`}
                             </button>
                           )}
                           {selectedApprovals.length > 0 && (
-                            <>
-                              <button
-                                type="button"
-                                className="btn btn-ghost btn-sm"
-                                disabled={bulkActing !== null || startingChat}
-                                onClick={() => void bulk("dismiss", selectedApprovals)}
-                              >
-                                {bulkActing === "dismiss" ? "Dismissing…" : `Dismiss ${selectedApprovals.length}`}
-                              </button>
-                              {selectedStartable.length > 0 && (
-                                <button
-                                  type="button"
-                                  className="btn btn-ghost btn-sm"
-                                  disabled={bulkActing !== null || startingChat}
-                                  onClick={() => void bulk("approve", selectedStartable, selectedAgent, commandText)}
-                                >
-                                  <Check aria-hidden className="size-3.5" />
-                                  {bulkActing === "approve" ? "Starting…" : `Start ${selectedStartable.length}`}
-                                </button>
-                              )}
-                            </>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              disabled={bulkActing !== null || startingChat}
+                              onClick={() => void bulk("dismiss", selectedApprovals)}
+                            >
+                              {bulkActing === "dismiss" ? "Dismissing…" : `Dismiss ${selectedApprovals.length}`}
+                            </button>
                           )}
                           {selectedClosable.length > 0 && (
                             <button
@@ -573,22 +582,8 @@ export function InboxPage() {
                             </button>
                           )}
                         </div>
-                        {selectedItems.length > 1 && <><div className="flex flex-wrap items-center gap-3">
-                          <button type="button" className="btn btn-ghost btn-sm text-bone" disabled={startingChat || bulkActing !== null}
-                            onClick={() => void startSelectedChat("action")}>
-                            <Play aria-hidden className="size-3.5" />
-                            {startingIntent === "action" ? "Starting…" : "Act in chat"}
-                          </button>
-                          {selectedRepos.length > 0 && (
-                            <label className="inline-flex cursor-pointer items-center gap-1.5 text-[12px] text-bone/80">
-                              <input type="checkbox" className="accent-amber" checked={grantRepos} disabled={startingChat} onChange={(e) => setGrantRepos(e.target.checked)} />
-                              Allow edits in {sameRepoLabel ?? `${selectedRepos.length} repositories`}
-                            </label>
-                          )}
-                        </div>
-                        <p className="text-[12px] text-bone/75">Act in chat can change jobs and run commands. Ask in chat only recommends changes.</p></>}
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="mr-1 text-[12px] text-fog">Fill in a note</span>
+                          <span className="mr-1 text-[12px] font-semibold text-bone">Draft a note</span>
                           {sameRepoLabel && selected.size > 1 && (
                             <button
                               type="button"
@@ -648,6 +643,27 @@ export function InboxPage() {
                             </button>
                           )}
                         </div>
+                        {grouped && (
+                          <div className="grid gap-2 border-t border-steel/40 pt-3">
+                            <p id="execute-hint" className="text-[12px] text-bone/85">
+                              <strong>Run in chat.</strong> The agent can change jobs and run commands immediately.
+                              {!commandText.trim() && " Type instructions above or choose a draft first."}
+                            </p>
+                            <div className="flex flex-wrap items-center gap-3">
+                              {selectedRepos.length > 0 && (
+                                <label className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 text-[12px] text-bone/90">
+                                  <input type="checkbox" className="accent-amber" checked={grantRepos} disabled={startingChat} onChange={(e) => setGrantRepos(e.target.checked)} />
+                                  <span className="break-all">Allow edits in {sameRepoLabel ?? `${selectedRepos.length} repositories`}</span>
+                                </label>
+                              )}
+                              <button type="button" className="btn btn-ghost btn-sm text-bone" disabled={startingChat || bulkActing !== null || !commandText.trim()}
+                                aria-describedby="execute-hint" onClick={() => void startSelectedChat("action")}>
+                                <Play aria-hidden className="size-3.5" />
+                                {startingIntent === "action" ? "Starting…" : "Run instructions now"}
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>

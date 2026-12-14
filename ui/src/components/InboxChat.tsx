@@ -235,7 +235,7 @@ export function InboxChat({
             <div className="grid gap-1">
               <h3 className="text-[16px] font-semibold text-bone">Ask about the whole Inbox</h3>
               <p className="text-[13px] leading-relaxed text-bone/75">
-                For a specific report or group, select items in the Inbox and choose Ask in chat.
+                For one report, open the item. For a group, select items in the Inbox and choose Get suggestions.
               </p>
             </div>
             <Suggestions questions={questions} disabled={starting} onAsk={(q) => void start(q).catch((err: Error) => setStartError(err.message))} />

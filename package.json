@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.34.0",
+  "version": "0.35.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "The Inbox now groups items handed to the same Pi session under With Pi. Expand the group, open the session, or return individual items or the whole group to pi-jobs. Items keep their own history and actions; Combine remains a separate choice."
+    "releaseNotes": "Continue in Pi leads grouped Inbox work. Get suggestions asks for a read-only review, and direct chat execution requires instructions. One item thread keeps the submission, decisions and Pi reports together. After verifying a separately approved release, Pi can close each fixed item with a note."
   },
   "private": true,
   "license": "Apache-2.0",

@@ -1773,11 +1773,38 @@ export class Store {
     this.db.prepare("INSERT INTO handoff_reports(handoff_id, message, created_at) VALUES (?, ?, ?)").run(handoff.id, message, now());
   }
 
+  /** Pi's evidence goes on the thread, not into a synthetic release run.
+   * A rejected close must leave neither a final note nor a returned handoff. */
+  resolveHandoff(itemId: number, sessionId: string, message: string): void {
+    this.transaction(() => {
+      this.reportHandoff(itemId, sessionId, `Closed by Pi: ${message}`);
+      this.assertIndependent(itemId, false);
+      const runs = this.itemRuns(itemId);
+      const work = runs.findLast((r) => !NON_WORK_MODES.includes(r.mode));
+      if (!work || RELEASE_MODES.includes(work.mode)) {
+        throw new ItemHandedOffError("Resolve release attempts in pi-jobs. Record a report instead.");
+      }
+      if (runs.some((r) => r.status === "queued" || r.status === "running" || (r.status === "awaiting_approval" && r.id !== work.id))) {
+        throw new ItemHandedOffError("The item has other work in progress.");
+      }
+      const time = now();
+      this.updateRun(work.id, {
+        closedAt: time,
+        ...(work.status === "awaiting_approval" ? { status: "canceled", finishedAt: time } : {}),
+      });
+      this.returnItem(itemId, time);
+    });
+  }
+
   handoffReports(itemId: number) {
     return this.db.prepare(`
       SELECT r.id, r.handoff_id AS handoffId, r.message, r.created_at AS createdAt
       FROM handoff_reports r JOIN handoffs h ON h.id = r.handoff_id WHERE h.item_id = ? ORDER BY r.id
     `).all(itemId) as { id: number; handoffId: number; message: string; createdAt: string }[];
+  }
+
+  private returnItem(itemId: number, time: string): void {
+    this.db.prepare("UPDATE handoffs SET returned_at = ? WHERE item_id = ? AND returned_at IS NULL").run(time, itemId);
   }
 
   returnHandoffs(ids: number[]): void {
@@ -1788,7 +1815,7 @@ export class Store {
         if (!h?.itemId || h.returnedAt || this.launchingHandoffs.has(h.itemId) || this.handoffsForItem(h.itemId, 1)[0]?.id !== id) {
           throw new ItemHandedOffError("Handoff changed. Refresh and select the current handoff.");
         }
-        this.db.prepare("UPDATE handoffs SET returned_at = ? WHERE item_id = ? AND returned_at IS NULL").run(time, h.itemId);
+        this.returnItem(h.itemId, time);
       }
     });
   }

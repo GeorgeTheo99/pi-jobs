@@ -362,7 +362,7 @@ summary, branch/commits, log paths and `$PI_JOBS_CLI` commands):
     tmux** link that selects that exact tmux window before opening Settings' **Web terminal URL**
     (such as `/terminal/`). An item handoff leaves the report open, but reserves it for Pi.
     **Start**, proposals, follow-ups, releases and combining are blocked, including via the API
-    and bulk actions, until **Return to pi-jobs**. Closing the terminal does not release the hold.
+    and bulk actions, until **Return to pi-jobs** or Pi resolves that item. Closing the terminal does not release the hold.
     Return preserves the history, doesn't stop Pi and doesn't start a run. Job-level sessions and
     copying a prompt don't reserve items.
   - Each handoff starts with a fresh Pi session ID. **Session details** on the item and **Pi sessions**
@@ -373,6 +373,14 @@ summary, branch/commits, log paths and `$PI_JOBS_CLI` commands):
   - During an item handoff, Pi can record a decision or outcome on that item with
     `pi-jobs item report <itemId> <sessionId> '<report>'`. Reports stay visible after return.
     A report is not verification, release approval, or a transfer of ownership.
+  - **Proceed** covers implementation and checks, not release. If you separately approve a
+    release in Pi for a specific commit and destination, the session is instructed to verify
+    delivery, then run `pi-jobs item resolve <itemId> <sessionId> '<fix, commit, destination and checks>'`
+    for each item fully fixed. This records a note, dismisses any pending approval, closes that
+    item and ends its hold together. It doesn't mark a pi-jobs run as released, change the job,
+    or affect the rest of a selection. There is no automatic detection of external releases.
+    Unfinished work stays open. Use pi-jobs review for batches and existing release attempts.
+    Both commands use `POST /api/items/<itemId>/report` or `/resolve` with `sessionId` and `message`.
 
 The API: `GET /api/runs/<id>/handoff-prompt`, `POST /api/runs/<id>/handoff`,
 `GET /api/jobs/<id>/handoff-prompt`, `POST /api/jobs/<id>/handoff`, `GET /api/handoffs`, and
@@ -399,8 +407,8 @@ When a lot is waiting:
   card: how many, since when, what most of them say, **See the latest**, and **Close all**. **Show
   all** lists them. Failed releases never join these failure groups: each may be half out.
   Items handed to Pi stay separate from failure groups until returned.
-- **Select, multi-triage, combine, or act.** Every waiting card (failures, failed groups, failed releases, approvals, proposals and reviews) has a tick, **Select all** ticks them all, and per-repository quick-select pills (e.g. `my-ai · 3`, plus `+N more in <repo>` once an item is ticked) select a repository's waiting items in one click. Type an optional natural-language note, choose an agent/model (`Pi · agy …`, `pi-claude`, Claude Code, Codex), and pick how to proceed:
-  - **Triage in Pi** previews a single editable briefing for all selected items with your note
+- **Work on selected items.** Every waiting card (failures, failed groups, failed releases, approvals, proposals and reviews) has a tick, **Select all** ticks them all, and per-repository quick-select pills (e.g. `my-ai · 3`, plus `+N more in <repo>` once an item is ticked) select a repository's waiting items in one click. Type an optional natural-language note, choose an agent/model (`Pi · agy …`, `pi-claude`, Claude Code, Codex), and pick how to proceed:
+  - **Continue in Pi** (or Enter in the note for a group) previews a single editable briefing for all selected items with your note
     and Pi model. It opens one interactive tmux session linked to each item, without combining
     their branches or starting any job. One repo opens there; mixed repos use a separate directory.
     Pi is instructed to inspect and recommend first, but this is an interactive shell, not a sandbox.
@@ -408,9 +416,9 @@ When a lot is waiting:
     Expand the group to act on individual items, or return the whole group to pi-jobs.
     Closing the terminal doesn't return items. Returning them doesn't stop Pi or start work.
     Use **Combine** separately if you decide they need one implementation.
-  - **Ask in chat** opens a read-only multi-item triage beside the Inbox (`intent: "triage"`): the agent inspects the selected items, logs and repository files without mutating anything, spots duplicates or overlapping changes in the same repo, incorporates your note, and proposes ready-to-apply Action Cards (`batch_items`, `approve_run` with notes, `propose_run`, `follow_up`, `cancel_run`, `close_items`).
-  - **Actions → Act in chat** opens a direct execution session beside the Inbox (`intent: "action"`): the agent carries out your note immediately across the selected items via `pi-jobs` CLI and granted repository/worktree access.
-  - **Direct batch actions** under **Actions** act without a chat turn: **Combine N** (`POST /api/items/batch` / `pi-jobs item batch`) holds 2+ open items of one job for a combined worktree run (one branch, one check, manual review); **Start N** approves waiting runs with your note and model override; **Dismiss N** cancels waiting runs; and **Close N** (`POST /api/items/closed`, with 30s **Undo**) moves finished items to **Recent**, where a job's past failures fold into one row.
+  - **Get suggestions** requests a read-only review beside the Inbox (`intent: "triage"`): the agent inspects the selected items, logs and repository files without mutating anything, spots duplicates or overlapping changes in the same repo, incorporates your note, and proposes ready-to-apply Action Cards (`batch_items`, `approve_run` with notes, `propose_run`, `follow_up`, `cancel_run`, `close_items`).
+  - **Actions → Run instructions now** requires written instructions or a draft. The Inbox chat agent (`intent: "action"`) can immediately change jobs, run commands and edit granted repositories.
+  - **Direct batch actions** under **Actions** act without a chat turn: **Combine N into one run** (`POST /api/items/batch` / `pi-jobs item batch`) holds 2+ open items of one job for a combined worktree run (one branch, one check, manual review); **Start N separately** approves waiting runs with your note and model override; **Dismiss N** cancels waiting runs; and **Close N** (`POST /api/items/closed`, with 30s **Undo**) moves finished items to **Recent**, where a job's past failures fold into one row.
 - **Inbox chat** opens a chat beside the Inbox. Reloading keeps the conversation but hides the panel until you choose **Resume chat**. On a narrow
   screen it opens over the Inbox, and Escape closes it. Either way it continues the same chat. Its
   agent sees the items waiting for you (the oldest 100 when more are waiting: state, verdict,

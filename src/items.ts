@@ -175,7 +175,7 @@ export function itemView<R extends Omit<RunView, "summary">>(runs: R[], job: Job
     withChangesId: withChanges?.id ?? null,
     replied: runs.some((run) => run.repliedAt !== null),
     canRelease:
-      releasable &&
+      releasable && (latestWork.closedAt === null || RELEASE_MODES.includes(latestWork.mode)) &&
       !runs.some(isOpen) &&
       withChanges !== null && itemHeadCommit(runs) !== null &&
       (RELEASE_MODES.includes(latestWork.mode)

@@ -40,12 +40,16 @@ export function handoffRoutes(ctx: AppContext): Route[] {
   return [
     [
       "POST",
-      /^\/api\/items\/(\d+)\/report$/,
-      async (req, [id]) => {
+      /^\/api\/items\/(\d+)\/(report|resolve)$/,
+      async (req, [id, action]) => {
         if (ctx.chatSessions.has(req)) throw new HttpError(403, "Report from the interactive session");
         const { sessionId, message } = await readJson(req);
         if (typeof sessionId !== "string" || !sessionId || typeof message !== "string" || !message.trim() || message.length > 8000) {
           throw new HttpError(400, "Provide the session ID and a report of 1 to 8,000 characters");
+        }
+        if (action === "resolve") {
+          store.resolveHandoff(Number(id), sessionId, message.trim());
+          return { reported: true, closed: true };
         }
         store.reportHandoff(Number(id), sessionId, message.trim());
         return { reported: true };

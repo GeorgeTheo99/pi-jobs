@@ -100,7 +100,10 @@ async function startHandoffApp(t: TestContext) {
       req.end(data);
     });
 
-  return { ...ctx, call, tmux, handoffDir, handoffs };
+  const cli = (...args: string[]) => execFileP(process.execPath, [path.resolve("src/cli.ts"), ...args, "--json"], {
+    env: { ...process.env, PI_JOBS_STATE_DIR: stateDir, PI_JOBS_PORT: String(port), PI_JOBS_URL: `http://127.0.0.1:${port}`, PI_JOBS_TOKEN: secret },
+  });
+  return { ...ctx, call, tmux, handoffDir, handoffs, cli };
 }
 
 test("interactivePiArgv strips headless print flags and keeps env, launchers, and aliases", () => {
@@ -213,6 +216,7 @@ test("item handoff generates prompt, reuses branch worktree, marks item handed o
   assert.match(launch, /Resume only with verified, still-valid approval/);
   assert.ok(launch.includes(sessionId));
   assert.match(launch, /carry out approved work, verify and report back/);
+  assert.ok(launch.includes(`pi-jobs item resolve <itemId> ${sessionId}`));
   assert.equal(item.json.latestHandoff.sessionId, sessionId);
   assert.equal(item.json.handoffs[0].resumeCommand, `cd ${handoff.json.cwd} && pi --session ${sessionId}`);
   assert.equal(item.json.handoffs.length, 1);
@@ -448,10 +452,73 @@ test("Inbox triage links one session to every item; returns are explicit, per-it
   const customLaunch = app.tmux.opened.at(-1)!.argv.at(-1)!;
   assert.match(customLaunch, /wait for my direct approval/);
   assert.match(customLaunch, /no other writer is active/);
-  assert.match(customLaunch, /don't push or release/);
+  assert.match(customLaunch, /don't push or release without my separate explicit approval/);
+  assert.ok(customLaunch.includes(`pi-jobs item resolve <itemId> ${mixed.json.sessionId}`));
   assert.equal(app.store.handoffsForItem(other.id)[0]?.sessionId, mixed.json.sessionId);
   assert.equal((await giveBack([mixed.json.id, app.store.handoffsForItem(other.id)[0]!.id])).status, 200);
   app.store.assertCanStart(other.id);
+});
+
+test("Pi resolution closes only the fixed item, records evidence and retires its pending approval", async (t) => {
+  const app = await startHandoffApp(t);
+  const job = app.store.createJob(app.jobInput({ approveRuns: true }), null);
+  const pending = app.store.createRun(job.id, "watch", "pi", "First", "awaiting_approval");
+  const other = app.store.createRun(job.id, "watch", "pi", "Second", "awaiting_approval");
+  const proposal = app.store.createProposal(pending, "pi");
+  app.store.updateRun(proposal.id, { status: "succeeded", summary: "Plan" });
+  const handoff = await app.call("POST", "/api/items/handoff", { runIds: [proposal.id, other.id] });
+  assert.equal(handoff.status, 200);
+  const { sessionId } = handoff.json;
+  const evidence = "Fixed sync, abc123 shipped to production, smoke check passed";
+  const resolve = (id = sessionId, message = evidence) =>
+    app.call("POST", `/api/items/${pending.id}/resolve`, { sessionId: id, message });
+  assert.equal((await resolve("stale")).status, 409);
+  assert.equal((await resolve(sessionId, " ")).status, 400);
+  assert.deepEqual(app.store.handoffReports(pending.id), []);
+  assert.equal((await resolve()).status, 200);
+  assert.equal((await resolve()).status, 409);
+  const item = (await app.call("GET", `/api/runs/${proposal.id}/item`)).json;
+  assert.equal(item.state, "closed");
+  assert.equal(item.reports.length, 1);
+  assert.equal(item.reports[0].message, "Closed by Pi: " + evidence);
+  assert.ok(item.latestHandoff.returnedAt);
+  assert.equal(item.runs[0].status, "canceled");
+  assert.ok(item.runs[0].finishedAt);
+  assert.ok(item.runs[0].closedAt);
+  assert.equal(item.runs[1].status, "succeeded");
+  assert.equal(app.store.getRun(other.id)?.status, "awaiting_approval");
+  assert.equal(app.store.handoffsForItem(other.id)[0]?.returnedAt, null);
+  assert.deepEqual(app.store.handoffReports(other.id), []);
+  assert.equal(app.store.getJob(job.id)?.enabled, true);
+});
+
+test("single-item resolution preserves run history and rolls back if the item needs release review", async (t) => {
+  const app = await startHandoffApp(t);
+  const job = app.store.createJob(app.jobInput({ releaseInstructions: "Ship" }), null);
+  const run = app.store.createRun(job.id, "watch", "pi", "Fix a crash");
+  app.store.updateRun(run.id, { status: "failed" });
+  const handoff = await app.call("POST", `/api/runs/${run.id}/handoff`, {});
+  assert.equal(handoff.status, 200);
+  const result = await app.cli("item", "resolve", String(run.id), handoff.json.sessionId, "Fixed the crash in abc123; production verified");
+  assert.deepEqual(JSON.parse(result.stdout), { reported: true, closed: true });
+  const closed = app.store.getRun(run.id)!;
+  assert.ok(closed.closedAt);
+  assert.equal(closed.status, "failed");
+  await assert.rejects(app.runner.release(closed), /Reopen/);
+
+  const another = app.store.createRun(job.id, "watch", "pi", "Release failed");
+  app.store.updateRun(another.id, { status: "succeeded" });
+  const release = app.store.createRelease(another, "pi", "Ship");
+  app.store.updateRun(release.id, { status: "failed" });
+  const held = await app.call("POST", `/api/runs/${release.id}/handoff`, {});
+  assert.equal(held.status, 200);
+  const refused = await app.call("POST", `/api/items/${another.id}/resolve`, {
+    sessionId: held.json.sessionId, message: "Don't bypass release verification",
+  });
+  assert.equal(refused.status, 409);
+  assert.deepEqual(app.store.handoffReports(another.id), []);
+  assert.equal(app.store.handoffsForItem(another.id)[0]?.returnedAt, null);
+  assert.equal(app.store.getRun(release.id)?.closedAt, null);
 });
 
 test("failed launches do not leave an approval blocked", async (t) => {
