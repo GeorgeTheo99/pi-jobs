@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.37.0",
+  "version": "0.38.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Run pages now lead with the run number and show how proposals, retries, follow-ups and releases relate. Open related chats and the sessions they started beside a job or run, with links back to the original conversation."
+    "releaseNotes": "Opt in to private job workspaces with scoped Pi memory, specifications and notes. Browse reports, evidence and coverage, and triage recurring findings in the Inbox independently of run success. Existing jobs keep their current behaviour until enabled."
   },
   "private": true,
   "license": "Apache-2.0",
