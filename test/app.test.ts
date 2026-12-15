@@ -82,6 +82,49 @@ test("only a direct reply to the current proposal may proceed; later changes sta
   assert.deepEqual(app.store.listChats(), []);
 });
 
+test("a direct command approval prepares a repair branch; only Run again replays the command", async (t) => {
+  const app = await startApp(t);
+  const job = app.store.createJob(app.jobInput({ kind: "command", command: "echo ran > marker", baseRef: "", prompt: "", enabled: false }), null);
+  const root = app.store.createRun(job.id, "manual", "command", "original", "queued", "command");
+  app.store.updateRun(root.id, { status: "failed", error: "release stopped", finishedAt: new Date().toISOString() });
+  const url = `/api/runs/${root.id}`;
+  const item = async () => (await app.call("GET", url + "/item")).json;
+  const send = (revision: string, message: string, action?: string) =>
+    app.call("POST", url + "/message", { revision, message, action });
+  app.useFakeAgent("recommend");
+  const question = await send((await item()).thread.revision, "Find a fix");
+  const answer = await waitForFinish(app.runner, question.json.id);
+  assert.equal(answer.status, "succeeded", answer.error ?? "");
+  const { revision, action } = (await item()).thread;
+  assert.equal(action, "proceed");
+  assert.equal((await send(revision, "Run it", "retry")).status, 409);
+  assert.throws(() => app.runner.followUp(answer, "Do it"), /review and approve/i);
+  app.useFakeAgent("edit");
+  const change = await send(revision, "approved");
+  assert.equal(change.json.mode, "change");
+  const done = await waitForFinish(app.runner, change.json.id);
+  assert.equal(done.status, "succeeded", done.error ?? "");
+  assert.equal(done.itemId, root.id);
+  assert.equal(done.baseCommit, git(app.repo, "rev-parse", "HEAD"));
+  const instructions = git(app.repo, "show", `${done.branch}:agent-output.txt`);
+  assert.match(instructions, /Preserve local links/);
+  assert.match(instructions, /release stopped/);
+  assert.match(instructions, /Do not run the original command/);
+  assert.equal(existsSync(path.join(app.repo, "marker")), false);
+  assert.equal(existsSync(path.join(app.repo, "agent-output.txt")), false);
+  assert.equal((await send(revision, "Proceed")).status, 409);
+  const review = await item();
+  assert.equal(review.state, "review");
+  assert.equal(review.canRelease, false);
+  git(app.repo, "merge", "--ff-only", done.branch!);
+  const retry = await send((await item()).thread.revision, "Run again", "retry");
+  assert.equal(retry.json.retryOf, root.id);
+  assert.equal(retry.json.payload, root.payload);
+  await waitForFinish(app.runner, retry.json.id);
+  assert.equal((await item()).state, "closed");
+  assert.equal(existsSync(path.join(app.repo, "marker")), true);
+});
+
 test("command diagnosis uses scratch space and only an explicit retry repeats the original input", async (t) => {
   const app = await startApp(t);
   app.useFakeAgent("noop");
@@ -98,6 +141,8 @@ test("command diagnosis uses scratch space and only an explicit retry repeats th
   const answer = await waitForFinish(app.runner, question.id);
   assert.equal(answer.status, "succeeded", answer.error ?? "");
   assert.equal(answer.headCommit, null);
+  app.store.updateRun(answer.id, { summary: "Edit", structuredResult: { plan: "ready" } });
+  assert.equal((await app.call("GET", path + "/item")).json.thread.action, "retry");
   const retry = await send("Run again", "retry");
   assert.equal(retry.retryOf, root.id);
   assert.equal(retry.payload, root.payload);

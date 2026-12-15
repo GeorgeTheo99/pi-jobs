@@ -1,4 +1,4 @@
-import { approvalReply, threadView } from "../thread.ts";
+import { approvalReply, repairBase, threadView } from "../thread.ts";
 import { stat } from "node:fs/promises";
 import { summarizeHandoff } from "../handoff.ts";
 import { HttpError, intParam, readChunk, readJson } from "../http.ts";
@@ -106,13 +106,16 @@ export function runRoutes(ctx: AppContext): Route[] {
         const message = typeof body.message === "string" ? body.message.trim() : "";
         if (!message || message.length > MAX_INSTRUCTIONS) throw new HttpError(400, "Enter a shorter, non-empty message");
         const agent = await parseRunAgent(body, false);
-        // No await between checking the snapshot and consuming it (enqueue or change status).
         const target = ctx.findRun(id);
+        const snapshot = findJob(String(target.jobId));
+        const base = await repairBase(snapshot, store.itemRuns(target.itemId));
+        // No await between checking the snapshot and consuming it (enqueue or change status).
         const runs = store.itemRuns(target.itemId);
         const last = runs.at(-1)!;
         const work = runs.findLast((r) => r.mode !== "ask" && r.mode !== "propose") ?? last;
         const job = findJob(String(target.jobId));
-        const thread = threadView(runs, job, store.handoffsForItem(target.itemId, 1)[0]);
+        if (snapshot.repoPath !== job.repoPath) throw new HttpError(409, "The directory changed; refresh the item");
+        const thread = threadView(runs, job, store.handoffsForItem(target.itemId, 1)[0], base);
         if (body.revision !== thread.revision || runs.some((r) => r.status === "running" || r.status === "queued")) {
           throw new HttpError(409, "The item changed. Review the latest plan before replying.");
         }
@@ -120,10 +123,14 @@ export function runRoutes(ctx: AppContext): Route[] {
         store.assertIndependent(target.itemId);
         const waiting = work.status === "awaiting_approval";
         const command = job.kind === "command" || work.mode === "command";
-        if (body.action !== undefined && body.action !== thread.action) throw new HttpError(409, "That action is no longer available");
-        const proceed = thread.action === "proceed" && approvalReply(message, thread.choices);
+        if (body.action === "retry" && command && !waiting && message === "Run again") {
+          const original = runs.findLast((r) => r.mode === "command");
+          if (original) return runner.retryCommand(original, owner.name);
+        }
+        if (body.action === "retry" || (body.action !== undefined && body.action !== thread.action)) throw new HttpError(409, "That action is no longer available");
+        const proceed = thread.action === "proceed" && (approvalReply(message, thread.choices) ||
+          (command && !thread.choices.length && /^approved[.!]?$/i.test(message)));
         if (body.action === "proceed" && !proceed) throw new HttpError(409, "Choose an offered option before proceeding");
-        if (body.action === "retry") return runner.retryCommand(work, owner.name);
         if (body.action === "start" && message !== "Start work") throw new HttpError(400, "Use Start work or reply to discuss the plan");
         if (waiting && (body.action === "start" || proceed)) {
           const approved = runner.approve(work.id, owner.name, command ? null : message, agent);
@@ -133,7 +140,7 @@ export function runRoutes(ctx: AppContext): Route[] {
         if (waiting && !command) return runner.propose(work.id, agent, message);
         // The initial proposal may have a higher ID than the work it preceded.
         const parent = last.mode === "propose" ? work : last;
-        const next = runner.followUp(parent, message, proceed ? "change" : "ask", agent);
+        const next = runner.followUp(parent, message, proceed ? "change" : "ask", agent, command && proceed ? base : null);
         return store.updateRun(next.id, { requestedBy: owner.name });
       },
     ],
@@ -401,7 +408,7 @@ export function runRoutes(ctx: AppContext): Route[] {
         store.succeededItems().get(run.jobId) ?? null,
         store.batchFor(run.itemId),
       ),
-      thread: job ? threadView(runs, job, latest ?? undefined) : undefined,
+      thread: job ? threadView(runs, job, latest ?? undefined, await repairBase(job, runs)) : undefined,
       reports: store.handoffReports(run.itemId),
       latestHandoff: latest ? summarizeHandoff(latest) : null,
       handoffs,

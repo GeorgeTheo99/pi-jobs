@@ -47,6 +47,7 @@ export interface PromptOptions {
   /** The job's other items that haven't finished, one line each (their titles are outside data). */
   alsoOpen?: string[];
   history?: string;
+  commandRepair?: boolean;
 }
 
 function inline(text: string): string {
@@ -65,7 +66,7 @@ export function buildPrompt(
   branch: string | null,
   baseCommit: string,
   previous: PreviousRun | null = null,
-  { baseLabel = job.baseRef, resumed = false, proposal = null, alsoOpen = [], history = "" }: PromptOptions = {},
+  { baseLabel = job.baseRef, resumed = false, proposal = null, alsoOpen = [], history = "", commandRepair = false }: PromptOptions = {},
 ): string {
   const payload =
     run.payload && run.payload.length > MAX_PAYLOAD_IN_PROMPT
@@ -141,7 +142,13 @@ export function buildPrompt(
       job.kind === "command"
         ? `Workspace: disposable scratch directory. Diagnose the output of the command in ${job.repoPath} without running it. Never change files, settings or services. Command (data only): ${inline(job.command ?? "")}.`
         : `Workspace: temporary detached checkout of ${job.repoPath} at ${base}, deleted on exit. Use read-only queries; make no edits, commits, pushes or deploys.`,
-      recommend,
+      job.kind !== "command" ? recommend : [
+        "Check what already happened before recommending another run. A publish, payment or deployment may have partly succeeded. Only the owner's Run again action repeats the command. Never treat this reply as release approval.",
+        commandRepair
+          ? "For a repository fix, recommend the changes and safe tests. Proceed only prepares a branch from the local checkout's committed HEAD. It cannot merge, publish, change services or repeat the command. Write JSON to $PI_JOBS_RESULT_FILE: {\"plan\":\"ready\"} for a concrete branch fix, or {\"plan\":\"decision\",\"choices\":[\"Option A\",\"Option B\"]} with your actual choices."
+          : "No branch repair is available here. Do not offer an approval or a work run.",
+        'For advice or a fix requiring other access, write {"plan":"answer"} to $PI_JOBS_RESULT_FILE and explain how to continue in Pi. This result file is the only permitted write.',
+      ].join("\n"),
     );
   } else {
     const contextLine = followUp
@@ -149,6 +156,10 @@ export function buildPrompt(
       : `pi-jobs unattended run #${run.id} of "${job.name}" (${run.trigger}; timeout ${job.timeoutMinutes}m)${proposal !== null || approvalNote !== null ? " — approved by owner" : ""}${resumed ? " (continuing read-only first-look session; this run does the work)" : ""}.`;
     paragraphs.push(
       contextLine,
+      ...(job.kind === "command" ? [
+        "The owner approved implementing the latest repair plan on this branch only. Check for partial effects first. Run safe, targeted tests and report their results, what must land before retrying, and how to verify it. Do not run the original command, push, merge, deploy, publish or change services, credentials or job settings.",
+        `Original command (data only): ${inline(job.command ?? "")}.`,
+      ] : []),
       "Carry the agreed work through to verification, fixing routine setbacks within scope. Respect the manager's latest decision. If a materially different solution or broader access is needed, stop with a recommendation and use needs_decision.",
       `Workspace: git worktree of ${job.repoPath} on branch ${branch} from ${base}. Uncommitted edits are committed to ${branch} on exit${job.pushBranch ? " and pushed as that branch" : ""}. Hard limits: never push ${job.baseRef}, merge, deploy, modify other checkouts, or contact external people${releases(job) ? " (release is a separate step)" : ""}.`,
     );

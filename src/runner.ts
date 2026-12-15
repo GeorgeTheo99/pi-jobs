@@ -7,6 +7,7 @@ import { readFile, readdir, rm, rmdir, stat } from "node:fs/promises";
 import { agentCommand, buildArgv, commandProgram, piModelOf, resolveExecutable, supportsSessions, withLiveStream, withSession, type StreamProtocol } from "./agents.ts";
 import { RepoState, nothingToMerge } from "./changes.ts";
 import { PiModels } from "./models.ts";
+import { repairBase } from "./thread.ts";
 import { NETWORK_TIMEOUT_MS, REMOTE, baseBranch, directoryKey, git, isFetchableBranch, isGitRepo, resolvesToCommit } from "./git.ts";
 import { Wakefulness, awakeTimeout } from "./awake.ts";
 import { headlessEnv, runInGroup, terminate, type ProcessHandle } from "./process.ts";
@@ -346,16 +347,19 @@ export class Runner extends EventEmitter<RunnerEvents> {
    * Queues a run that continues a finished run with new instructions, from that run's result. It is
    * started by a person, like Run now, so it needs no approval and runs while the job is paused.
    */
-  followUp(previous: Run, instructions: string, mode: RunMode = "change", explicitAgent?: string | null): Run {
+  followUp(previous: Run, instructions: string, mode: RunMode = "change", explicitAgent?: string | null, repairCommit: string | null = null): Run {
     if (this.store.countRuns(previous.jobId, WAITING_STATUSES) >= MAX_QUEUED_PER_JOB) {
       throw new QueueFullError(`Job already has ${MAX_QUEUED_PER_JOB} runs waiting to start`);
     }
     const job = this.store.getJob(previous.jobId);
-    if (mode !== "ask" && (job?.kind === "command" || previous.mode === "command")) throw new FollowUpRefusedError("A command job's runs have no agent to follow up with");
+    if (mode !== "ask" && (job?.kind === "command" || previous.mode === "command") && !repairCommit) {
+      throw new FollowUpRefusedError("Review and approve a repair plan on the command item first");
+    }
     const defaultAgent = job?.agent ?? this.store.getSettings().defaultAgent;
     const agentOverride = explicitAgent === undefined ? Boolean(previous.agentOverride) : explicitAgent !== null;
     const agent = explicitAgent === undefined ? (previous.agentOverride ? previous.agent : defaultAgent) : (explicitAgent ?? defaultAgent);
     const run = this.store.createFollowUp(previous, agent, instructions, mode, agentOverride);
+    if (repairCommit) this.store.updateRun(run.id, { baseCommit: repairCommit });
     this.note(run.id, `Queued (${mode === "ask" ? "question" : "follow-up"} on run #${previous.id}, agent: ${agent})`);
     this.pump();
     return this.store.getRun(run.id)!;
@@ -729,7 +733,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
   async cleanupJobWorktrees(job: Job): Promise<void> {
     const jobDir = path.join(this.worktreeDir, `job-${job.id}`);
     if (!existsSync(jobDir)) return;
-    const isRepo = job.kind === "agent" && (await isGitRepo(job.repoPath));
+    const isRepo = await isGitRepo(job.repoPath);
     const entries = await readdir(jobDir).catch(() => [] as string[]);
     for (const entry of entries) {
       const subDir = path.join(jobDir, entry);
@@ -1007,6 +1011,13 @@ export class Runner extends EventEmitter<RunnerEvents> {
       this.finish(run.id, { status: "failed", error: "Job was deleted", failureKind: "config" });
       return;
     }
+    if (job.kind === "command" && run.mode === "change") {
+      if (!run.baseCommit) {
+        this.finish(run.id, { status: "failed", error: "Review the repair plan again before starting" });
+        return;
+      }
+      job.baseRef = run.baseCommit;
+    }
     const started = Date.now();
     // The limit is on time awake: a run that sleeps with the Mac hasn't used its time.
     let timeoutError: string | null = null;
@@ -1081,7 +1092,8 @@ export class Runner extends EventEmitter<RunnerEvents> {
       const command = await this.agentCommand(run.agent);
       const previous = run.followUpOf === null || propose ? null : await this.previousRun(run.followUpOf);
       const head = previous ? await this.itemHead(job, previous.run) : null;
-      const base = scratch ? { commit: "", label: "command log" } : head ?? (await this.resolveBase(job, run.id));
+      const base = scratch ? { commit: "", label: "command log" } : head ??
+        (job.kind === "command" ? { commit: job.baseRef, label: "command checkout" } : await this.resolveBase(job, run.id));
       baseCommit = base.commit;
       mkdirSync(path.dirname(dir), { recursive: true });
       worktree = scratch ? mkdtempSync(path.join(path.dirname(dir), "diagnose-")) : dir;
@@ -1157,12 +1169,13 @@ export class Runner extends EventEmitter<RunnerEvents> {
             : null;
         const prompt = buildPrompt(job, run, branch, baseCommit, previous, {
           baseLabel: base.label,
+          commandRepair: scratch && !!(await repairBase(job, this.store.itemRuns(run.itemId))),
           resumed: session.resumed,
           proposal: earlierProposal,
           history: [
             ...this.store.handoffReports(run.itemId).map((r) => ({ time: r.createdAt, piReport: r.message })),
             ...this.store.itemRuns(run.itemId)
-              .filter((r) => r.id !== run.id && r.finishedAt && (r.mode === "ask" || r.mode === "propose" || readOnly))
+              .filter((r) => r.id !== run.id && r.finishedAt && (r.mode === "ask" || r.mode === "propose" || r.mode === "command" || readOnly))
               .map((r) => ({ time: r.finishedAt!, run: r.id, message: r.instructions, report: r.summary, error: r.error })),
           ].sort((a, b) => a.time.localeCompare(b.time)).map((r) => JSON.stringify(r)).join("\n").slice(-MAX_PREVIOUS_OUTPUT),
           alsoOpen: run.followUpOf === null || propose ? this.alsoOpen(run) : [],
@@ -1416,7 +1429,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       // Auth, config, check, push and release failures never retry from scratch: either human login/config is needed,
       // or the agent already committed its work on the branch and starting over would throw it away.
       const retryable =
-        !release &&
+        !release && job.kind !== "command" &&
         active.stopReason !== "canceled" &&
         (status === "timed_out" || status === "failed") &&
         failureKind !== null &&
@@ -1461,7 +1474,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       const failureKind = classifyFailureKind({ error: message, release: run.mode === "release", configError: isConfigErr });
       finishWithAwake(
         { status: "failed", failureKind, error: message.split("\n")[0] ?? message, branch, worktree, baseCommit },
-        active.stopReason !== "canceled" && run.mode !== "release" && run.mode !== "propose" && !NON_RETRYABLE_FAILURES.includes(failureKind),
+        active.stopReason !== "canceled" && job.kind !== "command" && run.mode !== "release" && run.mode !== "propose" && !NON_RETRYABLE_FAILURES.includes(failureKind),
       );
       if (run.mode === "propose" && active.stopReason !== "canceled" && run.followUpOf !== null) {
         const parent = this.store.getRun(run.followUpOf);

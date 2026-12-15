@@ -208,6 +208,11 @@ function stateOf(runs: ListedRun[], latestWork: ListedRun, verdict: Verdict, wit
   }
   // A release that failed after it pushed (its verify command, a timeout) still needs the owner.
   if (RELEASE_MODES.includes(latestWork.mode) && latestWork.status !== "canceled") return "failed";
+  // A repair branch isn't proof that the original command now works.
+  if (runs[0]?.mode === "command" && withChanges && !latestWork.closedAt) {
+    if (latestWork.mode === "command") return latestWork.status === "succeeded" ? "closed" : "failed";
+    if (withChanges.merged) return latestWork.status === "succeeded" ? "decision" : "failed";
+  }
   if (withChanges?.merged) return "merged";
   if (latestWork.closedAt !== null) return "closed";
   if (latestWork.status === "failed" || latestWork.status === "timed_out") return superseded ? "closed" : "failed";

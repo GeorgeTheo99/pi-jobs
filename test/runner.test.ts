@@ -1483,7 +1483,7 @@ test("a command job runs its shell command in its directory, without a worktree 
   assert.equal(trigger, "webhook");
   assert.equal(payload, '{"id":1}');
   assert.equal(existsSync(path.join(ctx.root, "state", "worktrees", `job-${job.id}`)), false);
-  assert.throws(() => ctx.runner.followUp(run, "again"), /no agent/);
+  assert.throws(() => ctx.runner.followUp(run, "again"), /approve a repair plan/);
 
   // A payload too big for the environment arrives in a file instead.
   const big = JSON.stringify({ id: 2, body: "x".repeat(70 * 1024) });

@@ -1,9 +1,25 @@
 import { createHash } from "node:crypto";
+import { directoryKey, git } from "./git.ts";
 import type { Handoff, Job, Run } from "./store.ts";
+
+/** Never promote an arbitrary working directory (including a subfolder of
+ * some unrelated checkout) to an editable repository. */
+export async function repairBase(job: Job, runs: Run[]): Promise<string | null> {
+  if (job.kind !== "command") return null;
+  const original = runs.findLast((r) => r.mode === "command");
+  if (!original || !["failed", "timed_out"].includes(original.status)) return null;
+  try {
+    const root = await git(job.repoPath, ["rev-parse", "--show-toplevel"]);
+    if (directoryKey(root) !== directoryKey(job.repoPath)) return null;
+    return await git(job.repoPath, ["rev-parse", "--verify", "HEAD^{commit}"]);
+  } catch {
+    return null;
+  }
+}
 
 /** Only the last turn can carry a pending decision. Bind replies to the exact snapshot
  * shown to the owner, including the policy that can turn a change into a release. */
-export function threadView(runs: Run[], job: Job, handoff?: Pick<Handoff, "id" | "returnedAt">) {
+export function threadView(runs: Run[], job: Job, handoff?: Pick<Handoff, "id" | "returnedAt">, base: string | null = null) {
   const last = runs.at(-1)!;
   const work = runs.findLast((r) => r.mode !== "ask" && r.mode !== "propose") ?? last;
   const waiting = work.status === "awaiting_approval";
@@ -13,11 +29,12 @@ export function threadView(runs: Run[], job: Job, handoff?: Pick<Handoff, "id" |
   const plan = reviewed ? last.structuredResult?.plan : undefined;
   const choices = plan === "decision" ? last.structuredResult?.choices ?? [] : [];
   const ready = plan === "ready" || (plan === undefined && reviewed && last.mode === "propose");
-  const action = command ? (waiting ? "start" : "retry")
+  const repair = base && !work.closedAt && (ready || choices.length);
+  const action = command ? (waiting ? "start" : repair ? "proceed" : "retry")
     : ready || choices.length ? "proceed"
     : waiting && !reviewed ? "start" : null;
   const revision = createHash("sha256").update(JSON.stringify([
-    handoff?.id, handoff?.returnedAt, job.updatedAt, job.enabled, job.autoRelease, job.agent, job.baseRef,
+    base, handoff?.id, handoff?.returnedAt, job.updatedAt, job.enabled, job.autoRelease, job.agent, job.baseRef,
     job.prompt, job.command, job.repoPath, job.checkCommand, job.releaseInstructions, job.verifyCommand,
     runs.map((r) => [r.id, r.agent, r.status, r.closedAt, r.headCommit, r.instructions, r.summary, r.structuredResult]),
   ])).digest("hex");

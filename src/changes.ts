@@ -91,9 +91,9 @@ export class RepoState {
     const key = `${job.repoPath}\0${job.baseRef}`;
     const cached = this.baseTips.get(key);
     if (cached && cached.at > Date.now() - BASE_TIP_TTL_MS) return cached.tip;
-    const branch = baseBranch(job.baseRef);
+    const refs = job.kind === "command" ? ["HEAD"] : [`refs/remotes/${REMOTE}/${baseBranch(job.baseRef)}`, job.baseRef];
     let tip: string | null = null;
-    for (const ref of [`refs/remotes/${REMOTE}/${branch}`, job.baseRef]) {
+    for (const ref of refs) {
       tip = await git(job.repoPath, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]).catch(() => null);
       if (tip) break;
     }

@@ -14,6 +14,7 @@ export function Approval({ item, thread, job, disabled, send, onDismiss }: {
 }) {
   const { action, choices, autoRelease, command } = thread;
   const waiting = item.latestWork.status === "awaiting_approval";
+  const retry = action === "retry" || (action === "proceed" && !!command);
   const paused = waiting && job?.enabled === false;
   const findFix = item.state === "failed" && (item.latest.mode !== "ask" || item.latest.status !== "succeeded");
   if (!action && !waiting && !findFix) return null;
@@ -25,7 +26,11 @@ export function Approval({ item, thread, job, disabled, send, onDismiss }: {
         </Disclosure>
       )}
       {command ? (
-        <p className="wrap-anywhere">{waiting ? "Run" : "Run again with the same input:"} <code className="text-bone">{command}</code> in {job?.repoPath}</p>
+        <>
+          {action === "proceed" && <p><strong className="text-bone">Proceed</strong> prepares and tests a fix on a separate branch. It won’t merge, publish or rerun the command.</p>}
+          {item.latestWork.mode === "change" && <p>Use Continue in Pi to apply the fix. Check what already shipped before running again.</p>}
+          <p className="wrap-anywhere">{waiting ? "Run" : "Run again uses the same input:"} <code className="text-bone">{command}</code> in {job?.repoPath}</p>
+        </>
       ) : action ? (
         <p>{action === "proceed" ? "Proceed with the proposed solution." : "Start work using the job instructions."}{" "}
           {autoRelease ? <strong className="text-amber">This job can release automatically after checks pass.</strong> : "Changes return here for review."}
@@ -47,10 +52,10 @@ export function Approval({ item, thread, job, disabled, send, onDismiss }: {
             <Check aria-hidden className="size-4" />{choice ? `${choice} · Proceed` : "Proceed"}
           </button>
         ))}
-        {(action === "start" || action === "retry") && (
-          <button type="button" className={`btn ${findFix ? "btn-ghost" : "btn-primary"}`} disabled={disabled || paused}
-            onClick={() => send(action === "retry" ? "Run again" : "Start work", action)}>
-            <Play aria-hidden className="size-4" />{action === "retry" ? "Run again" : "Start work"}
+        {(action === "start" || retry) && (
+          <button type="button" className={`btn ${findFix || action === "proceed" || item.latestWork.mode === "change" ? "btn-ghost" : "btn-primary"}`} disabled={disabled || paused}
+            onClick={() => retry ? send("Run again", "retry") : send("Start work", "start")}>
+            <Play aria-hidden className="size-4" />{retry ? "Run again" : "Start work"}
           </button>
         )}
         {onDismiss && <button type="button" className="btn btn-ghost" disabled={disabled} onClick={onDismiss}>Dismiss</button>}

@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.35.0",
+  "version": "0.36.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Continue in Pi leads grouped Inbox work. Get suggestions asks for a read-only review, and direct chat execution requires instructions. One item thread keeps the submission, decisions and Pi reports together. After verifying a separately approved release, Pi can close each fixed item with a note."
+    "releaseNotes": "Failed commands in Git repositories can now turn an approved diagnosis into a tested repair branch. Review and apply the fix separately before rerunning the original command with its original input."
   },
   "private": true,
   "license": "Apache-2.0",

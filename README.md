@@ -204,7 +204,13 @@ Payloads from webhooks and watches are marked in the prompt as outside data, nev
 The original submission, questions, proposed solutions, attempts and releases share an item.
 Use **Find a fix** on a failure or send a message before or after approval. A question uses
 an investigation turn, not a change run. A command investigation uses a temporary folder
-and the recorded output; only **Run again** repeats the command with its original input.
+and the recorded output. For a failed command at a Git repository root, **Proceed**
+(or a direct `approved` reply to a ready plan without choices) prepares the proposed fix
+from committed local HEAD in an isolated worktree. The agent runs targeted tests and
+returns a branch for review. This does not merge, publish or rerun the command.
+Use **Continue in Pi** for non-repository fixes or to review and apply the branch.
+Check for partial effects first. Only **Run again** repeats the command with its
+original input, on the same item, in the configured directory.
 
 Use **Proceed** or send `Proceed` to start the current proposal. When the agent offers
 choices, use the choice button or its exact wording followed by `. Proceed.` A different

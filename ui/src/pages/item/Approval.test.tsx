@@ -121,6 +121,16 @@ test("a proposed solution shows its release policy and offers the decisions inli
   expect(send).toHaveBeenCalledWith("Keep it. Proceed.", "proceed");
 });
 
+test("command repairs keep approval separate from replay", () => {
+  const send = vi.fn();
+  render(<Approval item={{ ...item, latestWork: baseRun({ mode: "command", status: "failed" }) }}
+    thread={{ ...thread, command: "publish", autoRelease: false }} job={baseJob} disabled={false} send={send} />);
+  expect(screen.getByText(/separate branch/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Proceed" }));
+  fireEvent.click(screen.getByRole("button", { name: "Run again" }));
+  expect(send.mock.calls).toEqual([["Proceed", "proceed"], ["Run again", "retry"]]);
+});
+
 test("before a proposal the owner can investigate without approving", () => {
   const send = vi.fn();
   render(<Approval item={item} thread={{ ...thread, action: "start" }} job={baseJob} disabled={false} send={send} />);
