@@ -2,6 +2,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { initReports } from "./workspace-reports.ts";
+import { initWorkspaces } from "./workspace.ts";
 import { AGENT_ID_PATTERN, AGENT_PRESETS, BUILTIN_AGENT_IDS, agentCommand, type AgentId } from "./agents.ts";
 import { parseStructuredResult, type FailureKind, type RunPhase, type StructuredRunResult } from "./result.ts";
 
@@ -829,6 +831,8 @@ export class Store {
     }
     this.db.exec(SCHEMA);
     this.transaction(() => {
+      initWorkspaces(this.db);
+      initReports(this.db);
       let addedTurnSessionId = false;
       for (const [table, column, definition] of ADDED_COLUMNS) {
         const columns = this.db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];

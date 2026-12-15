@@ -6,7 +6,7 @@ import { AgentSelect } from "@/components/AgentSelect";
 import { ChatComposer, ChatTurnView } from "@/components/Chat";
 import { FolderAccessPicker } from "@/components/FolderAccessPicker";
 import { ErrorNote, Skeleton } from "@/components/ui";
-import { ApiError, agentLabel, api, type AgentId } from "@/lib/api";
+import { ApiError, agentLabel, api, type AgentId, type Finding } from "@/lib/api";
 import { chatDraftKey, newChatDraftKey } from "@/lib/chatState";
 import { DockContext, OpenChatContext, useDockBeside } from "@/lib/dock";
 import { useChat } from "@/lib/useChat";
@@ -186,6 +186,7 @@ export function SideChat({
   chatId,
   setChatId,
   questions = [],
+  finding,
   onClose,
   onPoint = ignorePoint,
   onItemsChanged,
@@ -195,6 +196,7 @@ export function SideChat({
   chatId: number | null;
   setChatId: (id: number | null) => void;
   questions?: string[];
+  finding?: Finding;
   onClose: () => void;
   onPoint?: (runIds: number[] | null) => void;
   onItemsChanged?: () => void;
@@ -264,7 +266,9 @@ export function SideChat({
                   : "For one report, open the item. For a group, select items in the Inbox and choose Get suggestions."}
               </p>
             </div>
-            <Suggestions questions={questions} disabled={starting} onAsk={(q) => void start(q).catch((err: Error) => setStartError(err.message))} />
+            <Suggestions questions={finding ? [
+              `Investigate finding #${finding.id} (${finding.key}) from run #${finding.lastRunId} read-only. What does the evidence show? Recommend next steps without making changes or starting work.`,
+            ] : questions} disabled={starting} onAsk={(q) => void start(q).catch((err: Error) => setStartError(err.message))} />
           </div>
           <div className="grid max-h-[65dvh] shrink-0 grid-cols-1 gap-2 overflow-y-auto border-t border-steel/40 p-4 pb-[calc(16px+var(--safe-bottom))]">
             {startError && <ErrorNote error={startError} />}

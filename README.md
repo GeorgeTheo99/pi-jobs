@@ -162,6 +162,14 @@ history:
 The API takes `"kind": "command"` and `"command"` in the job body (`repoPath` is the directory);
 `baseRef` and `prompt` come back empty.
 
+## Job workspaces
+
+Open a job's **Workspace** to opt in to a persistent private working directory,
+scoped Pi memory, a standing specification, report publication and findings.
+Existing jobs keep their current execution behaviour until reviewed. See
+[Workspace operation and producer contract](docs/workspaces.md) before enabling
+this on a job, especially one with automatic releases.
+
 ## Job descriptions and history
 
 Use **Description** when creating or editing a job to explain what it does and why. This

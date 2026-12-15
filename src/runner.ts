@@ -8,6 +8,7 @@ import { agentCommand, buildArgv, commandProgram, piModelOf, resolveExecutable, 
 import { RepoState, nothingToMerge } from "./changes.ts";
 import { PiModels } from "./models.ts";
 import { repairBase } from "./thread.ts";
+import { prepareWorkspace, workspacePolicy, WorkspaceRunError } from "./workspace.ts";
 import { NETWORK_TIMEOUT_MS, REMOTE, baseBranch, directoryKey, git, isFetchableBranch, isGitRepo, resolvesToCommit } from "./git.ts";
 import { Wakefulness, awakeTimeout } from "./awake.ts";
 import { headlessEnv, runInGroup, terminate, type ProcessHandle } from "./process.ts";
@@ -241,6 +242,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       agent: explicitAgent,
     }: { pump?: boolean; announce?: boolean; scheduledFor?: string | null; caughtUp?: boolean; delayedReason?: string | null; agent?: string | null } = {},
   ): TriggerResult {
+    if (workspacePolicy(this.store, job.id).archived) throw new JobPausedError("Archived jobs cannot run");
     if (trigger === "schedule" && this.store.countRuns(job.id, ACTIVE_STATUSES) > 0) {
       return { skipped: "a run of this job is already queued or running" };
     }
@@ -348,6 +350,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
    * started by a person, like Run now, so it needs no approval and runs while the job is paused.
    */
   followUp(previous: Run, instructions: string, mode: RunMode = "change", explicitAgent?: string | null, repairCommit: string | null = null): Run {
+    if (workspacePolicy(this.store, previous.jobId).archived) throw new JobPausedError("Archived jobs cannot run");
     if (this.store.countRuns(previous.jobId, WAITING_STATUSES) >= MAX_QUEUED_PER_JOB) {
       throw new QueueFullError(`Job already has ${MAX_QUEUED_PER_JOB} runs waiting to start`);
     }
@@ -369,6 +372,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
    * Queues a release of the item's newest result using the job's release instructions.
    */
   async release(of: Run, { auto = false, expectedHead, requestedBy }: { auto?: boolean; expectedHead?: string; requestedBy?: string } = {}): Promise<Run> {
+    if (workspacePolicy(this.store, of.jobId).archived) throw new JobPausedError("Archived jobs cannot release");
     this.store.assertIndependent(of.itemId);
     if (this.store.batchFor(of.itemId)?.id === of.itemId && (auto || !expectedHead)) {
       throw new ReleaseRefusedError("Review coverage of every batch member and confirm the exact commit before releasing");
@@ -413,6 +417,8 @@ export class Runner extends EventEmitter<RunnerEvents> {
     if (this.store.countRuns(job.id, WAITING_STATUSES) >= MAX_QUEUED_PER_JOB) {
       throw new QueueFullError(`Job already has ${MAX_QUEUED_PER_JOB} runs waiting to start`);
     }
+    if (workspacePolicy(this.store, job.id).archived) throw new ReleaseRefusedError("This job is archived");
+    if (auto && !this.canAutoRelease(job, of.itemId)) throw new ReleaseRefusedError("Release settings or finding links changed; review manually");
     const how = auto ? "automatically, as the job releases checked, implemented work" : `by ${requestedBy ?? "the owner"}`;
     const agentOverride = Boolean(latest.agentOverride);
     const agent = agentOverride ? latest.agent : (job.agent ?? this.store.getSettings().defaultAgent);
@@ -1011,6 +1017,10 @@ export class Runner extends EventEmitter<RunnerEvents> {
       this.finish(run.id, { status: "failed", error: "Job was deleted", failureKind: "config" });
       return;
     }
+    if (run.mode === "release" && run.requestedBy === "autoRelease" && !this.canAutoRelease(job, run.itemId)) {
+      this.finish(run.id, { status: "failed", error: "Automatic release no longer authorised; review manually", failureKind: "config" });
+      return;
+    }
     if (job.kind === "command" && run.mode === "change") {
       if (!run.baseCommit) {
         this.finish(run.id, { status: "failed", error: "Review the repair plan again before starting" });
@@ -1075,9 +1085,11 @@ export class Runner extends EventEmitter<RunnerEvents> {
     const scratch = job.kind === "command" && run.mode === "ask";
     const tracker = new LiveTracker("prepare", run.mode === "command" ? "Starting command…" : "Preparing workspace…");
     this.live.set(run.id, tracker);
+    let workspace: ReturnType<typeof prepareWorkspace> = null;
     try {
+      workspace = prepareWorkspace(this.store, path.dirname(this.logDir), job, run);
       if (run.mode === "command") {
-        await this.executeCommand(job, run, active, tracker, () => timeoutError, () => Math.round(timer.elapsedAwakeMs()));
+        await this.executeCommand(job, run, active, tracker, workspace, () => timeoutError, () => Math.round(timer.elapsedAwakeMs()));
         return;
       }
       const ask = run.mode === "ask";
@@ -1180,9 +1192,10 @@ export class Runner extends EventEmitter<RunnerEvents> {
           ].sort((a, b) => a.time.localeCompare(b.time)).map((r) => JSON.stringify(r)).join("\n").slice(-MAX_PREVIOUS_OUTPUT),
           alsoOpen: run.followUpOf === null || propose ? this.alsoOpen(run) : [],
         });
-        const sessionArgv = withSession(buildArgv(command, prompt), session.id);
+        const sessionArgv = withSession(buildArgv(command, workspace?.context ? prompt + "\n\n" + workspace.context : prompt), session.id);
         const { argv, protocol } = withLiveStream(sessionArgv);
         const extraEnv: Record<string, string> = {
+          ...workspace?.env,
           PI_JOBS_RESULT_FILE: resultFile,
           ...(job.checkCommand ? { PI_JOBS_CHECK_COMMAND: job.checkCommand } : {}),
           ...(job.setupCommand ? { PI_JOBS_SETUP_COMMAND: job.setupCommand } : {}),
@@ -1216,6 +1229,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
           rmSync(resultFile, { force: true });
         }
         this.store.updateRun(run.id, { exitCode, structuredResult });
+        if (!active.stopReason && exitCode === 0) workspace?.publish(true);
         this.note(run.id, `Agent exited with ${exitCode === null ? "a signal" : `code ${exitCode}`}`);
       }
 
@@ -1470,7 +1484,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
         else await this.removeWorktree(job, worktree).catch(() => undefined);
         worktree = null;
       }
-      const isConfigErr = error instanceof AgentMissingError;
+      const isConfigErr = error instanceof AgentMissingError || error instanceof WorkspaceRunError;
       const failureKind = classifyFailureKind({ error: message, release: run.mode === "release", configError: isConfigErr });
       finishWithAwake(
         { status: "failed", failureKind, error: message.split("\n")[0] ?? message, branch, worktree, baseCommit },
@@ -1484,6 +1498,11 @@ export class Runner extends EventEmitter<RunnerEvents> {
       this.live.delete(run.id);
       if (resultFile) rmSync(resultFile, { force: true });
       timer.clear();
+      try {
+        workspace?.cleanup();
+      } catch {
+        this.note(run.id, "Could not remove report staging directory");
+      }
     }
   }
 
@@ -1496,6 +1515,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     run: Run,
     active: ActiveRun,
     tracker: LiveTracker,
+    workspace: ReturnType<typeof prepareWorkspace>,
     getTimeoutError: () => string | null,
     getAwakeMs: () => number,
   ): Promise<void> {
@@ -1505,7 +1525,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     if (!active.stopReason) {
       this.note(run.id, `Starting command in ${job.repoPath}: ${job.command}`);
       tracker.setPhase("command", "Running command…", "terminal");
-      const env: Record<string, string> = { PI_JOBS_TRIGGER: run.trigger, PI_JOBS_ATTEMPT: String(run.attempt) };
+      const env: Record<string, string> = { ...workspace?.env, PI_JOBS_TRIGGER: run.trigger, PI_JOBS_ATTEMPT: String(run.attempt) };
       // A payload too big for the environment (macOS caps arguments plus environment near 1 MB) goes in a file.
       if (run.payload && Buffer.byteLength(run.payload) <= MAX_PAYLOAD_ENV) env.PI_JOBS_PAYLOAD = run.payload.replaceAll("\0", "");
       else if (run.payload) {
@@ -1516,6 +1536,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       // The directory is shared, unlike a worktree: never sweep processes by working directory.
       exitCode = await this.runProcess(run.id, active, ["/bin/sh", "-c", job.command], job.repoPath, env, { sweepCwd: false, tracker });
       this.store.updateRun(run.id, { exitCode });
+      if (!active.stopReason) workspace?.publish(exitCode === 0);
       this.note(run.id, `Command exited with ${exitCode === null ? "a signal" : `code ${exitCode}`}`);
     }
     const summaryText = this.readSummary(run.id);
@@ -1676,6 +1697,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       if (!options.manual) return running;
       await running.catch(() => undefined);
     }
+    if (workspacePolicy(this.store, given.jobId).archived) throw new ReleaseRefusedError("Archived jobs cannot verify releases");
     const run = this.store.getRun(given.id) ?? given;
     const failed = run.status === "failed" || run.status === "timed_out";
     // A scheduled or repository-triggered check may have waited behind another release.
@@ -1899,7 +1921,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     if (this.stopping) return;
     const targetRepo = directoryKey(repoPath);
     const matches = this.store.pendingReleases().filter((release) => {
-      if (release.id === triggerRunId) return false;
+      if (release.id === triggerRunId || workspacePolicy(this.store, release.jobId).archived) return false;
       const job = this.store.getJob(release.jobId);
       if (!job || directoryKey(job.repoPath) !== targetRepo) return false;
       return Boolean(job.verifyCommand);
@@ -1921,6 +1943,12 @@ export class Runner extends EventEmitter<RunnerEvents> {
     return Number(await git(worktree, ["rev-list", "--count", "HEAD", "--not", upstream, baseCommit]));
   }
 
+  private canAutoRelease(job: Job, itemId: number): boolean {
+    const current = this.store.getJob(job.id);
+    return Boolean(current?.enabled && current.autoRelease && current.updatedAt === job.updatedAt &&
+      !this.store.db.prepare("SELECT 1 FROM workspace_findings WHERE item_id=?").get(itemId));
+  }
+
   /**
    * Releases an item whose run just succeeded with changes, when its job releases automatically and the
    * run earned it: its check passed and its report says the work was implemented or fixed (not a
@@ -1928,7 +1956,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
    */
   private async autoRelease(job: Job, run: Run): Promise<void> {
     if (this.store.batchFor(run.itemId)?.id === run.itemId) return;
-    if (!job.autoRelease || !job.enabled || !job.releaseInstructions) return;
+    if (!job.autoRelease || !job.enabled || !job.releaseInstructions || !this.canAutoRelease(job, run.itemId)) return;
     const blocker = autoReleaseBlocker(job, run);
     if (blocker) {
       const note = `Not released automatically: ${blocker}`;
@@ -2208,6 +2236,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     job: JobInput & { id?: number; webhookToken?: string | null; webhookEnabled?: boolean },
     options: { checkWatch?: boolean; runCheck?: boolean; checkTimeoutMs?: number } = {},
   ): Promise<JobPreflightResult> {
+    if (job.id && workspacePolicy(this.store, job.id).archived) throw new JobPausedError("Archived jobs cannot run preflight");
     const steps: PreflightStep[] = [];
     const warnings: string[] = [];
 

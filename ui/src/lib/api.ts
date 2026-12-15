@@ -379,6 +379,69 @@ export interface Job {
   handoffs?: HandoffRecord[];
 }
 
+export interface ReportSummary {
+  jobId: number;
+  runId: number;
+  title: string;
+  outcome: string;
+  createdAt: string;
+  artifactCount: number;
+  coverageCount: number;
+}
+
+export interface Coverage {
+  feature: string;
+  screen: string;
+  action: string;
+  plane: string;
+  role: string;
+  scenario: string;
+  status: "passed" | "failed" | "partial" | "blocked" | "skipped" | "untested" | "unsupported" | "physical" | "na";
+  reason: string;
+  evidence: string[];
+}
+
+export interface ReportDetail extends ReportSummary {
+  markdown: string;
+  artifacts: string[];
+  coverage: Coverage[];
+}
+
+export interface Finding {
+  id: number;
+  jobId: number;
+  key: string;
+  title: string;
+  detail: string;
+  status: string;
+  firstRunId: number;
+  lastRunId: number;
+  count: number;
+  itemId: number | null;
+  reason: string;
+  evidence: string[];
+}
+
+export type FindingAction = "defer" | "expected" | "physical" | "dismiss" | "reopen" | "merge" | "link" | "prepare";
+
+export interface WorkspaceSettings {
+  enabled: boolean;
+  memory: boolean;
+  projectMemory: "none" | "read" | "sections";
+  projectSections: string[];
+  specification: string;
+  notepad: string;
+}
+
+export interface Workspace extends WorkspaceSettings {
+  revision: string;
+  archived: boolean;
+  configured?: boolean;
+  memoryText: string;
+  reports: ReportSummary[];
+  findings: Finding[];
+}
+
 export interface JobDraft {
   name: string;
   description: string;
@@ -635,18 +698,27 @@ export const tokenStore = {
   clear: () => localStorage.removeItem(TOKEN_KEY),
 };
 
-async function request<T>(method: string, path: string, body?: unknown, token = tokenStore.get()): Promise<T> {
+async function response(method: string, path: string, body?: unknown, token = tokenStore.get(), signal?: AbortSignal) {
   const headers: Record<string, string> = {};
   if (token) headers.authorization = `Bearer ${token}`;
   if (method !== "GET") headers["content-type"] = "application/json";
   const res = await fetch(apiUrl(path), {
     method,
     headers,
+    signal,
     body: method === "GET" ? undefined : JSON.stringify(body ?? {}),
   });
+  if (!res.ok) {
+    if (res.status === 401) window.dispatchEvent(new Event(AUTH_REQUIRED_EVENT));
+    const data = await res.json().catch(() => ({}));
+    throw new ApiError(res.status, data.error ?? `Request failed (${res.status})`, data.fields);
+  }
+  return res;
+}
+
+async function request<T>(method: string, path: string, body?: unknown, token?: string | null): Promise<T> {
+  const res = await response(method, path, body, token);
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401) window.dispatchEvent(new Event(AUTH_REQUIRED_EVENT));
-  if (!res.ok) throw new ApiError(res.status, data.error ?? `Request failed (${res.status})`, data.fields);
   if (method !== "GET") window.dispatchEvent(new Event(CHANGED_EVENT));
   return data as T;
 }
@@ -679,14 +751,32 @@ export const api = {
   createJob: (draft: JobDraft) => request<Job>("POST", "/api/jobs", draft),
   updateJob: (id: number, draft: JobDraft) => request<Job>("PUT", `/api/jobs/${id}`, draft),
   /** Changes only the given fields. */
-  patchJob: (id: number, changes: Partial<Omit<JobDraft, "folder">> & { folder?: string | null }) => request<Job>("PATCH", `/api/jobs/${id}`, changes),
+  patchJob: (id: number, changes: Partial<Omit<JobDraft, "folder">> & { folder?: string | null; reviewWorkspace?: boolean }) => request<Job>("PATCH", `/api/jobs/${id}`, changes),
   /** Moves one or more jobs to folders (or null to unfile) in one atomic update. */
   organizeJobs: (moves: { jobId: number; folder: string | null }[]) =>
     request<{ changed: number; jobs: Job[] }>("POST", "/api/jobs/organize", { moves }),
   /** Renames, merges, or removes (`to: null`) a job folder across all jobs in it. */
   renameFolder: (from: string, to: string | null) =>
     request<{ changed: number; jobs: Job[] }>("POST", "/api/jobs/folders/rename", { from, to }),
-  deleteJob: (id: number) => request<{ ok: true }>("DELETE", `/api/jobs/${id}`),
+  deleteJob: (id: number, workspace?: "delete") => request<{ ok: true }>("DELETE", `/api/jobs/${id}${workspace ? "?workspace=delete" : ""}`),
+  workspace: (id: number) => request<Workspace>("GET", `/api/jobs/${id}/workspace`),
+  saveWorkspace: (id: number, revision: string, changes: Partial<WorkspaceSettings>) =>
+    request<Workspace>("PATCH", `/api/jobs/${id}/workspace`, { revision, ...changes }),
+  archiveWorkspace: (id: number, revision: string) => request<Workspace>("POST", `/api/jobs/${id}/workspace/archive`, { revision }),
+  cloneWorkspace: (id: number, revision: string, name: string) => request<{ id: number }>("POST", `/api/jobs/${id}/workspace/clone`, { revision, name }),
+  exportWorkspace: async (id: number) => (await response("GET", `/api/jobs/${id}/workspace/export`)).blob(),
+  runWithoutMemory: (id: number) => request<{ id: number }>("POST", `/api/jobs/${id}/workspace/run`, { withoutMemory: true }),
+  report: (id: number, runId: number) => request<ReportDetail>("GET", `/api/jobs/${id}/workspace/reports/${runId}`),
+  artifact: async (id: number, runId: number, name: string, signal: AbortSignal) => {
+    const path = `/api/jobs/${id}/workspace/reports/${runId}/artifact?name=${encodeURIComponent(name)}`;
+    return (await response("GET", path, undefined, undefined, signal)).blob();
+  },
+  findings: () => request<Finding[]>("GET", "/api/workspace/findings"),
+  prepareFinding: (f: Finding, reason: string, target: Job) => request<{itemId: number}>("POST",
+    `/api/jobs/${f.jobId}/workspace/findings/${f.id}`,
+    { action: "prepare", reason, lastRunId: f.lastRunId, targetId: target.id, targetRevision: target.updatedAt }),
+  decideFinding: (finding: Finding, action: FindingAction, reason: string, targetId?: number) =>
+    request<{ ok: true }>("POST", `/api/jobs/${finding.jobId}/workspace/findings/${finding.id}`, { action, reason, targetId, lastRunId: finding.lastRunId }),
   runJob: (id: number, options?: { payload?: string; allowEmptyPayload?: boolean; agent?: AgentId }) =>
     request<Run>("POST", `/api/jobs/${id}/run`, options ?? {}),
   checkWatch: (id: number) => request<WatchResult>("POST", `/api/jobs/${id}/watch`),

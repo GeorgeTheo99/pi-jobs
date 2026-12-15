@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { createApp } from "../src/app.ts";
+import { planAction, applyAction } from "../src/actions.ts";
 import { ChatRunner } from "../src/chat.ts";
 import { loadConfig } from "../src/config.ts";
 import { Scheduler } from "../src/scheduler.ts";
@@ -148,6 +149,115 @@ test("command diagnosis uses scratch space and only an explicit retry repeats th
   assert.equal(retry.payload, root.payload);
   assert.equal(retry.itemId, root.itemId);
   await waitForFinish(app.runner, retry.id);
+});
+
+test("workspace ownership, stale edits, reviewed feedback, clone, archive and deletion", async (t) => {
+  const { store, jobInput, call, root, chats } = await startApp(t);
+  const job = store.createJob(jobInput(), null);
+  const url = `/api/jobs/${job.id}/workspace`;
+  const initial = (await call("GET", url)).json;
+  assert.equal(initial.enabled, false);
+  assert.equal(existsSync(path.join(root, "state", "workspaces")), false);
+  const patch = { enabled: true, revision: initial.revision, projectMemory: "sections", projectSections: ["Setup"],
+    notepad: "Private note", specification: "Test the tablet" };
+  const saved = await call("PATCH", url, patch);
+  assert.equal(saved.status, 200);
+  assert.equal((await call("PATCH", url, patch)).status, 409);
+  assert.equal((await call("PATCH", url, { revision: saved.json.revision, memoryText: "forged" })).status, 400);
+  assert.equal((await call("GET", url, undefined, { authorization: "" })).status, 401);
+  chats.authenticateTurn = () => ({ chatId: 1, turnId: 1, readOnly: true });
+  assert.equal((await call("GET", url, undefined, { authorization: "Bearer ephemeral" })).status, 403);
+  assert.doesNotMatch(JSON.stringify((await call("GET", "/api/jobs")).json), /Private note/);
+  const action = planAction({type: "append_requirement", jobId: job.id, text: "Also narrow phones"}, store);
+  assert.equal(action.risky, true);
+  const apply = () => applyAction(action, store, async ({method, path, body}) => (await call(method, path, body)).json);
+  assert.equal((await apply()).action.status, "applied");
+  assert.equal((await apply()).action.status, "failed");
+  const updated = (await call("GET", url + "/export")).json;
+  assert.match(updated.specification, /Also narrow phones/);
+  assert.equal(updated.revisions.length, 2);
+  const cloned = (await call("POST", url + "/clone", { revision: updated.revision, name: "New responsibility" })).json;
+  const copy = (await call("GET", `/api/jobs/${cloned.id}/workspace`)).json;
+  assert.equal(copy.specification, updated.specification);
+  assert.equal(copy.projectMemory, "none");
+  assert.equal(copy.notepad, "");
+  assert.equal(store.getJob(cloned.id)?.enabled, false);
+  assert.equal((await call("POST", url + "/archive", { revision: updated.revision })).json.archived, true);
+  assert.equal((await call("POST", `/api/jobs/${job.id}/run`, {})).status, 409);
+  assert.equal((await call("POST", `/api/jobs/${job.id}/preflight`, {})).status, 409);
+  assert.equal((await call("DELETE", `/api/jobs/${job.id}`, {})).status, 409);
+  assert.equal((await call("DELETE", `/api/jobs/${job.id}?workspace=delete`, {})).status, 200);
+  assert.equal(existsSync(path.join(root, "state", "workspaces", String(job.id))), false);
+});
+
+test("an opted-in command publishes a report, not a failed execution, and new runs do not clear findings", async (t) => {
+  const { store, jobInput, call, runner, root } = await startApp(t);
+  const manifest = { schemaVersion: 1, title: "Check", report: "report.md", outcome: "issues", artifacts: ["check.txt"],
+    findings: [{key: "example", title: "Investigate", detail: "Observed", evidence: ["check.txt"]}], verified: [] };
+  const command = `set -eu
+    test "$PI_JOBS_MEMORY" = off
+    test "$PI_JOBS_PROJECT_MEMORY" = none
+    cd "$PI_JOBS_OUTPUT_DIR"
+    printf "summary" > report.md
+    printf "evidence" > check.txt
+    printf '%s' '${JSON.stringify(manifest)}' > manifest.json`;
+  const job = store.createJob(jobInput({kind:"command",baseRef:"",prompt:"",command}), null);
+  const url = `/api/jobs/${job.id}/workspace`;
+  const revision = (await call("GET", url)).json.revision;
+  assert.equal((await call("PATCH",url,{revision,enabled:true,projectMemory:"read"})).status,200);
+  const run = async () => {
+    const finished = new Promise<Run>(resolve => runner.once("finished", resolve));
+    const {status, json} = await call("POST",url+"/run",{withoutMemory:true});
+    assert.equal(status,200);
+    const result = await finished;
+    assert.equal(result.status, "succeeded", result.error ?? "");
+    return json.id as number;
+  };
+  const id = await run();
+  const report = url + "/reports/" + id;
+  assert.equal((await call("GET",report)).json.markdown,"summary");
+  assert.equal((await call("GET",report+"/artifact?name=check.txt")).json,"evidence");
+  assert.equal((await call("GET",report+"/artifact?name=../memory.md")).status,404);
+  await run();
+  const findings = (await call("GET","/api/workspace/findings")).json;
+  assert.equal(findings.length,1);
+  assert.equal(findings[0].count,2);
+  const decision = url + "/findings/" + findings[0].id;
+  const target = store.createJob(jobInput({approveRuns:true}), null);
+  const request = { action:"prepare", targetId:target.id, targetRevision:target.updatedAt,
+    lastRunId:findings[0].lastRunId, reason:"Check upgrade behaviour" };
+  assert.equal((await call("POST", decision, {...request, lastRunId:id})).status,409);
+  const referral = await call("POST", decision, request);
+  assert.equal(referral.status,200);
+  const pending = store.getRun(referral.json.itemId);
+  assert.equal(pending?.status,"awaiting_approval");
+  assert.deepEqual(JSON.parse(pending!.payload!),{finding:findings[0].id,ownerRequest:request.reason});
+  assert.equal((await call("POST", decision, request)).status,409);
+  assert.equal((await call("POST", report+"/pin", {pinned:true})).json.pinned,true);
+  assert.equal((await call("POST",url+"/findings/"+findings[0].id,{action:"defer",reason:"physical check"})).status,200);
+  assert.deepEqual((await call("GET","/api/workspace/findings")).json,[]);
+  writeFileSync(path.join(root,"state","workspaces",String(job.id),"specification.md"),"unauthorised change");
+  const next = runner.trigger(job, "manual", null, {pump:false});
+  assert.ok("run" in next);
+  const done = waitForFinish(runner,next.run.id);
+  runner.pump();
+  assert.match((await done).error ?? "",/approved revision/);
+});
+
+test("disabling a configured command keeps a memory boundary and never silently selects standalone mode", async (t) => {
+  const { store, jobInput, call, runner } = await startApp(t);
+  const command = 'test "${PI_JOBS_WORKSPACE+set}" = set && test "$PI_JOBS_MEMORY:$PI_JOBS_PROJECT_MEMORY" = off:none && test -z "${PI_JOBS_OUTPUT_DIR-}"';
+  const job = store.createJob(jobInput({ kind: "command", baseRef: "", prompt: "", command }), null);
+  const url = `/api/jobs/${job.id}/workspace`;
+  for (const enabled of [true, false]) {
+    const { revision } = (await call("GET", url)).json;
+    assert.equal((await call("PATCH", url, { revision, enabled, projectMemory: "read" })).status, 200);
+  }
+  const result = runner.trigger(job, "manual", null, { pump: false });
+  assert.ok("run" in result);
+  const done = waitForFinish(runner, result.run.id);
+  runner.pump();
+  assert.equal((await done).status, "succeeded");
 });
 
 async function startApp(t: TestContext) {

@@ -3,6 +3,7 @@ import { useEffect, useId, useMemo, useState, type FormEvent, type ReactNode } f
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { HandoffDialog, JobHandoffs } from "@/components/Handoff";
 import { ItemList } from "@/components/Items";
+import { JobViews } from "@/components/JobViews";
 import { RelatedChats } from "@/components/RelatedChats";
 import { SideChat } from "@/components/SideChat";
 import { useSideChat } from "@/lib/useSideChat";
@@ -18,6 +19,7 @@ import {
   apiUrl,
   jobToDraft,
   type AgentId,
+  type Finding,
   type Job,
   type JobDraft,
   type JobPreflightResult,
@@ -90,6 +92,7 @@ export function JobPage() {
 function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; initialFolder?: string; onSaved: (job: Job) => void }) {
   const navigate = useNavigate();
   const panel = useSideChat();
+  const [finding, setFinding] = useState<Finding>();
   const folderListId = useId();
   const [draft, setDraft] = useState<JobDraft>(() => (job ? jobToDraft(job) : { ...EMPTY_DRAFT, folder: initialFolder }));
   const [fields, setFields] = useState<Record<string, string>>({});
@@ -156,7 +159,11 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
             }
           : { ...draft, command: "", proposeBeforeApproval: draft.approveRuns && draft.proposeBeforeApproval };
       delete changes.enabled;
-      const saved = job ? await api.patchJob(job.id, changes) : await api.createJob({ ...draft, ...changes });
+      const saved = job ? await api.patchJob(job.id, changes).catch((error: unknown) => {
+        if (!(error instanceof ApiError && error.status === 409 && error.message.includes("reviewWorkspace"))) throw error;
+        if (!window.confirm("Keep this job’s private memory, specification and history for the changed task? Cancel and clone for a different responsibility.")) throw error;
+        return api.patchJob(job.id, { ...changes, reviewWorkspace: true });
+      }) : await api.createJob({ ...draft, ...changes });
       onSaved(saved);
       setSavedAt(Date.now());
       if (job) setEditing(false);
@@ -227,7 +234,13 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
   const remove = async () => {
     if (!job || !window.confirm(`Delete "${job.name}" and its run history?${job.kind === "command" ? "" : " Branches it created stay in the repo."}`)) return;
     try {
-      await api.deleteJob(job.id);
+      try {
+        await api.deleteJob(job.id);
+      } catch (err) {
+        if (!(err instanceof ApiError && err.status === 409 && /workspace/i.test(err.message))) throw err;
+        if (!window.confirm(`Permanently delete “${job.name}”, including its workspace, private notes, reports, findings and evidence? This cannot be undone.`)) return;
+        await api.deleteJob(job.id, "delete");
+      }
       navigate("/jobs");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -299,7 +312,7 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
                     <Terminal aria-hidden className="size-3.5" />
                     Prompt &amp; Pi handoff
                   </button>
-                  <button type="button" className="btn btn-ghost" onClick={() => panel.setChatId(null)}>
+                  <button type="button" className="btn btn-ghost" onClick={() => { setFinding(undefined); panel.setChatId(null); }}>
                     <MessagesSquare aria-hidden className="size-3.5" />
                     New chat
                   </button>
@@ -374,7 +387,7 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
 
       <div className="grid gap-8">
         {job && !editing && (
-          <>
+          <JobViews job={job} investigate={(f) => { setFinding(f); panel.setChatId(null); }}>
             {job.chats && job.chats.length > 0 && (
               <details className="min-w-0 border-y border-steel/30">
                 <summary className="cursor-pointer py-3 text-[13px] font-semibold text-bone hover:text-amber">
@@ -385,7 +398,7 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
             )}
             <JobOverview job={job} />
             <JobItems job={job} />
-          </>
+          </JobViews>
         )}
         {editing && (
           <form onSubmit={(e) => void submit(e)} className="grid max-w-[760px] gap-7" noValidate>
@@ -815,7 +828,7 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
         )}
         {job && job.handoffs && job.handoffs.length > 0 && <JobHandoffs handoffs={job.handoffs} />}
         {job && !editing && panel.chatId !== undefined && (
-          <SideChat key={panel.chatId ?? "new"} scope={{ jobId: job.id }} suggestedDir={job.repoPath} chatId={panel.chatId}
+          <SideChat key={panel.chatId ?? `new:${finding?.id ?? ""}`} scope={{ jobId: job.id }} suggestedDir={job.repoPath} chatId={panel.chatId} finding={finding}
             setChatId={panel.setChatId} onClose={panel.onClose}
             onItemsChanged={() => void api.job(job.id).then((fresh) => {
               onSaved(fresh);

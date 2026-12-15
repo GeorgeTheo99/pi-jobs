@@ -1,0 +1,13 @@
+{
+  "name": "Pi memory maintenance",
+  "description": "Read-only check of explicitly selected memories. No model, pruning, or automatic changes.",
+  "kind": "command",
+  "repoPath": "/absolute/path/to/pi-jobs",
+  "command": "node src/memory-maintenance.ts --reviewer /absolute/path/to/pi-shared/bin/pi-memory-review --job REPLACE_WITH_AUTHORISED_JOB_ID",
+  "enabled": false,
+  "schedule": "0 8 * * 1",
+  "catchUp": false,
+  "approveRuns": true,
+  "timeoutMinutes": 5,
+  "retries": 0
+}

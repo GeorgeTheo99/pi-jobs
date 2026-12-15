@@ -7,6 +7,7 @@ import { baseBranch, directoryKey } from "./git.ts";
 import { MAX_BULK_ITEMS, closableWork, itemHeadCommit, reverifyTarget } from "./items.ts";
 import { parseVerdict, summarizePayload } from "./report.ts";
 import { cronError } from "./scheduler.ts";
+import { approvedBrief, workspacePolicy } from "./workspace.ts";
 import { DEFAULT_RETRIES, MAX_RETRIES, NON_WORK_MODES, RELEASE_MODES, type Chat, type ChatAction, type Job, type Run, type Settings, type Store } from "./store.ts";
 import { MAX_INSTRUCTIONS, normalizeFolder } from "./validate.ts";
 
@@ -553,6 +554,31 @@ const DEFINITIONS: Record<string, Definition> = {
       }
       return { text: `Created job #${job.id} "${job.name}"`, jobId: job.id };
     },
+  },
+  append_requirement: {
+    help: 'append_requirement {"jobId", "text"}: propose adding a standing acceptance criterion for an enabled workspace. Never for commands, permissions, or one-off requests. Unsupported capabilities are requests, not implemented checks.',
+    plan(args, store) {
+      const job = findJob(args, store);
+      const policy = workspacePolicy(store, job.id);
+      if (!policy.enabled || policy.archived) throw new ActionError("Enable this job's workspace first");
+      const brief = approvedBrief(store, job.id);
+      const text = args.text;
+      if (typeof text !== "string" || !text.trim() || text.includes("\0") || Buffer.byteLength(text) > 4000 ||
+        Buffer.byteLength(brief + "\n\n" + text) > 32768) throw new ActionError("Use a shorter plain-text requirement");
+      return {
+        title: `Add standing requirement to ${label(job)}`,
+        changes: [{ field: "Append to specification", before: null, after: text.trim() }],
+        risky: true,
+        basis: createHash("sha256").update(JSON.stringify([job.updatedAt, policy, brief])).digest("hex"),
+      };
+    },
+    request(args, store) {
+      const job = findJob(args, store);
+      return { method: "POST", path: `/api/jobs/${job.id}/workspace/requirement`, body: {
+        text: args.text, brief: approvedBrief(store, job.id),
+      } };
+    },
+    outcome: (_response, args) => ({ text: "Added to standing requirements", jobId: Number(args.jobId) }),
   },
   update_job: {
     help: `update_job {"jobId", "changes": {job fields}}: change a job; only the given fields change. Pause with {"enabled": false}.`,

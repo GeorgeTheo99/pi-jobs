@@ -22,16 +22,19 @@ function Brand() {
   );
 }
 
-/** How many items wait on the owner (to approve, decide on, review, or fix after a failure); the tab title shows it too. */
-function useWaitingCount(): number {
+/** Count findings separately: they can outlive every waiting run. Share one poll with the Inbox. */
+function useWaiting() {
   const { data, refresh } = usePoll(() => api.items({ waiting: true, limit: 200 }), 5000);
   useRefreshOnChange(refresh);
-  const count = data?.length ?? 0;
+  const findings = usePoll(api.findings, 5000);
+  const count = (data?.length ?? 0) + (findings.data?.length ?? 0);
   useEffect(() => {
     document.title = count > 0 ? `(${count}) pi-jobs` : "pi-jobs";
   }, [count]);
-  return count;
+  return { count, findings };
 }
+
+export type InboxContext = ReturnType<typeof useWaiting>["findings"];
 
 function Badge({ count }: { count: number }) {
   if (count === 0) return null;
@@ -43,7 +46,7 @@ function Badge({ count }: { count: number }) {
 }
 
 export function Layout() {
-  const waiting = useWaitingCount();
+  const { count: waiting, findings } = useWaiting();
   const lastChatId = useLastChatId();
   const { pathname } = useLocation();
   const inChats = pathname === "/chats" || pathname.startsWith("/chats/");
@@ -126,7 +129,7 @@ export function Layout() {
       {/* The page's side panel portals into the dock, so the page itself can be inert under a dialog. */}
       <DockContext value={dock}>
         <main inert={over} className="mx-auto w-full max-w-[1040px] px-4 pt-5 pb-[calc(88px+var(--safe-bottom))] sm:px-8 md:pt-9 md:pb-12">
-          <Outlet />
+          <Outlet context={findings} />
         </main>
       </DockContext>
 

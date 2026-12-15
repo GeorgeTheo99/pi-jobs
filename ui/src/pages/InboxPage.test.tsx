@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { Layout } from "@/components/Layout";
-import type { ItemData, ItemState, Run } from "@/lib/api";
+import type { Finding, ItemData, ItemState, Run } from "@/lib/api";
 import { InboxPage } from "./InboxPage";
 
 const run = (overrides: Partial<Run>): Run => ({
@@ -63,6 +63,7 @@ function serve(wide: boolean, stored: Record<string, string> = {}) {
       item(6, "failed"),
       item(8, "decision", { jobId: 2, mode: "change", status: "succeeded", error: null, summaryHeadline: "Adopt the new model?" }),
     ],
+    findings: [] as Finding[],
     posts: [] as { path: string; body: Record<string, unknown> }[],
     storage: new Map(Object.entries(stored)),
     latestChat: null as Record<string, unknown> | null,
@@ -83,6 +84,11 @@ function serve(wide: boolean, stored: Record<string, string> = {}) {
       if (init.method !== "GET") state.posts.push({ path: pathname, body });
       if (pathname === "/api/health") return json({ ok: true, apiVersion: 1, version: "0.12.0", settlesInMs: 0 });
       if (pathname === "/api/jobs") return json(jobs);
+      if (pathname === "/api/workspace/findings") return json(state.findings);
+      if (pathname === "/api/jobs/1/workspace/findings/3") {
+        state.findings = [];
+        return json({ ok: true });
+      }
       if (pathname === "/api/items") return json(searchParams.get("waiting") ? state.items.filter((i) => i.state !== "closed") : state.items);
       if (pathname === "/api/items/handoff-prompt") {
         return json({ kind: "triage", cwd: "/repo", cwdKind: "repo", prompt: "Read-only triage", defaultAgent: body.agent || "pi", tmuxAvailable: true, tmuxSession: "0", windowName: "triage" });
@@ -166,6 +172,31 @@ const renderInbox = () =>
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+test("findings wait independently of items and open a job chat without sending or starting work", async () => {
+  const server = serve(false);
+  server.items = [];
+  server.findings = [{
+    id: 3, jobId: 1, key: "sync:menu", title: "Menu did not open", detail: "Timed out", status: "open",
+    firstRunId: 7, lastRunId: 9, count: 2, itemId: null, reason: "", evidence: [],
+  }];
+  renderInbox();
+  fireEvent.click(await screen.findByText("Menu did not open"));
+  expect(screen.getByRole("heading", { name: /Waiting for you.*1/ })).toBeTruthy();
+  expect(document.title).toBe("(1) pi-jobs");
+  expect(screen.queryByText("Nothing in the inbox")).toBeNull();
+  expect(screen.getByText("Report #9").getAttribute("href")).toBe("/jobs/1?view=reports&run=9");
+  fireEvent.click(screen.getByText("Investigate in chat"));
+  expect(await screen.findByText("Ask about job #1")).toBeTruthy();
+  expect(screen.getByText(/Investigate finding #3/)).toBeTruthy();
+  expect(server.posts).toEqual([]);
+  fireEvent.click(screen.getByLabelText("Close chat"));
+  fireEvent.change(screen.getByLabelText("Decision for finding #3"), { target: { value: "expected" } });
+  fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "Not available offline" } });
+  fireEvent.click(screen.getByRole("button", { name: "Mark as expected" }));
+  await screen.findByText("Nothing in the inbox");
+  expect(server.posts).toEqual([{ path: "/api/jobs/1/workspace/findings/3", body: { action: "expected", reason: "Not available offline", lastRunId: 9 } }]);
 });
 
 test("pending releases stay visible apart from Recent, with outstanding deliveries and check status", async () => {

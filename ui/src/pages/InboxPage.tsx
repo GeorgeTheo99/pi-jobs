@@ -1,12 +1,14 @@
 import { AlertTriangle, Check, ChevronDown, Inbox, Layers, MessagesSquare, Moon, Play, RefreshCw, Terminal } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useOutletContext } from "react-router-dom";
+import { Findings } from "@/components/Findings";
+import type { InboxContext } from "@/components/Layout";
 import { AgentSelect } from "@/components/AgentSelect";
 import { HandoffDialog, ReturnToJobs, type HandoffTarget } from "@/components/Handoff";
 import { SideChat } from "@/components/SideChat";
 import { FailingCard, ItemList, TriageCard, WaitingCard, type Selection } from "@/components/Items";
 import { ErrorNote, PageHeader, Skeleton } from "@/components/ui";
-import { agentLabel, api, isReleaseMode, type AgentId, type ChatIntent, type Job } from "@/lib/api";
+import { agentLabel, api, isReleaseMode, type AgentId, type ChatIntent, type Finding, type Job } from "@/lib/api";
 import { setCachedChat } from "@/lib/chatState";
 import { relativeTime, repoName } from "@/lib/format";
 import { foldPastFailures, groupWaiting, isGroup, itemsOfRuns, sortWaiting, suggestedQuestions, withPi } from "@/lib/inbox";
@@ -29,6 +31,10 @@ const normalizeBaseBranch = (baseRef: string | undefined) =>
 export function InboxPage() {
   const navigate = useNavigate();
   const { items, jobs, jobList, error, refresh } = useItems();
+  const findings = useOutletContext<InboxContext>();
+  const actionable = findings.data ?? [];
+  const [investigation, setInvestigation] = useState<{ finding: Finding; chatId: number | null } | null>(null);
+  const closeInvestigation = useCallback(() => setInvestigation(null), []);
   const [checking, setChecking] = useState(false);
   const [checkNote, setCheckNote] = useState<string | null>(null);
   const [checkError, setCheckError] = useState<Error | null>(null);
@@ -88,6 +94,8 @@ export function InboxPage() {
 
   const pick = (states: readonly ItemState[]) => items?.filter((item) => states.includes(item.state)) ?? [];
   const waiting = useMemo(() => sortWaiting(items?.filter((item) => WAITING_STATES.includes(item.state)) ?? []), [items]);
+  const waitingCount = waiting.length + actionable.length;
+  const loading = items === null || (findings.data === null && !findings.error);
   const approvals = waiting.filter((item) => item.state === "approval");
   const startable = approvals.filter((item) => !withPi(item) && jobs.get(item.root.jobId)?.enabled !== false);
   const selected = useMemo(() => new Set(waiting.filter((item) => ticked.has(item.id)).map((item) => item.id)), [waiting, ticked]);
@@ -311,6 +319,7 @@ export function InboxPage() {
         ...(selectedAgent ? { agent: selectedAgent } : {}),
       });
       setCachedChat(created);
+      setInvestigation(null);
       chat.setChatId(created.id);
       chat.setOpen(true);
       setCommandText("");
@@ -338,7 +347,7 @@ export function InboxPage() {
                 Pending releases ({pending.length})
               </a>
             )}
-            <button type="button" className="btn btn-ghost" aria-expanded={chat.open} onClick={() => chat.setOpen(!chat.open)}>
+            <button type="button" className="btn btn-ghost" aria-expanded={chat.open} onClick={() => { setInvestigation(null); chat.setOpen(!chat.open); }}>
               <MessagesSquare aria-hidden className="size-3.5" />
               {chat.open ? "Hide chat" : chat.chatId ? "Resume chat" : "Inbox chat"}
             </button>
@@ -353,6 +362,7 @@ export function InboxPage() {
       />
       <div className="grid gap-8">
         <ErrorNote error={checkError ?? bulkError ?? error} />
+        {findings.error && <ErrorNote error={`Could not load findings: ${findings.error.message}`} />}
         {settlesInSec > 0 && (
           <div role="status" className="flex items-center gap-2.5 rounded-[10px] border border-amber/40 bg-amber/10 px-3.5 py-2.5 text-[13px] text-amber">
             <Moon aria-hidden className="size-4 shrink-0" />
@@ -400,16 +410,16 @@ export function InboxPage() {
             </Link>
           </p>
         )}
-        {items === null ? (
+        {loading && !waitingCount ? (
           <Skeleton rows={4} />
-        ) : items.length === 0 ? (
-          <Empty />
+        ) : !items?.length && !actionable.length ? (
+          !findings.error && <Empty />
         ) : (
           <>
-            {waiting.length > 0 ? (
+            {waitingCount > 0 ? (
               <Section
                 title="Waiting for you"
-                count={waiting.length}
+                count={waitingCount}
                 aside={
                   <div className="flex flex-wrap gap-2">
                     {repoQuickFilters.map((group) => {
@@ -432,13 +442,15 @@ export function InboxPage() {
                         className="btn btn-ghost btn-sm"
                         onClick={() => selection.select(waiting, selected.size < waiting.length)}
                       >
-                        {selected.size < waiting.length ? "Select all" : "Select none"}
+                        {selected.size === waiting.length ? "Select none" : actionable.length ? "Select all items" : "Select all"}
                       </button>
                     )}
                   </div>
                 }
               >
-                <ul className="@container grid gap-2">
+                {actionable.length > 0 && <Findings findings={actionable} jobs={jobs} refresh={findings.refresh}
+                  investigate={(finding) => { closeChat(); setInvestigation({ finding, chatId: null }); }} />}
+                <ul className="@container grid gap-2 empty:hidden">
                   {groupWaiting(waiting).map((entry) =>
                     isGroup(entry) && entry.kind === "triage" ? (
                       <TriageCard key={entry.sessionId} group={entry} jobs={jobs} selection={selection} onChanged={() => void refresh()} />
@@ -670,7 +682,7 @@ export function InboxPage() {
                 )}
               </Section>
             ) : (
-              <p className="-mt-2 text-[14px] text-fog">Nothing needs you right now.</p>
+              !findings.error && <p className="-mt-2 text-[14px] text-fog">Nothing needs you right now.</p>
             )}
             {running.length > 0 && <ItemSection title="In progress" items={running} jobs={jobs} />}
             {pending.length > 0 && (
@@ -711,6 +723,10 @@ export function InboxPage() {
           }}
         />
       )}
+      {investigation && <SideChat key={`finding-${investigation.finding.id}`} scope={{ jobId: investigation.finding.jobId }}
+        finding={investigation.finding} chatId={investigation.chatId} onClose={closeInvestigation}
+        setChatId={(chatId) => setInvestigation((current) => current && { ...current, chatId })}
+        onItemsChanged={() => void refresh()} />}
       {chat.open && (
         <SideChat
           chatId={chat.chatId}

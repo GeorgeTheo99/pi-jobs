@@ -17,6 +17,7 @@ import { createContext, type Route } from "./routes/context.ts";
 import { handoffRoutes } from "./routes/handoffs.ts";
 import { jobRoutes } from "./routes/jobs.ts";
 import { runRoutes } from "./routes/runs.ts";
+import { ArtifactResponse, workspaceRoutes } from "./routes/workspaces.ts";
 
 export { API_VERSION } from "./routes/admin.ts";
 
@@ -87,7 +88,7 @@ export function createApp(deps: AppDeps) {
     });
   const ctx = createContext({ ...deps, handoffs }, (deps.env ?? process.env).PATH ?? "");
   const { sessions } = ctx;
-  const routes: Route[] = [...adminRoutes(ctx), ...jobRoutes(ctx), ...runRoutes(ctx), ...chatRoutes(ctx), ...handoffRoutes(ctx)];
+  const routes: Route[] = [...adminRoutes(ctx), ...workspaceRoutes(ctx), ...jobRoutes(ctx), ...runRoutes(ctx), ...chatRoutes(ctx), ...handoffRoutes(ctx)];
 
   /**
    * A chat action's API call, made in-process through the same routes (and so the same validation and
@@ -129,6 +130,8 @@ export function createApp(deps: AppDeps) {
         if (!chatTurn) throw new HttpError(401, "Sign in with an API token");
         if (
           pathname.startsWith("/api/update") ||
+          pathname.startsWith("/api/workspace/") ||
+          /^\/api\/jobs\/\d+\/workspace(?:\/|$)/.test(pathname) ||
           pathname === "/api/tokens" ||
           pathname.startsWith("/api/tokens/") ||
           /^\/api\/jobs\/\d+\/webhook-token$/.test(pathname) ||
@@ -207,6 +210,15 @@ export function createApp(deps: AppDeps) {
       if (!route) throw new HttpError(405, "Method not allowed");
       const params = route[1].exec(url.pathname)!.slice(1);
       const result = await route[2](req, params, url);
+      if (result instanceof ArtifactResponse) {
+        res.writeHead(200, {
+          "content-type": result.type, "cache-control": "private, no-store",
+          "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; sandbox",
+          "content-disposition": result.type.startsWith("image/") ? "inline" : "attachment",
+        });
+        res.end(result.data);
+        return;
+      }
       const created = req.method === "POST" && (url.pathname === "/api/jobs" || url.pathname === "/api/tokens");
       const status = url.pathname.startsWith("/api/hooks/") ? 202 : created ? 201 : 200;
       sendJson(res, status, ctx.chatSessions.has(req) ? redactWebhookSecrets(result) : result);
