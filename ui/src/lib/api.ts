@@ -26,6 +26,7 @@ export interface ReleasePreview {
 /** A chat connected to a job or item (started from it, or applied actions touching it). */
 export interface RelatedChat {
   viaChatId?: number;
+  linkedRunIds?: number[];
   id: number;
   title: string;
   updatedAt: string;
@@ -473,6 +474,7 @@ export interface Chat {
 }
 
 export interface ChatWithTurns extends Chat {
+  origin?: { chatId: number; runId: number | null; jobId: number | null };
   /** Where the agent works while no folder is granted: the chat's own scratch folder (`~`-abbreviated). */
   scratchDir: string;
   turns: ChatTurn[];

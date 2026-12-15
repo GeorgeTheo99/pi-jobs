@@ -324,7 +324,7 @@ export function chatRoutes(ctx: AppContext): Route[] {
       const live = turn.status === "running" ? chats.liveStatus(turn.id) : null;
       return live ? { ...turn, live } : turn;
     });
-    return { ...chat, scratchDir: tildePath(chats.chatDir(chat.id)), busy: chats.isBusy(chat.id), turns };
+    return { ...chat, origin: store.chatOrigin(chat.id), scratchDir: tildePath(chats.chatDir(chat.id)), busy: chats.isBusy(chat.id), turns };
   }
 
   function chatMessage(body: Record<string, unknown>): string {

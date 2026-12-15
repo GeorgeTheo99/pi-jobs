@@ -105,11 +105,14 @@ test("item chats follow applied child sessions beyond recent-chat limits, once p
   const related = store.chatsForItem(run.itemId);
   assert.equal(related.length, newer.length + 3);
   assert.deepEqual(related.filter(({ id }) => !newer.includes(id)).sort((a, b) => a.id - b.id), [
-    { id: parent, title: "Same title", updatedAt: store.getChat(parent)!.updatedAt, actions: [] },
+    { id: parent, linkedRunIds: [followUp.id], title: "Same title", updatedAt: store.getChat(parent)!.updatedAt, actions: [] },
     { id: child, title: "Same title", updatedAt: store.getChat(child)!.updatedAt, actions: [], viaChatId: parent },
     { id: grandchild, title: "Same title", updatedAt: store.getChat(grandchild)!.updatedAt, actions: [], viaChatId: child },
   ]);
   assert.deepEqual(store.chatsForItem(run.itemId, 1).map((c) => c.id), [newer.at(-1)]);
+  assert.deepEqual(store.chatsForJob(run.jobId), related);
+  assert.deepEqual(store.chatOrigin(child), { chatId: parent, runId: followUp.id, jobId: null });
+  assert.equal(store.chatOrigin(unrelated), undefined);
   assert.deepEqual(store.itemRuns(run.itemId), [run, followUp], "a chat report isn't a tracked release");
 });
 
@@ -135,6 +138,10 @@ test("shared selections, source chats, action-only links and ambiguous children 
   const related = store.chatsForItem(run.itemId);
   assert.deepEqual(related.map((c) => c.id).sort((a, b) => a - b), [selection, inbox, source, actionOnly, parent, ambiguous, mixed]);
   assert.ok(related.every((c) => c.viaChatId === undefined));
+  assert.equal(store.chatOrigin(ambiguous), undefined);
+  for (const id of [source, actionOnly, selection]) {
+    assert.deepEqual(related.find((c) => c.id === id)?.linkedRunIds, [run.id]);
+  }
   assert.deepEqual(related.find((c) => c.id === actionOnly)?.actions, ["Approved"]);
 });
 

@@ -1,9 +1,10 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { api, type Job, type Run } from "@/lib/api";
 import { Approval } from "./Approval";
 import { ItemPage } from "./ItemPage";
 import { Composer } from "./Composer";
+import { DockContext } from "@/lib/dock";
 import { toItem } from "@/lib/items";
 
 const baseRun = (overrides: Partial<Run> = {}): Run => ({
@@ -110,6 +111,52 @@ test("the original report, Pi handback, decision and next attempt remain togethe
   expect(screen.queryByRole("button", { name: "Proceed" })).toBeNull();
   expect(message).toHaveBeenCalledWith(51, "snapshot", "Proceed", "proceed", undefined);
   vi.restoreAllMocks();
+});
+
+test("run history opens a child chat and its parent in place, and new chats use the selected run", async () => {
+  const node = document.createElement("aside");
+  document.body.appendChild(node);
+  vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} }));
+  const proposal = baseRun({ id: 52, followUpOf: 51, status: "succeeded", mode: "propose", summary: "Reset stale state." });
+  vi.spyOn(api, "item").mockResolvedValue({
+    id: 51, jobId: 6, state: "approval", verdict: "unknown", latestWorkId: 51, withChangesId: null,
+    runs: [root, proposal], replied: false, canRelease: false, chats: [
+      { id: 31, viaChatId: 30, title: "Fix dialog", updatedAt: root.createdAt, actions: [] },
+      { id: 30, linkedRunIds: [51], title: "Diagnose failure", updatedAt: root.createdAt, actions: [] },
+    ],
+  });
+  vi.spyOn(api, "job").mockResolvedValue(baseJob);
+  vi.spyOn(api, "settings").mockRejectedValue(new Error("no settings"));
+  vi.spyOn(api, "piModels").mockResolvedValue({ models: [], error: null });
+  vi.spyOn(api, "log").mockRejectedValue(new Error("no log"));
+  const chat = { id: 31, origin: { chatId: 30, runId: 51, jobId: null }, jobId: null, runId: null, title: "Fix dialog",
+    agent: "pi" as const, inbox: false, sessionId: null, createdAt: root.createdAt, updatedAt: root.createdAt,
+    busy: false, scratchDir: "/scratch", cwd: null, turns: [] };
+  vi.spyOn(api, "chat").mockImplementation(async (id) =>
+    id === 31 ? chat : { ...chat, id, title: "Diagnose failure", origin: undefined, runId: 51 });
+  const create = vi.spyOn(api, "createChat").mockResolvedValue({ ...chat, id: 32, origin: undefined, runId: 52 });
+  try {
+    render(<DockContext value={{ node, occupy: () => () => {} }}>
+      <MemoryRouter initialEntries={["/runs/52"]}><Routes><Route path="/runs/:id" element={<ItemPage />} /></Routes></MemoryRouter>
+    </DockContext>);
+    expect(await screen.findByRole("heading", { name: /Run #52/ })).toBeTruthy();
+    expect(screen.getByRole("link", { name: /Run #52\s*Proposal for #51/ }).getAttribute("aria-current")).toBe("page");
+    fireEvent.click(screen.getByRole("button", { name: /Chat #31\s*Fix dialog/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "← Chat #30" }));
+    expect(await screen.findByRole("heading", { name: "Chat #30" })).toBeTruthy();
+    expect(screen.getByText("Reset stale state.")).toBeTruthy();
+    expect(create).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "New chat about run #52" }));
+    fireEvent.change(screen.getByPlaceholderText("Ask about run #52…"), { target: { value: "Why?" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(await screen.findByRole("heading", { name: "Chat #32" })).toBeTruthy();
+    expect(create).toHaveBeenCalledWith("Why?", { runId: 52 });
+  } finally {
+    cleanup();
+    node.remove();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  }
 });
 
 test("a proposed solution shows its release policy and offers the decisions inline", () => {

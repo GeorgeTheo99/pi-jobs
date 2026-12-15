@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.36.0",
+  "version": "0.37.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Failed commands in Git repositories can now turn an approved diagnosis into a tested repair branch. Review and apply the fix separately before rerunning the original command with its original input."
+    "releaseNotes": "Run pages now lead with the run number and show how proposals, retries, follow-ups and releases relate. Open related chats and the sessions they started beside a job or run, with links back to the original conversation."
   },
   "private": true,
   "license": "Apache-2.0",

@@ -1,8 +1,9 @@
 import { Check, ChevronRight, Folder, ShieldAlert, X } from "lucide-react";
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useContext, useMemo, useState } from "react";
 import { Link, useInRouterContext } from "react-router-dom";
 import { CopyButton } from "@/components/ui";
 import { agentLabel, type ChatAction } from "@/lib/api";
+import { OpenChatContext } from "@/lib/dock";
 import { diffLines } from "@/lib/diff";
 import { describeSchedule, formatValue } from "@/lib/format";
 
@@ -335,6 +336,7 @@ function ExpandableChange({
 
 function ActionResult({ action }: { action: ChatAction }) {
   const inRouter = useInRouterContext();
+  const openChat = useContext(OpenChatContext);
   if (!action.result) return null;
   const chatId = action.resultChatId ?? (/\bchat #(\d+)\b/.exec(action.result)?.[1] ? Number(/\bchat #(\d+)\b/.exec(action.result)![1]) : undefined);
   const runId =
@@ -352,7 +354,11 @@ function ActionResult({ action }: { action: ChatAction }) {
     <p className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[13px] text-green">
       <span>{action.result}</span>
       {to && linkLabel && inRouter && (
-        <Link to={to} className="text-[12px] font-semibold text-bone underline decoration-steel hover:text-amber hover:decoration-amber">
+        <Link to={to} onClick={(event) => {
+          if (!openChat || !action.resultChatId || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          openChat(action.resultChatId);
+        }} className="text-[12px] font-semibold text-bone underline decoration-steel hover:text-amber hover:decoration-amber">
           {linkLabel} →
         </Link>
       )}

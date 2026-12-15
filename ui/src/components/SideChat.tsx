@@ -7,7 +7,8 @@ import { ChatComposer, ChatTurnView } from "@/components/Chat";
 import { FolderAccessPicker } from "@/components/FolderAccessPicker";
 import { ErrorNote, Skeleton } from "@/components/ui";
 import { ApiError, agentLabel, api, type AgentId } from "@/lib/api";
-import { DockContext, useDockBeside } from "@/lib/dock";
+import { chatDraftKey, newChatDraftKey } from "@/lib/chatState";
+import { DockContext, OpenChatContext, useDockBeside } from "@/lib/dock";
 import { useChat } from "@/lib/useChat";
 import { usePoll } from "@/lib/usePoll";
 
@@ -32,11 +33,14 @@ function Suggestions({ questions, disabled, onAsk }: { questions: string[]; disa
   );
 }
 
-/** The conversation of the Inbox's chat, once it has one. */
+type Scope = { runId: number; jobId?: never } | { jobId: number; runId?: never };
+const ignorePoint = () => {};
 function Conversation({
   chatId,
   questions,
   onGone,
+  openChat,
+  suggestedDir,
   onPoint,
   onItemsChanged,
 }: {
@@ -44,6 +48,8 @@ function Conversation({
   questions: string[];
   /** The chat was deleted elsewhere. */
   onGone: () => void;
+  openChat?: (id: number) => void;
+  suggestedDir?: string;
   onPoint: (runIds: number[] | null) => void;
   onItemsChanged?: () => void;
 }) {
@@ -67,9 +73,22 @@ function Conversation({
   if (!chat) return <div className="p-4">{error && !gone ? <ErrorNote error={error} /> : <Skeleton rows={2} />}</div>;
   const dirs = chat.allowedDirs ?? (chat.cwd ? [chat.cwd] : []);
   const focusedRunIds = chat.runIds ?? [];
+  const linkedRun = chat.runId ?? chat.origin?.runId;
+  const parentChat = chat.origin?.chatId;
   const send = async (message: string) => setData(await api.sendChat(chat.id, message));
   return (
     <>
+      {openChat && (
+        <div className="grid gap-1 border-b border-steel/35 px-4 py-2 text-[12px] text-fog">
+          <span className="line-clamp-2 wrap-anywhere text-bone">{chat.title}</span>
+          <div className="flex flex-wrap gap-x-2">
+            {parentChat && <button type="button" className="hover:text-amber" onClick={() => openChat(parentChat)}>← Chat #{parentChat}</button>}
+            {linkedRun && <Link className="hover:text-amber" to={`/runs/${linkedRun}`}>Run #{linkedRun}</Link>}
+            {chat.jobId && <Link className="hover:text-amber" to={`/jobs/${chat.jobId}`}>Job #{chat.jobId}</Link>}
+            {chat.inbox && <span>Inbox</span>}
+          </div>
+        </div>
+      )}
       {focusedRunIds.length > 0 && (
         <div
           onMouseEnter={() => onPoint(focusedRunIds)}
@@ -83,7 +102,7 @@ function Conversation({
           <span className="truncate font-mono text-[11.5px]">{focusedRunIds.map((id) => `#${id}`).join(", ")}</span>
         </div>
       )}
-      <div className="grid min-h-0 flex-1 content-start gap-6 overflow-y-auto overscroll-contain p-4">
+      <div className="grid min-h-0 flex-1 grid-cols-1 content-start gap-6 overflow-y-auto overscroll-contain p-4 wrap-anywhere">
         {chat.turns.map((turn) => (
           <ChatTurnView
             key={turn.id}
@@ -97,7 +116,7 @@ function Conversation({
         ))}
         <div ref={endRef} />
       </div>
-      <div className="grid gap-3 border-t border-steel/40 p-4 pb-[calc(16px+var(--safe-bottom))]">
+      <div className="grid max-h-[55dvh] shrink-0 grid-cols-1 gap-3 overflow-y-auto border-t border-steel/40 p-4 pb-[calc(16px+var(--safe-bottom))]">
         <ErrorNote error={actionError} />
         {chat.busy ? (
           <button
@@ -135,6 +154,7 @@ function Conversation({
             <FolderAccessPicker
               compact
               dirs={dirs}
+              suggestedDir={suggestedDir}
               disabled={chat.busy}
               onChange={async (next) => {
                 setData(await api.updateChat(chat.id, { allowedDirs: next }));
@@ -144,6 +164,7 @@ function Conversation({
         </details>
         <ChatComposer
           compact
+          draftKey={chatDraftKey(chat.id)}
           busy={chat.busy}
           placeholder="Ask a follow-up, or give a command…"
           hint={
@@ -158,26 +179,27 @@ function Conversation({
   );
 }
 
-/**
- * A chat about the Inbox, beside it: the agent sees everything waiting and proposes what to close,
- * approve or follow up, as cards. Pointing at a card shows the items it names.
- */
-export function InboxChat({
+/** Open a chat beside its source without changing the chat's scope or the page URL. */
+export function SideChat({
+  scope,
+  suggestedDir,
   chatId,
   setChatId,
-  questions,
+  questions = [],
   onClose,
-  onPoint,
+  onPoint = ignorePoint,
   onItemsChanged,
 }: {
+  scope?: Scope;
+  suggestedDir?: string;
   chatId: number | null;
   setChatId: (id: number | null) => void;
-  /** Questions about what is waiting now, to start from. */
-  questions: string[];
+  questions?: string[];
   onClose: () => void;
-  onPoint: (runIds: number[] | null) => void;
+  onPoint?: (runIds: number[] | null) => void;
   onItemsChanged?: () => void;
 }) {
+  const subject = scope && (scope.runId ? `run #${scope.runId}` : `job #${scope.jobId}`);
   const { node, occupy } = useContext(DockContext);
   const beside = useDockBeside();
   const [startError, setStartError] = useState<string | null>(null);
@@ -200,12 +222,13 @@ export function InboxChat({
       setChatId(
         (
           await api.createChat(message, {
-            inbox: true,
+            ...(scope ?? { inbox: true }),
             ...(allowedDirs.length > 0 ? { allowedDirs } : {}),
             ...(agent ? { agent } : {}),
           })
         ).id,
       );
+      if (scope) onItemsChanged?.();
     } finally {
       setStarting(false);
     }
@@ -214,10 +237,12 @@ export function InboxChat({
   return createPortal(
     <>
       <header className="flex items-center gap-1 border-b border-steel/40 py-2.5 pr-2 pl-4 pt-[calc(10px+var(--safe-top))] md:pt-2.5">
-        <h2 className="mr-auto text-[14px] font-bold text-bone">Inbox chat</h2>
+        <h2 className="mr-auto text-[14px] font-bold text-bone">
+          {scope ? chatId ? `Chat #${chatId}` : `New chat · ${subject}` : "Inbox chat"}
+        </h2>
         {chatId !== null && (
           <>
-            <button type="button" className="icon-btn" aria-label="New chat" title="New chat" onClick={() => setChatId(null)}>
+            <button type="button" className="icon-btn" aria-label={scope ? `New chat about ${subject}` : "New chat"} title={scope ? `New chat about ${subject}` : "New chat"} onClick={() => setChatId(null)}>
               <Plus aria-hidden className="size-4" />
             </button>
             <Link to={`/chats/${chatId}`} className="icon-btn" aria-label="Open in Chat" title="Open in Chat">
@@ -233,14 +258,15 @@ export function InboxChat({
         <>
           <div className="grid min-h-0 flex-1 content-start gap-4 overflow-y-auto p-4">
             <div className="grid gap-1">
-              <h3 className="text-[16px] font-semibold text-bone">Ask about the whole Inbox</h3>
+              <h3 className="text-[16px] font-semibold text-bone">{scope ? `Ask about ${subject}` : "Ask about the whole Inbox"}</h3>
               <p className="text-[13px] leading-relaxed text-bone/75">
-                For one report, open the item. For a group, select items in the Inbox and choose Get suggestions.
+                {scope ? "The agent gets the current context. To work on repository files, grant folder access in Settings."
+                  : "For one report, open the item. For a group, select items in the Inbox and choose Get suggestions."}
               </p>
             </div>
             <Suggestions questions={questions} disabled={starting} onAsk={(q) => void start(q).catch((err: Error) => setStartError(err.message))} />
           </div>
-          <div className="grid gap-2 border-t border-steel/40 p-4 pb-[calc(16px+var(--safe-bottom))]">
+          <div className="grid max-h-[65dvh] shrink-0 grid-cols-1 gap-2 overflow-y-auto border-t border-steel/40 p-4 pb-[calc(16px+var(--safe-bottom))]">
             {startError && <ErrorNote error={startError} />}
             <details className="min-w-0 text-[12px] text-bone/80">
               <summary className="cursor-pointer truncate py-1 font-medium hover:text-amber">
@@ -263,7 +289,7 @@ export function InboxChat({
                     onChange={setAgent}
                   />
                 </div>
-                <FolderAccessPicker compact dirs={allowedDirs} disabled={starting} onChange={setAllowedDirs} />
+                <FolderAccessPicker compact suggestedDir={suggestedDir} dirs={allowedDirs} disabled={starting} onChange={setAllowedDirs} />
               </div>
             </details>
             {/* Beside the page the message box takes the focus; over it (a phone), that would raise the keyboard over the suggestions. */}
@@ -271,7 +297,8 @@ export function InboxChat({
               compact
               autoFocus={beside}
               busy={starting}
-              placeholder="Ask about what's waiting, or say what to fix or clean up…"
+              draftKey={scope ? newChatDraftKey(scope.jobId, scope.runId) : undefined}
+              placeholder={scope ? `Ask about ${subject}…` : "Ask about what's waiting, or say what to fix or clean up…"}
               hint={
                 allowedDirs.length > 0
                   ? "Has pi-jobs CLI access and direct folder access; can also propose action cards."
@@ -282,7 +309,10 @@ export function InboxChat({
           </div>
         </>
       ) : (
-        <Conversation key={chatId} chatId={chatId} questions={questions} onGone={forget} onPoint={onPoint} onItemsChanged={onItemsChanged} />
+        <OpenChatContext value={scope ? setChatId : null}>
+          <Conversation key={chatId} chatId={chatId} questions={questions} onGone={scope ? onClose : forget}
+            openChat={scope ? setChatId : undefined} suggestedDir={suggestedDir} onPoint={onPoint} onItemsChanged={onItemsChanged} />
+        </OpenChatContext>
       )}
     </>,
     node,

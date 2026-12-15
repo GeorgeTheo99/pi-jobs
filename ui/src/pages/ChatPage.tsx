@@ -391,6 +391,14 @@ export function ChatPage() {
               <ArrowLeft aria-hidden className="size-3.5" />
               All chats
             </Link>
+            <span className="font-semibold text-bone">Chat #{chat.id}</span>
+            {chat.origin && (
+              <>
+                <Link to={`/chats/${chat.origin.chatId}`} className="chip hover:text-bone">From chat #{chat.origin.chatId}</Link>
+                {chat.origin.runId && <Link to={`/runs/${chat.origin.runId}`} className="chip hover:text-bone">Run #{chat.origin.runId}</Link>}
+                {chat.origin.jobId && <Link to={`/jobs/${chat.origin.jobId}`} className="chip hover:text-bone">Job #{chat.origin.jobId}</Link>}
+              </>
+            )}
             <About jobId={chat.jobId} runId={chat.runId} runIds={chat.runIds} inbox={chat.inbox} />
             {dirs.length > 0 ? (
               dirs.map((dir) => (

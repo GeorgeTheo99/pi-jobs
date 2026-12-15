@@ -94,11 +94,11 @@ export function Turn({ run, selected, latest }: { run: Run; selected: boolean; l
 
       <div className={`turn-agent ${selected ? "turn-selected" : ""}`} aria-current={selected ? "true" : undefined}>
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-[12px] text-fog">
-          <span className="turn-label">Agent</span>
-          <RunPill run={run} />
-          <Link to={`/runs/${run.id}`} className="font-mono hover:text-bone" title="Select this run for details and log">
-            #{run.id}
+          <Link to={`/runs/${run.id}#report`} className="text-[15px] font-bold text-bone hover:text-amber" title="Select this run for details and log">
+            Run #{run.id}
           </Link>
+          <RunPill run={run} />
+          <span>Agent</span>
           {run.startedAt && <span className={dur.slept ? "text-amber" : undefined}>{dur.text}</span>}
           {(run.commits ?? 0) > 0 && (
             <span className="text-bone">
@@ -174,11 +174,11 @@ function CommandTurn({ run, selected }: { run: Run; selected: boolean }) {
       </p>
       <div className={`turn-agent ${selected ? "turn-selected" : ""}`} aria-current={selected ? "true" : undefined}>
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-[12px] text-fog">
-          <span className="turn-label">Command</span>
-          <RunPill run={run} />
-          <Link to={`/runs/${run.id}`} className="font-mono hover:text-bone" title="Select this run for details and log">
-            #{run.id}
+          <Link to={`/runs/${run.id}#report`} className="text-[15px] font-bold text-bone hover:text-amber" title="Select this run for details and log">
+            Run #{run.id}
           </Link>
+          <RunPill run={run} />
+          <span>Command</span>
           {run.startedAt && <span className={dur.slept ? "text-amber" : undefined}>{dur.text}</span>}
           {run.exitCode !== null && <span className="font-mono">exit {run.exitCode}</span>}
         </div>

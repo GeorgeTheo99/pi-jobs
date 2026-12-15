@@ -319,9 +319,14 @@ deployment or verification didn't finish.
 
 **Chat** manages pi-jobs by asking, from any browser: "set up a nightly job that checks
 model-gateway for new models", "why did run #41 fail?", "pause the triage jobs", "approve what's
-waiting", "switch Claude Code's command to my config directory". **Chat about it** on a job or an
-item starts one with that context, and **Inbox chat** on the Inbox opens one
-[beside the Inbox](#the-inbox).
+waiting", "switch Claude Code's command to my config directory". **New chat** on a job or run opens a conversation about that job or item.
+**Related chats** reopens existing conversations beside the page, or over it on small screens.
+**Inbox chat** covers the [whole Inbox](#the-inbox).
+
+The run number in the heading selects the report and log. The item history shows which run each
+proposal, retry, follow-up or release came from. A session started by an applied **Start session**
+card links back to its parent chat. A linked chat can describe a repository fix without changing
+the run's status or counting as a verified release.
 
 - **Full `pi-jobs` CLI access + action cards.** Turn 1 sends a compact index of pi-jobs (settings, non-focused jobs without their full prompt text, recent runs, the focused job, item or selected Inbox items in full, and for an Inbox chat up to 100 waiting items), and resumed Pi turns send only the delta of changes since the previous turn. Every chat session has `pi-jobs` on `PATH` (and `$PI_JOBS_CLI`) authenticated with an ephemeral per-turn credential — never exposing permanent API tokens or webhook secrets — so the agent can run `pi-jobs doctor`, `pi-jobs job preflight <id>`, `pi-jobs job get/update/run/watch`, `pi-jobs items`, `pi-jobs item batch/close`, `pi-jobs run get/follow-up/approve/propose/reverify`, and can also propose changes at the end of its reply as cards for you to **Apply** (`batch_items`, `approve_run`, `propose_run`, `follow_up`, `close_items`, etc.). Read-only **Triage** turns enforce read-only CLI queries and propose action cards; unattended job runs keep `pi-jobs` CLI strictly read-only.
 - **Cards are API calls.** Applying a card makes the same request as the matching button, with the

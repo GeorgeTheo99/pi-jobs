@@ -1,12 +1,15 @@
-import { AlertTriangle, CheckCircle2, RefreshCw, Square, Terminal } from "lucide-react";
+import { AlertTriangle, CheckCircle2, MessagesSquare, RefreshCw, Square, Terminal } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { Changes } from "@/components/Changes";
 import { HandoffBanner, HandoffDialog } from "@/components/Handoff";
 import { ItemPill, ReleaseChecks } from "@/components/Items";
-import { CopyButton, Disclosure, ErrorNote, Skeleton } from "@/components/ui";
-import { agentLabel, api, isActive, type Job } from "@/lib/api";
-import { relativeTime, repoName, runDelaySummary, submissionTitle } from "@/lib/format";
+import { RelatedChats } from "@/components/RelatedChats";
+import { SideChat } from "@/components/SideChat";
+import { useSideChat } from "@/lib/useSideChat";
+import { CopyButton, Disclosure, ErrorNote, Skeleton, StatusPill } from "@/components/ui";
+import { agentLabel, api, isActive, type Job, type Run } from "@/lib/api";
+import { dateTime, relativeTime, repoName, runDelaySummary, submissionTitle } from "@/lib/format";
 import { isPendingRelease, itemFields, itemTitle, toItem, type Item } from "@/lib/items";
 import { splitReply } from "@/lib/report";
 import { useNow, usePoll, useRefreshOnChange } from "@/lib/usePoll";
@@ -19,7 +22,12 @@ import { LogView, RunDetails } from "./RunDetails";
 
 export function ItemPage() {
   const runId = Number(useParams().id);
+  return <RunPage key={runId} runId={runId} />;
+}
+
+function RunPage({ runId }: { runId: number }) {
   const { hash } = useLocation();
+  const panel = useSideChat();
 
   const now = useNow(30_000);
   const poll = usePoll(
@@ -40,6 +48,10 @@ export function ItemPage() {
   useEffect(() => {
     if (!loaded || !hash) return;
     const target = document.getElementById(hash.slice(1));
+    if (target?.id === "log") {
+      const details = target.querySelector("details");
+      if (details) details.open = true;
+    }
     target?.focus({ preventScroll: true });
     target?.scrollIntoView?.({ block: "start" });
   }, [loaded, hash, runId]);
@@ -134,12 +146,18 @@ export function ItemPage() {
   };
 
   return (
-    <article className="grid max-w-[880px] gap-7">
+    <article className="grid max-w-[880px] grid-cols-1 gap-6">
       <ItemHeader
+        run={run}
+        openChat={panel.setChatId}
         item={item}
         job={job}
         actions={
           <>
+            <button type="button" className="btn btn-ghost" onClick={() => panel.setChatId(null)}>
+              <MessagesSquare aria-hidden className="size-3.5" />
+              New chat
+            </button>
             {activeRun && (
               <button type="button" className="btn btn-danger" onClick={() => void act(() => api.cancelRun(activeRun.id))}>
                 <Square aria-hidden className="size-3.5" />
@@ -163,6 +181,34 @@ export function ItemPage() {
           </>
         }
       />
+
+      {panel.chatId !== undefined && (
+        <SideChat key={panel.chatId ?? "new"} scope={{ runId }} suggestedDir={job?.repoPath} chatId={panel.chatId}
+          setChatId={panel.setChatId} onClose={panel.onClose} onItemsChanged={poll.refresh} />
+      )}
+      {(item.runs.length > 1 || !!item.chats?.length) && (
+        <section aria-label="Item history" className="grid min-w-0 grid-cols-1 gap-3 border-t border-steel/35 pt-3">
+          {item.runs.length > 1 && (
+            <nav aria-label="Runs in this item" className="grid max-h-52 gap-0.5 overflow-y-auto">
+              {item.runs.map((entry) => (
+                <Link key={entry.id} aria-current={entry.id === runId ? "page" : undefined}
+                  to={`/runs/${entry.id}${entry.status === "awaiting_approval" ? "#latest" : "#report"}`}
+                  className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md px-2 py-1.5 text-[13px] hover:bg-channel/60 aria-[current=page]:bg-channel">
+                  <span className={entry.id === runId ? "font-bold text-amber" : "font-semibold"}>Run #{entry.id}</span>
+                  <span className="grow text-fog">{runRelation(entry)}</span>
+                  <StatusPill run={entry} />
+                </Link>
+              ))}
+            </nav>
+          )}
+          {!!item.chats?.length && (
+            <div className="min-w-0">
+              <h2 className="text-[13px] font-semibold text-fog">Related chats ({item.chats.length})</h2>
+              <RelatedChats chats={item.chats} selected={panel.chatId} onOpen={panel.setChatId} />
+            </div>
+          )}
+        </section>
+      )}
 
       {item.root.payload && (
         <div id="submission" tabIndex={-1} className="min-w-0 border-y border-steel/30 py-5">
@@ -367,25 +413,12 @@ export function ItemPage() {
         <section aria-label="Conversation" className="grid min-w-0 gap-7">
           {timeline.map(({ key, content }, index) => (
             <div key={key} id={index === timeline.length - 1 ? "latest" : undefined} tabIndex={-1} className="min-w-0 wrap-anywhere">
-              {content}
+              <div id={key === `run-${run.id}` ? "report" : undefined} tabIndex={-1}>{content}</div>
             </div>
           ))}
         </section>
       )}
       {!timeline.length && <div id="latest" tabIndex={-1} />}
-      {item.chats && item.chats.length > 0 && (
-        <section aria-label="Earlier conversations" className="grid gap-1.5 text-[13px]">
-          <h2 className="section-heading">Earlier conversations</h2>
-          {item.chats.map((c) => (
-            <Link key={c.id} to={`/chats/${c.id}`} className="wrap-anywhere text-bone hover:text-amber">
-              {c.viaChatId && `From chat #${c.viaChatId} → `}Chat #{c.id}: {c.title}
-              <span className="text-fog"> · {relativeTime(c.updatedAt, now)}</span>
-            </Link>
-          ))}
-        </section>
-      )}
-
-
       {reply && replyRun && (
         <Reply
           reply={reply}
@@ -419,21 +452,22 @@ export function ItemPage() {
       )}
       {item.root.payload && <Link to="#submission" className="justify-self-start text-[13px] text-fog hover:text-bone">↑ Original submission</Link>}
 
+      <div id="log" tabIndex={-1}>
+        <Disclosure
+          key={`inspect-${run.id}`}
+          title={`Details & log · Run #${run.id}${item.runs.length > 1 ? " (selected)" : ""}`}
+          defaultOpen={selectedActive || selectedFailed}
+        >
+          <div className="grid gap-4 px-4 py-4">
+            <RunDetails run={run} job={job} handoff={item.handoffs?.find((h) => h.runId === run.id) ?? null} />
 
-      <Disclosure
-        key={`inspect-${run.id}`}
-        title={`Details & log · Run #${run.id}${item.runs.length > 1 ? " (selected)" : ""}`}
-        defaultOpen={selectedActive || selectedFailed}
-      >
-        <div className="grid gap-4 px-4 py-4">
-          <RunDetails run={run} job={job} handoff={item.handoffs?.find((h) => h.runId === run.id) ?? null} />
-
-          <div className="grid gap-1.5">
-            <span className="text-[12px] font-semibold text-fog">Log</span>
-            <LogView key={run.id} runId={run.id} live={selectedActive} />
+            <div className="grid gap-1.5">
+              <span className="text-[12px] font-semibold text-fog">Log</span>
+              <LogView key={run.id} runId={run.id} live={selectedActive} />
+            </div>
           </div>
-        </div>
-      </Disclosure>
+        </Disclosure>
+      </div>
 
       {handoffOpen && (
         <HandoffDialog
@@ -446,47 +480,45 @@ export function ItemPage() {
   );
 }
 
-function ItemHeader({ item, job, actions }: { item: Item; job: Job | null; actions: ReactNode }) {
+function runRelation(run: Run) {
+  if (run.retryOf) return `Retry of #${run.retryOf}`;
+  if (run.followUpOf) {
+    const label = { change: "Follow-up to", propose: "Proposal for", release: "Release of", ask: "Question about", command: "Follow-up to" };
+    return `${label[run.mode]} #${run.followUpOf}`;
+  }
+  return { watch: "Watch", webhook: "Webhook", schedule: "Scheduled", manual: "Manual" }[run.trigger];
+}
+
+function ItemHeader({ run, item, job, actions, openChat }: {
+  run: Run; item: Item; job: Job | null; actions: ReactNode; openChat: (id: number) => void;
+}) {
   const { reference, kind } = itemFields(item.root);
-  const agents = [...new Set(item.runs.filter((r) => r.status !== "awaiting_approval" && r.mode !== "command").map((r) => r.agent))];
+  const submission = submissionTitle(item.root.payload);
+  const sourceChat = run.sourceChatId;
   return (
-    <header className="grid gap-2.5">
-      <Link to="/" className="justify-self-start text-[13px] text-fog hover:text-bone">
-        ← Inbox
-      </Link>
-      <div className="flex flex-wrap items-center gap-2 text-[12px] text-fog">
-        <span>Item #{item.id}</span>
+    <header className="grid min-w-0 gap-3">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-fog">
+        <Link to="/" className="hover:text-bone">Inbox</Link>
+        <span aria-hidden>/</span>
+        <Link to={`/jobs/${run.jobId}`} className="wrap-anywhere hover:text-bone">Job #{run.jobId}{job && submission && ` · ${job.name}`}</Link>
+        <span aria-hidden>/</span>
+        <Link to={`/runs/${item.id}`} className="hover:text-bone">Item #{item.id}</Link>
+        <ItemPill item={item} />
         {reference && <span className="chip chip-mono">{reference}</span>}
         {kind && <span className="chip capitalize">{kind}</span>}
-        {job && (
-          <Link to={`/jobs/${job.id}`} className="hover:text-bone">
-            {submissionTitle(item.root.payload) ? job.name : "View job"}
-          </Link>
-        )}
-        {item.root.sourceChatId !== null && item.root.sourceChatId !== undefined && (
-          <Link to={`/chats/${item.root.sourceChatId}`} className="chip hover:text-bone">
-            Chat #{item.root.sourceChatId}
-          </Link>
-        )}
       </div>
-      <h1 className="run-title wrap-anywhere">{submissionTitle(item.root.payload) ?? job?.name ?? `Item #${item.id}`}</h1>
-      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-[13px] text-fog">
-          <ItemPill item={item} />
-          <span>
-            {item.runs.length} run{item.runs.length === 1 ? "" : "s"}
-            {job?.kind === "command" ? (
-              ` · Command in ${repoName(job.repoPath)}`
-            ) : (
-              <>
-                {agents.length > 0 && ` · ${agents.map(agentLabel).join(", ")}`}
-                {job && ` · ${repoName(job.repoPath)}`}
-              </>
-            )}
-          </span>
-        </div>
-        <div className="flex flex-wrap gap-2">{actions}</div>
+      <h1 className="run-title wrap-anywhere">
+        <span className="whitespace-nowrap text-amber">Run #{run.id}</span>{(submission || job) && ` · ${submission ?? job?.name}`}
+      </h1>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-[13px] text-fog">
+        {item.runs.length === 1 && <span>{runRelation(run)}</span>}
+        <span>{dateTime(run.startedAt ?? run.createdAt)}</span>
+        {sourceChat && <button type="button" onClick={() => openChat(sourceChat)} className="hover:text-bone">Started by chat #{sourceChat}</button>}
+        <span>{run.mode === "command" ? "Command" : agentLabel(run.agent)}{job && ` · ${repoName(job.repoPath)}`}</span>
+        {run.status !== "awaiting_approval" && <Link to="#report" className="hover:text-bone">Report ↓</Link>}
+        <Link to="#log" className="hover:text-bone">Details &amp; log ↓</Link>
       </div>
+      <div className="flex flex-wrap gap-2">{actions}</div>
     </header>
   );
 }

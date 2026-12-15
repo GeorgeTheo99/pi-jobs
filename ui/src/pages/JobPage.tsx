@@ -3,6 +3,9 @@ import { useEffect, useId, useMemo, useState, type FormEvent, type ReactNode } f
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { HandoffDialog, JobHandoffs } from "@/components/Handoff";
 import { ItemList } from "@/components/Items";
+import { RelatedChats } from "@/components/RelatedChats";
+import { SideChat } from "@/components/SideChat";
+import { useSideChat } from "@/lib/useSideChat";
 import { PathPicker } from "@/components/PathPicker";
 import { PiModelSelect } from "@/components/PiModelSelect";
 import { CopyButton, ErrorNote, Field, PageHeader, Skeleton, Switch } from "@/components/ui";
@@ -22,8 +25,8 @@ import {
   type WatchResult,
   type WatchRunRecord,
 } from "@/lib/api";
-import { SCHEDULE_PRESETS, dateTime, describeSchedule, relativeTime, repoName } from "@/lib/format";
-import { useNow, usePoll } from "@/lib/usePoll";
+import { SCHEDULE_PRESETS, dateTime, describeSchedule, repoName } from "@/lib/format";
+import { usePoll } from "@/lib/usePoll";
 import { useItems } from "@/lib/useItems";
 
 const EMPTY_DRAFT: JobDraft = {
@@ -86,6 +89,7 @@ export function JobPage() {
 
 function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; initialFolder?: string; onSaved: (job: Job) => void }) {
   const navigate = useNavigate();
+  const panel = useSideChat();
   const folderListId = useId();
   const [draft, setDraft] = useState<JobDraft>(() => (job ? jobToDraft(job) : { ...EMPTY_DRAFT, folder: initialFolder }));
   const [fields, setFields] = useState<Record<string, string>>({});
@@ -283,7 +287,10 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
         actions={
           job && (
             <>
-              <button type="button" className="btn btn-ghost" aria-expanded={editing} disabled={saving} onClick={() => setEditing(!editing)}>
+              <button type="button" className="btn btn-ghost" aria-expanded={editing} disabled={saving} onClick={() => {
+                panel.onClose();
+                setEditing(!editing);
+              }}>
                 {editing ? "View job" : "Edit job"}
               </button>
               {!editing && (
@@ -292,10 +299,10 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
                     <Terminal aria-hidden className="size-3.5" />
                     Prompt &amp; Pi handoff
                   </button>
-                  <Link to={`/chats?jobId=${job.id}`} className="btn btn-ghost">
+                  <button type="button" className="btn btn-ghost" onClick={() => panel.setChatId(null)}>
                     <MessagesSquare aria-hidden className="size-3.5" />
-                    Chat
-                  </Link>
+                    New chat
+                  </button>
                   <label className="flex items-center gap-2 text-[13px] text-fog">
                     {job.enabled ? "Enabled" : "Paused"}
                     <Switch
@@ -368,6 +375,14 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
       <div className="grid gap-8">
         {job && !editing && (
           <>
+            {job.chats && job.chats.length > 0 && (
+              <details className="min-w-0 border-y border-steel/30">
+                <summary className="cursor-pointer py-3 text-[13px] font-semibold text-bone hover:text-amber">
+                  Related chats ({job.chats.length})
+                </summary>
+                <RelatedChats chats={job.chats} selected={panel.chatId} onOpen={panel.setChatId} />
+              </details>
+            )}
             <JobOverview job={job} />
             <JobItems job={job} />
           </>
@@ -799,7 +814,14 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
           </form>
         )}
         {job && job.handoffs && job.handoffs.length > 0 && <JobHandoffs handoffs={job.handoffs} />}
-        {job && job.chats && job.chats.length > 0 && <JobChats job={job} />}
+        {job && !editing && panel.chatId !== undefined && (
+          <SideChat key={panel.chatId ?? "new"} scope={{ jobId: job.id }} suggestedDir={job.repoPath} chatId={panel.chatId}
+            setChatId={panel.setChatId} onClose={panel.onClose}
+            onItemsChanged={() => void api.job(job.id).then((fresh) => {
+              onSaved(fresh);
+              setDraft((current) => JSON.stringify(current) === JSON.stringify(jobToDraft(job)) ? jobToDraft(fresh) : current);
+            }, (err: Error) => setError(err.message))} />
+        )}
       </div>
       {job && handoffOpen && (
         <HandoffDialog
@@ -993,32 +1015,6 @@ function ScheduleField({ value, error, onChange }: { value: string; error?: stri
         </div>
       )}
     </Field>
-  );
-}
-
-function JobChats({ job }: { job: Job }) {
-  const now = useNow(30_000);
-  const chats = job.chats ?? [];
-  if (chats.length === 0) return null;
-  return (
-    <details className="max-w-[760px] rounded-[12px] border border-steel/30">
-      <summary className="flex min-h-11 cursor-pointer items-center justify-between px-4 text-[13px] font-semibold text-fog hover:text-bone">
-        <span>Related chats ({chats.length})</span>
-      </summary>
-      <ul className="grid gap-1.5 border-t border-steel/30 p-3">
-        {chats.map((c) => (
-          <li key={c.id} className="flex flex-wrap items-baseline justify-between gap-2 text-[13px]">
-            <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
-              <Link to={`/chats/${c.id}`} className="font-semibold text-bone hover:text-amber">
-                Chat #{c.id}: {c.title}
-              </Link>
-              {c.actions.length > 0 && <span className="text-[12px] text-fog">· {c.actions.join(" · ")}</span>}
-            </div>
-            <span className="shrink-0 text-[12px] text-fog">{relativeTime(c.updatedAt, now)}</span>
-          </li>
-        ))}
-      </ul>
-    </details>
   );
 }
 

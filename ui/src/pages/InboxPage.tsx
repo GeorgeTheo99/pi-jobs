@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { Link, useNavigate } from "react-router-dom";
 import { AgentSelect } from "@/components/AgentSelect";
 import { HandoffDialog, ReturnToJobs, type HandoffTarget } from "@/components/Handoff";
-import { InboxChat } from "@/components/InboxChat";
+import { SideChat } from "@/components/SideChat";
 import { FailingCard, ItemList, TriageCard, WaitingCard, type Selection } from "@/components/Items";
 import { ErrorNote, PageHeader, Skeleton } from "@/components/ui";
 import { agentLabel, api, isReleaseMode, type AgentId, type ChatIntent, type Job } from "@/lib/api";
@@ -712,7 +712,7 @@ export function InboxPage() {
         />
       )}
       {chat.open && (
-        <InboxChat
+        <SideChat
           chatId={chat.chatId}
           setChatId={chat.setChatId}
           questions={questions}

@@ -1,7 +1,7 @@
 import { createContext, useSyncExternalStore } from "react";
 
 /**
- * Where a page's side panel (the Inbox's chat) renders: a column beside the page on wide screens, a
+ * Where a page's side panel (chat) renders: a column beside the page on wide screens, a
  * dialog over it on narrow ones, where the rest of the app is out of reach until it closes.
  */
 export interface Dock {
@@ -11,6 +11,9 @@ export interface Dock {
 }
 
 export const DockContext = createContext<Dock>({ node: null, occupy: () => () => {} });
+
+/** Within a job or item, child session links can stay in the same panel. */
+export const OpenChatContext = createContext<((id: number) => void) | null>(null);
 
 /** The width from which the dock sits beside the page instead of over it; `dock:` in class names. */
 const DOCK_BESIDE = "(min-width: 80rem)";
