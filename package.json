@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.39.0",
+  "version": "0.39.1",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Organize jobs with AI right from the Jobs page. Pick selected, unfiled, or all jobs, add optional instructions or presets, and review proposed folder moves in a read-only side panel that updates your folders live when applied."
+    "releaseNotes": "In new item and Inbox handoffs to Pi, say “Proceed and release” to approve the plan and its release in one reply. Pi reviews and checks the changes, verifies delivery and closes each fixed item without asking you to approve each commit. “Proceed” alone still stops before release."
   },
   "private": true,
   "license": "Apache-2.0",
