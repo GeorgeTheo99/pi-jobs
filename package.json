@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.38.0",
+  "version": "0.39.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Opt in to private job workspaces with scoped Pi memory, specifications and notes. Browse reports, evidence and coverage, and triage recurring findings in the Inbox independently of run success. Existing jobs keep their current behaviour until enabled."
+    "releaseNotes": "Organize jobs with AI right from the Jobs page. Pick selected, unfiled, or all jobs, add optional instructions or presets, and review proposed folder moves in a read-only side panel that updates your folders live when applied."
   },
   "private": true,
   "license": "Apache-2.0",
