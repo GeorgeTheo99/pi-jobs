@@ -887,10 +887,13 @@ export function JobOverview({ job }: { job: Job }) {
     job.schedule && `${job.watchCommand ? "Checks for new items" : "Runs"} ${when}.`,
     job.watchCommand && !job.schedule && "Checks for new items on demand.",
     job.webhookToken && "A webhook can trigger a run.",
-    !job.schedule && !job.webhookToken && !job.watchCommand && "Runs only when started manually.",
+    job.feedback && "Receives reports from the Feedback button.",
+    !job.feedback && !job.schedule && !job.webhookToken && !job.watchCommand && "Runs only when started manually.",
     job.enabled && job.nextRunAt && `Next: ${dateTime(job.nextRunAt)}.`,
   ].filter(Boolean).join(" ");
-  const gate = job.approveRuns
+  const gate = job.feedback
+    ? "Feedback waits for approval. Continue in Pi skips the proposal."
+    : job.approveRuns
     ? job.proposeBeforeApproval ? "The agent prepares a proposal and waits for your approval." : "New items wait for your approval."
     : "New items start automatically.";
   const results = [

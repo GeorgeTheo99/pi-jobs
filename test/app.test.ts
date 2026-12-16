@@ -354,6 +354,60 @@ async function startApp(t: TestContext) {
   return { ...ctx, call, scheduler, secret, chats };
 }
 
+test("feedback stays private, scoped to known pages, and requires a pi-jobs checkout", async (t) => {
+  const app = await startApp(t);
+  const url = "/api/feedback";
+  const body = { message: "Run is stuck", page: "/runs/4", route: "triage" };
+  assert.equal((await app.call("POST", url, body, { authorization: "" })).status, 401);
+  for (const change of [{ message: " " }, { message: "a".repeat(4001) }, { page: "/runs/4?secret" }, { route: "start" }]) {
+    assert.equal((await app.call("POST", url, { ...body, ...change })).status, 400);
+  }
+  assert.equal((await app.call("POST", url, { ...body, repoPath: app.repo })).status, 409);
+  assert.equal(app.store.listJobs().length, 0);
+});
+
+test("feedback shares one approval job but gives each report its own triage or Pi handoff", async (t) => {
+  const app = await startApp(t);
+  app.useFakeAgent("noop");
+  git(app.repo, "config", "protocol.https.allow", "never");
+  git(app.repo, "remote", "add", "origin", "https://github.com/GeorgeTheo99/pi-jobs.git");
+  const other = app.store.createJob(app.jobInput({ name: "pi-jobs feedback" }), null);
+  const url = "/api/feedback";
+  const body = { message: "The job vanished", page: "/jobs/1", route: "pi", jobId: other.id, token: "not context" };
+  const [pi, triage] = await Promise.all([
+    app.call("POST", url, body),
+    app.call("POST", url, { ...body, page: "/runs/20", route: "triage" }),
+  ]);
+  for (const response of [pi, triage]) assert.equal(response.status, 200, JSON.stringify(response.json));
+  const manual = app.store.getRun(pi.json.runId)!;
+  const pending = app.store.getRun(triage.json.runId)!;
+  assert.notEqual(manual.itemId, pending.itemId);
+  assert.notEqual(manual.jobId, other.id);
+  assert.equal(manual.jobId, pending.jobId);
+  const job = app.store.getJob(manual.jobId)!;
+  assert.equal(job.repoPath, app.repo);
+  assert.equal(job.autoRelease, false);
+  assert.equal(job.checkCommand, "npm run check");
+  assert.equal((await app.call("GET", `/api/jobs/${job.id}`)).json.feedback, true);
+  assert.equal(manual.trigger, "feedback");
+  assert.equal(manual.status, "awaiting_approval");
+  assert.equal(app.store.itemRuns(manual.itemId).length, 1);
+  const health = (await app.call("GET", "/api/health")).json;
+  assert.deepEqual(JSON.parse(manual.payload!), {
+    message: body.message, page: body.page, version: health.version, revision: health.revision,
+  });
+  const proposal = app.store.itemRuns(pending.itemId).find((run) => run.mode === "propose")!;
+  const done = await waitForFinish(app.runner, proposal.id);
+  assert.equal(done.status, "succeeded", done.error ?? "");
+  assert.equal(done.branch, null);
+  assert.equal(app.store.getRun(pending.id)!.status, "awaiting_approval");
+  const preview = await app.call("GET", `/api/runs/${manual.id}/handoff-prompt`);
+  assert.equal(preview.status, 200);
+  assert.match(preview.json.prompt, /The job vanished/);
+  app.store.updateJob(job.id, { ...job, approveRuns: false }, null);
+  assert.equal((await app.call("POST", url, body)).status, 409);
+});
+
 test("updates require authentication and refuse arbitrary revisions or URLs", async (t) => {
   const app = await startApp(t);
   const status = await app.call("GET", "/api/update");

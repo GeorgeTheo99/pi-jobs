@@ -486,7 +486,7 @@ function runRelation(run: Run) {
     const label = { change: "Follow-up to", propose: "Proposal for", release: "Release of", ask: "Question about", command: "Follow-up to" };
     return `${label[run.mode]} #${run.followUpOf}`;
   }
-  return { watch: "Watch", webhook: "Webhook", schedule: "Scheduled", manual: "Manual" }[run.trigger];
+  return { feedback: "Feedback", watch: "Watch", webhook: "Webhook", schedule: "Scheduled", manual: "Manual" }[run.trigger];
 }
 
 function ItemHeader({ run, item, job, actions, openChat }: {

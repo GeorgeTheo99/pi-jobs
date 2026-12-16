@@ -369,6 +369,24 @@ The API: `GET`/`POST /api/chats` (`{"message", "jobId"?, "runId"?, "runIds"?: [.
 /api/chats/<id>/turns/<turn>/log`, and `POST /api/chats/<id>/turns/<turn>/actions/<index>` with
 `{"decision": "apply" | "dismiss"}` (the response carries a created token's value, once).
 
+### Report a pi-jobs issue
+
+Use **Feedback** in the sidebar or phone header. Describe a job, behavior or UI issue.
+The report includes the current page path (including a job or run number), server version and
+revision, not URL parameters, logs or screenshots. Leave out secrets. Reports stay in your
+Inbox rather than opening public GitHub issues.
+
+- **Send for triage** requests a read-only first look. Approve the proposed work to get a
+  checked fix on a review branch. Live configuration changes and releases need separate action.
+- **Continue in Pi** saves the same kind of item and opens the handoff preview instead of
+  starting triage. Closing the preview leaves the item in the Inbox.
+
+The first report creates a **pi-jobs feedback** agent job. Keep a development checkout of
+`https://github.com/GeorgeTheo99/pi-jobs.git` (origin, local `main` branch) directly under a
+`PI_JOBS_REPO_ROOTS` directory. The job uses the default agent unless you change it.
+The authenticated endpoint is `POST /api/feedback` with `message` (up to 4,000 characters),
+`page` (such as `/runs/42`) and `route` (`triage` or `pi`). It returns `runId`.
+
 ### Prompt for agent & Pi session handoff
 
 **Continue in Pi** on an item or the job handoff button generates a self-contained

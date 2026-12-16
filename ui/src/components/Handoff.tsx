@@ -75,7 +75,11 @@ export function HandoffDialog({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !launching) onClose();
+      if (e.key === "Escape" && !launching) {
+        // Don't let the same key dismiss the dialog that regains focus.
+        e.preventDefault();
+        onClose();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.40.0",
+  "version": "0.41.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Review and apply a recommended schedule, timeout or retry change directly on a failed command item with Fix job. It updates future runs without repeating the command. Suggest job fix also works after a successful retry. Pi model discovery now gives slow launches more time and retries temporary failures before triage."
+    "releaseNotes": "Report job, behavior or UI issues from Feedback. Send a report to your Inbox for read-only triage or open it directly in a Pi handoff. You approve any changes."
   },
   "private": true,
   "license": "Apache-2.0",

@@ -45,6 +45,7 @@ export function RunPill({ run }: { run: Run }) {
 }
 
 const STARTED_BY: Record<Run["trigger"], string> = {
+  feedback: "Feedback",
   watch: "Watch trigger",
   webhook: "Webhook trigger",
   schedule: "Scheduled run",

@@ -139,7 +139,7 @@ export interface ItemData {
   chats?: RelatedChat[];
   verifiedReleases?: VerifiedReleaseLink[];
 }
-export type Trigger = "manual" | "schedule" | "webhook" | "watch";
+export type Trigger = "manual" | "schedule" | "webhook" | "watch" | "feedback";
 export type RunMode = "change" | "ask" | "propose" | "release" | "command";
 /** An agent job runs a coding agent in a worktree; a command job runs a shell command in a directory. */
 export type JobKind = "agent" | "command";
@@ -162,6 +162,7 @@ export const TRIGGER_LABELS: Record<Trigger, string> = {
   manual: "Manual",
   schedule: "Schedule",
   webhook: "Webhook",
+  feedback: "Feedback",
   watch: "Watch",
 };
 
@@ -332,6 +333,7 @@ export interface Run {
 
 export interface Job {
   id: number;
+  feedback?: boolean;
   description?: string | null;
   name: string;
   /** Optional folder name for organizing jobs; null means unfiled. */
@@ -750,6 +752,8 @@ export const api = {
   createToken: (name: string, token?: string) =>
     request<{ token: ApiToken; secret: string }>("POST", "/api/tokens", token ? { name, token } : { name }),
   deleteToken: (id: number) => request<{ ok: true }>("DELETE", `/api/tokens/${id}`),
+  feedback: (report: { message: string; page: string; route: "triage" | "pi" }) =>
+    request<{ runId: number }>("POST", "/api/feedback", report),
   jobs: () => request<Job[]>("GET", "/api/jobs"),
   job: (id: number) => request<Job>("GET", `/api/jobs/${id}`),
   createJob: (draft: JobDraft) => request<Job>("POST", "/api/jobs", draft),

@@ -8,6 +8,7 @@ import { cronError, nextRuns } from "../scheduler.ts";
 import { listDirectory, listRepos, resolveCheckout } from "../repos.ts";
 import { HttpError, readJson } from "../http.ts";
 import { TOKEN_PATTERN, TOKEN_RULE } from "../store.ts";
+import { submitFeedback } from "../feedback.ts";
 import { agentError, validateSettings } from "../validate.ts";
 import type { AppContext, Route } from "./context.ts";
 
@@ -30,6 +31,7 @@ export function adminRoutes(ctx: AppContext): Route[] {
     ["GET", /^\/api\/health$/, async () => ({
       ok: true, apiVersion: API_VERSION, version: PACKAGE_VERSION, revision, drained: runner.drained, settlesInMs: runner.settlesInMs(),
     })],
+    ["POST", /^\/api\/feedback$/, async (req) => submitFeedback(ctx, await readJson(req), PACKAGE_VERSION, revision)],
     ["GET", /^\/api\/update$/, async () => status()],
     ["POST", /^\/api\/update\/check$/, async () => {
       requireIdle();

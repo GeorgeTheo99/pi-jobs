@@ -57,6 +57,8 @@ test("saved job behavior is readable without editing or exposing a webhook token
   expect(screen.getByText("Inspect reports")).toBeTruthy();
   rerender(<JobOverview job={makeJob({ schedule: null })} />);
   expect(screen.getByText("Runs only when started manually.")).toBeTruthy();
+  rerender(<JobOverview job={makeJob({ feedback: true, schedule: null })} />);
+  expect(screen.getByText("Receives reports from the Feedback button.")).toBeTruthy();
   expect(screen.getByText("Runs a shell command in app.")).toBeTruthy();
   expect(screen.queryByText("Results")).toBeNull();
 });

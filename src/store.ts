@@ -7,7 +7,7 @@ import { initWorkspaces } from "./workspace.ts";
 import { AGENT_ID_PATTERN, AGENT_PRESETS, BUILTIN_AGENT_IDS, agentCommand, type AgentId } from "./agents.ts";
 import { parseStructuredResult, type FailureKind, type RunPhase, type StructuredRunResult } from "./result.ts";
 
-export type Trigger = "manual" | "schedule" | "webhook" | "watch";
+export type Trigger = "manual" | "schedule" | "webhook" | "watch" | "feedback";
 /**
  * A change run may commit to a branch; an ask run only answers, and its checkout is discarded. A
  * propose run reviews an item read-only before approval and writes a proposal of what Start will do;
@@ -64,7 +64,7 @@ export interface JobInput {
    * line it prints with an `id` not seen before starts one run with that line as its payload.
    */
   watchCommand: string | null;
-  /** Runs started by the schedule, webhook or watch wait for approval; manual runs never do. */
+  /** Runs started by the schedule, webhook, watch or feedback wait for approval; manual runs never do. */
   approveRuns: boolean;
   /** When approveRuns is on, run the agent read-only first to write a proposal of what Start will do. */
   proposeBeforeApproval: boolean;
@@ -1068,6 +1068,23 @@ export class Store {
   getJob(id: number): Job | null {
     const row = this.db.prepare("SELECT * FROM jobs WHERE id = ?").get(id);
     return row ? toJob(row as Row) : null;
+  }
+
+  // Identify the inbox by ID, not its editable name. A deleted job's ID won't be reused.
+  feedbackJobId(): number | null {
+    const row = this.db.prepare("SELECT value FROM settings WHERE key = 'feedbackJobId'").get();
+    return row ? Number(row.value) : null;
+  }
+
+  feedbackJob(input: JobInput): Job {
+    return this.transaction(() => {
+      const id = this.feedbackJobId();
+      const existing = id && this.getJob(id);
+      if (existing) return existing;
+      const job = this.createJob(input, null);
+      this.db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('feedbackJobId', ?)").run(String(job.id));
+      return job;
+    });
   }
 
   createJob(input: JobInput, webhookToken: string | null): Job {

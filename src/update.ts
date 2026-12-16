@@ -9,7 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
-const origin = "https://github.com/GeorgeTheo99/pi-jobs.git";
+export const origin = "https://github.com/GeorgeTheo99/pi-jobs.git";
 const versionPattern = /^(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})$/;
 const sha = /^[0-9a-f]{40}$/;
 const domain = `gui/${process.getuid?.()}`;

@@ -34,7 +34,7 @@ export interface AppContext {
   jobView: (
     job: Job,
     latest?: Run | null,
-  ) => Job & { effectiveAgent: string; nextRunAt: string | null; lastRun: Run | null; webhookPath: string; warnings: string[] };
+  ) => Job & { feedback: boolean; effectiveAgent: string; nextRunAt: string | null; lastRun: Run | null; webhookPath: string; warnings: string[] };
   findJob: (id: string | undefined) => Job;
   findRun: (id: string | undefined) => Run;
   settingsView: (settings: Settings) => Promise<unknown>;
@@ -66,6 +66,7 @@ export function createContext(
     },
     jobView: (job, latest = store.latestRuns().get(job.id) ?? null) => ({
       ...job,
+      feedback: job.id === store.feedbackJobId(),
       effectiveAgent: job.kind === "command" ? "command" : (job.agent ?? store.getSettings().defaultAgent),
       nextRunAt: scheduler.nextRun(job.id),
       lastRun: latest,

@@ -1,7 +1,8 @@
-import { CalendarClock, Inbox, MessagesSquare, Settings } from "lucide-react";
+import { CalendarClock, Inbox, MessageSquarePlus, MessagesSquare, Settings } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { api } from "@/lib/api";
+import { Feedback } from "./Feedback";
 import { setLastChatId, useLastChatId } from "@/lib/chatState";
 import { DockContext, useDockBeside, type Dock } from "@/lib/dock";
 import { usePoll, useRefreshOnChange } from "@/lib/usePoll";
@@ -47,6 +48,7 @@ function Badge({ count }: { count: number }) {
 
 export function Layout() {
   const { count: waiting, findings } = useWaiting();
+  const [feedback, setFeedback] = useState(false);
   const lastChatId = useLastChatId();
   const { pathname } = useLocation();
   const inChats = pathname === "/chats" || pathname.startsWith("/chats/");
@@ -118,13 +120,22 @@ export function Layout() {
                 </NavLink>
               );
             })}
+            <button type="button" onClick={() => setFeedback(true)} className="flex min-h-10 cursor-pointer items-center gap-2.5 rounded-[10px] px-3 text-[13px] font-semibold text-fog hover:bg-channel/60 hover:text-bone">
+              <MessageSquarePlus aria-hidden className="size-4" />
+              Feedback
+            </button>
           </nav>
         </div>
       </aside>
 
       <header inert={over} className="flex items-center px-4 pt-[calc(12px+var(--safe-top))] pb-1 md:hidden">
         <Brand />
+        <button type="button" className="btn ml-auto text-bone hover:bg-channel" onClick={() => setFeedback(true)}>
+          <MessageSquarePlus aria-hidden className="size-4" />
+          Feedback
+        </button>
       </header>
+      {feedback && <Feedback onClose={() => setFeedback(false)} />}
 
       {/* The page's side panel portals into the dock, so the page itself can be inert under a dialog. */}
       <DockContext value={dock}>
