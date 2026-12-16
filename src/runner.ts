@@ -1574,7 +1574,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     if (command === null) throw new AgentMissingError(`The agent "${agent}" is no longer in Settings; add it back or change the job's agent`);
     const model = piModelOf(agent);
     const unavailable = model === null ? null : await this.piModels.unavailable(model);
-    if (unavailable) throw new AgentMissingError(`${unavailable}; change the job's agent`);
+    if (unavailable) throw new AgentMissingError(unavailable);
     return command;
   }
 

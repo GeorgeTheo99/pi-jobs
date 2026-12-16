@@ -59,6 +59,8 @@ export type StructuredVerdict = Exclude<Verdict, "unknown"> | "answered";
  * When present, these fields are authoritative over prose scraping.
  */
 export interface StructuredRunResult {
+  /** Proposed settings only. No commands, permission changes or job IDs. */
+  jobFix?: { schedule?: string; timeoutMinutes?: number; retries?: number };
   verdict?: StructuredVerdict;
   /** A recommendation is never itself permission to execute. */
   plan?: "ready" | "decision" | "answer";
@@ -100,6 +102,14 @@ export function parseStructuredResult(raw: string | null | undefined): Structure
   if (result.plan === "decision" && Array.isArray(obj.choices) && obj.choices.length <= 6 &&
       obj.choices.every((c) => typeof c === "string" && c.trim() && c.length <= 100 && !/[\r\n]/.test(c))) {
     result.choices = obj.choices.map((c: string) => c.trim());
+  }
+  if (result.plan === "answer" && obj.jobFix && typeof obj.jobFix === "object" && !Array.isArray(obj.jobFix)) {
+    const fix = obj.jobFix as Record<string, unknown>;
+    const keys = Object.keys(fix);
+    if (keys.length && keys.every((key) => {
+      if (key === "schedule") return typeof fix.schedule === "string" && fix.schedule.length <= 120 && /^\S+( \S+){4}$/.test(fix.schedule);
+      return (key === "timeoutMinutes" || key === "retries") && Number.isInteger(fix[key]);
+    })) result.jobFix = fix;
   }
   const verdict = normalizeVerdict(obj.verdict);
   if (verdict) result.verdict = verdict;

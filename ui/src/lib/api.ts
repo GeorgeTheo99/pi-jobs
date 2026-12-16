@@ -111,6 +111,10 @@ export interface HandoffSummary {
 /** An item as the server sends it: its runs (oldest first) and what it needs next. */
 export interface ItemThread {
   revision: string;
+  jobFix?: {
+    before: Pick<Job, "schedule" | "timeoutMinutes" | "retries">;
+    changes: { schedule?: string; timeoutMinutes?: number; retries?: number };
+  } | null;
   action: "start" | "retry" | "proceed" | null;
   choices: string[];
   autoRelease: boolean;
@@ -836,6 +840,8 @@ export const api = {
     return request<ItemData[]>("GET", `/api/items${query.size ? `?${query}` : ""}`);
   },
   /** A run's item, with every run's report. */
+  fixJob: (runId: number, revision: string) =>
+    request<Job>("POST", `/api/runs/${runId}/fix-job`, { revision }),
   message: (runId: number, revision: string, message: string, action?: ItemThread["action"], agent?: AgentId | null) =>
     request<Run>("POST", `/api/runs/${runId}/message`, { revision, message, action, agent }),
   item: (runId: number) => request<ItemData>("GET", `/api/runs/${runId}/item`),

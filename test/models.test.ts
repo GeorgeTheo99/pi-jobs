@@ -45,6 +45,37 @@ test("lists Pi's aliases and the Claude bridge from the pi agent's launcher, onc
   assert.match((await models.unavailable("gone")) ?? "", /no model alias "gone"/);
 });
 
+test("a cold catalog retries once for concurrent triage and UI requests; failures aren't cached", async () => {
+  const fake = fakePi();
+  let attempts = 0;
+  const models = new PiModels({ env: {}, piCommand: () => "pi", exec: async (argv) => {
+    if (argv.at(-1) === "--json" && [1, 3, 4].includes(++attempts)) return { code: 1, stdout: "" };
+    return fake.exec(argv);
+  } });
+  const [error, list] = await Promise.all([models.unavailable("gpt"), models.list()]);
+  assert.equal(error, null);
+  assert.equal(list.error, null);
+  assert.equal(attempts, 2);
+  assert.match(await models.unavailable("new") ?? "", /can't be listed/);
+  assert.equal(attempts, 4);
+  assert.equal(await models.unavailable("gpt"), null);
+  assert.equal(attempts, 5);
+});
+
+test("a missing alias is checked against a fresh catalog before rejecting it", async () => {
+  const fake = fakePi();
+  let first = true;
+  const models = new PiModels({ env: {}, piCommand: () => "pi", exec: async (argv) => {
+    if (first && argv.at(-1) === "--json") {
+      first = false;
+      return { code: 0, stdout: '{"version":1,"models":[]}' };
+    }
+    return fake.exec(argv);
+  } });
+  await models.list();
+  assert.equal(await models.unavailable("gpt"), null);
+});
+
 test("without the Claude bridge, it isn't listed", async () => {
   const list = await new PiModels({ env: {}, piCommand: () => "pi -p {prompt}", exec: fakePi("no-bridge").exec }).list();
   assert.ok(!list.models.some((m) => m.alias === "claude"));

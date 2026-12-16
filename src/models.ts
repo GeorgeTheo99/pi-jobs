@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { commandProgram, splitCommand } from "./agents.ts";
 
 /** One of Pi's model aliases, as `pi models --json` lists it (plus the Claude bridge, `pi claude`). */
@@ -37,6 +38,9 @@ export interface PiModelList {
   error: string | null;
 }
 
+// A cold listing can run the launcher's own provider probes in sequence
+// (20 s for the Claude bridge, 8 s for agy, plus default model lookup).
+const LIST_TIMEOUT_MS = 50_000;
 const PROBE_TIMEOUT_MS = 20_000;
 const CACHE_MS = 30_000;
 
@@ -44,7 +48,8 @@ type Exec = (argv: string[], env: NodeJS.ProcessEnv) => Promise<{ code: number; 
 
 const exec: Exec = (argv, env) =>
   new Promise((resolve) => {
-    const child = execFile(argv[0]!, argv.slice(1), { env, timeout: PROBE_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
+    const timeout = argv.at(-1) === "--json" ? LIST_TIMEOUT_MS : PROBE_TIMEOUT_MS;
+    const child = execFile(argv[0]!, argv.slice(1), { env, timeout, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
       const code = error ? (typeof error.code === "number" ? error.code : 1) : 0;
       resolve({ code, stdout: String(stdout) });
     });
@@ -84,7 +89,7 @@ function readPlainPiDefault(env: NodeJS.ProcessEnv, models: PiModel[]): PiDefaul
  * (which lists aliases offline) from stock Pi (which would take "models" as a prompt).
  */
 export class PiModels {
-  private cached: { at: number; list: Promise<PiModelList> } | null = null;
+  private cached: { command: string; expires: number; list: Promise<PiModelList> } | null = null;
   private readonly env: NodeJS.ProcessEnv;
   private readonly piCommand: () => string;
   private readonly run: Exec;
@@ -96,22 +101,36 @@ export class PiModels {
   }
 
   list(): Promise<PiModelList> {
-    if (!this.cached || Date.now() - this.cached.at > CACHE_MS) this.cached = { at: Date.now(), list: this.read() };
-    return this.cached.list;
+    const command = this.piCommand();
+    if (this.cached?.command === command && Date.now() < this.cached.expires) return this.cached.list;
+    // Even a cold probe longer than the TTL is shared. Never pin a failed probe for 30 s.
+    const list = this.read(command).then((result) => {
+      if (this.cached?.list === list) this.cached.expires = result.error ? 0 : Date.now() + CACHE_MS;
+      return result;
+    });
+    this.cached = { command, expires: Infinity, list };
+    return list;
   }
 
   /** Why "pi:<alias>" can't run now, or null when Pi's launcher has that alias. */
   async unavailable(alias: string): Promise<string | null> {
-    const { models, error } = await this.list();
-    if (error) return `Pi's models can't be listed (${error}), so "pi:${alias}" can't be checked`;
-    if (models.some((m) => m.alias === alias || m.aliases.includes(alias))) return null;
+    const matches = (m: PiModel) => m.alias === alias || m.aliases.includes(alias);
+    const first = this.list();
+    let result = await first;
+    if (!result.error && !result.models.some(matches)) {
+      // A newly available alias may be missing from a still-valid snapshot.
+      if (this.cached?.list === first) this.cached = null;
+      result = await this.list();
+    }
+    if (result.error) return `Pi's models can't be listed (${result.error}), so "pi:${alias}" can't be checked. Try again.`;
+    if (result.models.some(matches)) return null;
     return `Pi has no model alias "${alias}" (see pi models)`;
   }
 
-  private async read(): Promise<PiModelList> {
+  private async read(command: string): Promise<PiModelList> {
     let pi: string[];
     try {
-      const args = splitCommand(this.piCommand());
+      const args = splitCommand(command);
       // The program and anything before it (`env VAR=value …`), without the pi agent's own options.
       pi = args.slice(0, args.indexOf(commandProgram(args)) + 1);
     } catch (error) {
@@ -119,11 +138,20 @@ export class PiModels {
     }
     // Only Pi's own launcher has models: another program (`node x.mjs …`) must never get "models" as an argument.
     if (pi.length === 0 || path.basename(pi.at(-1)!) !== "pi") return { models: [], defaultModel: null, error: "the pi agent's command doesn't run pi" };
-    const help = await this.run([...pi, "models", "--help"], this.env);
+    // A launcher warming up can fail before it has a catalog. Retry discovery,
+    // never the agent itself, and never pass an unverified alias to plain Pi.
+    const probe = async (flag: string) => {
+      const argv = [...pi, "models", flag];
+      const result = await this.run(argv, this.env);
+      if (result.code === 0) return result;
+      await delay(1_000);
+      return this.run(argv, this.env);
+    };
+    const help = await probe("--help");
     if (help.code !== 0 || !help.stdout.includes("Usage: pi models") || !help.stdout.includes("--json")) {
       return { models: [], defaultModel: null, error: "this Pi has no model launcher (pi-shared's pi models)" };
     }
-    const listed = await this.run([...pi, "models", "--json"], this.env);
+    const listed = await probe("--json");
     if (listed.code !== 0) return { models: [], defaultModel: null, error: `pi models --json exited with code ${listed.code}` };
     let models: PiModel[];
     try {

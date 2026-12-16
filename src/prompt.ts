@@ -1,5 +1,5 @@
 import type { StructuredRunResult } from "./result.ts";
-import { RELEASE_MODES, type Job, type Run } from "./store.ts";
+import { MAX_RETRIES, RELEASE_MODES, type Job, type Run } from "./store.ts";
 
 const MAX_PAYLOAD_IN_PROMPT = 20_000;
 export const PAYLOAD_TOKEN = "{{payload}}";
@@ -147,7 +147,9 @@ export function buildPrompt(
         commandRepair
           ? "For a repository fix, recommend the changes and safe tests. Proceed only prepares a branch from the local checkout's committed HEAD. It cannot merge, publish, change services or repeat the command. Write JSON to $PI_JOBS_RESULT_FILE: {\"plan\":\"ready\"} for a concrete branch fix, or {\"plan\":\"decision\",\"choices\":[\"Option A\",\"Option B\"]} with your actual choices."
           : "No branch repair is available here. Do not offer an approval or a work run.",
-        'For advice or a fix requiring other access, write {"plan":"answer"} to $PI_JOBS_RESULT_FILE and explain how to continue in Pi. This result file is the only permitted write.',
+        `Current job settings: ${JSON.stringify({ schedule: job.schedule, timeoutMinutes: job.timeoutMinutes, retries: job.retries })}. Schedule is server-local cron. Retries wait 1, 4, 16… minutes; the delay isn't configurable.`,
+        `Separate recovery now from preventing another failure. If a settings change would prevent it, recommend one concrete change here even if a rerun would work. Explain why, including any risk of repeated effects. The owner can review it and click Fix job here without opening Pi or rerunning. Write {"plan":"answer","jobFix":{"schedule":"30 7 * * *"}} to $PI_JOBS_RESULT_FILE with your actual changes only: an existing schedule (five-field cron), timeoutMinutes (1–1440) or retries (0–${MAX_RETRIES}). Never recommend automatic retries for unsafe repeats.`,
+        'For advice alone write {"plan":"answer"}. Only refer to Continue in Pi for work that needs other access. The result file is the only permitted write.',
       ].join("\n"),
     );
   } else {

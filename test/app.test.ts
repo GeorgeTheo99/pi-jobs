@@ -126,6 +126,57 @@ test("a direct command approval prepares a repair branch; only Run again replays
   assert.equal(existsSync(path.join(app.repo, "marker")), true);
 });
 
+test("a command diagnosis offers reviewed settings, never a rerun or an arbitrary patch", async (t) => {
+  const app = await startApp(t);
+  app.useFakeAgent("settings-fix");
+  const job = app.store.createJob(app.jobInput({
+    kind: "command", command: "echo ran > marker", repoPath: app.root, baseRef: "", prompt: "", schedule: "30 6 * * *",
+  }), null);
+  const root = app.store.createRun(job.id, "schedule", "command", null, "queued", "command");
+  app.store.updateRun(root.id, { status: "failed", error: "missing closing prices" });
+  const url = `/api/runs/${root.id}`;
+  const view = async () => (await app.call("GET", url + "/item")).json.thread;
+  const apply = (revision: string) => app.call("POST", url + "/fix-job", { revision });
+  const diagnose = async () => {
+    const question = await app.call("POST", url + "/message", { revision: (await view()).revision, message: "Find a fix" });
+    const answer = await waitForFinish(app.runner, question.json.id);
+    assert.equal(answer.status, "succeeded", answer.error ?? "");
+    return answer;
+  };
+  assert.equal((await apply((await view()).revision)).status, 409);
+  const answer = await diagnose();
+  const first = await view();
+  assert.equal(first.action, "retry");
+  assert.equal(first.jobFix.before.schedule, job.schedule);
+  assert.deepEqual(first.jobFix.changes, { schedule: "30 7 * * *" });
+  assert.equal((await app.call("POST", url + "/fix-job", { revision: first.revision, command: "false" })).status, 400);
+  for (const jobFix of [{ schedule: "not cron" }, { schedule: "99 99 * * *" }, { retries: 6 }, { timeoutMinutes: 0 },
+    { retries: 1, command: "false" }, { schedule: job.schedule! }]) {
+    app.store.updateRun(answer.id, { structuredResult: { plan: "answer", jobFix } });
+    assert.equal((await view()).jobFix, null);
+  }
+  app.store.updateRun(answer.id, { structuredResult: answer.structuredResult });
+  const edited = app.store.updateJob(job.id, { ...job, retries: 2 }, null)!;
+  assert.equal((await apply(first.revision)).status, 409);
+  assert.equal((await view()).jobFix, null, "reloading can't revive a stale proposal");
+  const retry = app.store.createRetry(app.store.getRun(root.id)!, new Date());
+  app.store.updateRun(retry.id, { status: "succeeded" });
+  await diagnose();
+  const { revision } = await view();
+  assert.equal(app.store.getJob(job.id)!.schedule, job.schedule);
+  const runs = app.store.itemRuns(root.id).length;
+  const result = await apply(revision);
+  assert.equal(result.status, 200);
+  assert.equal(result.json.schedule, "30 7 * * *");
+  assert.ok(result.json.nextRunAt);
+  assert.equal(result.json.command, edited.command);
+  assert.equal(result.json.retries, edited.retries);
+  assert.equal((await view()).jobFix, null);
+  assert.equal((await apply(revision)).status, 409);
+  assert.equal(app.store.itemRuns(root.id).length, runs);
+  assert.equal(existsSync(path.join(app.root, "marker")), false);
+});
+
 test("command diagnosis uses scratch space and only an explicit retry repeats the original input", async (t) => {
   const app = await startApp(t);
   app.useFakeAgent("noop");

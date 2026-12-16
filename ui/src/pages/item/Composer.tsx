@@ -24,28 +24,39 @@ export function Composer({ item, thread, job, busy, stale, onStarted, onDismiss 
   const [draftRevision, setDraftRevision] = useState(thread.revision);
   const [agent, setAgent] = useState<AgentId | null | undefined>(state?.itemId === item.id ? state.agent ?? undefined : undefined);
   const [starting, setStarting] = useState(false);
+  const [fixedRun, setFixedRun] = useState<number | null>(null);
   const [error, setError] = useState<Error | null>(null);
   const changed = !!text.trim() && draftRevision !== thread.revision;
   const disabled = stale || !!busy || starting;
-  const send = async (message: string, action?: ItemThread["action"]) => {
-    if (disabled || !message.trim() || changed) return;
+  const submit = async (operation: () => Promise<void>) => {
+    if (disabled || changed) return;
     setStarting(true);
     setError(null);
     try {
-      await api.message(item.id, thread.revision, message.trim(), action, agent);
-      setText("");
-      setAgent(undefined);
-      await onStarted();
+      await operation();
     } catch (err) {
       setError(err instanceof Error ? err : new Error(String(err)));
+    }
+    try {
       await onStarted();
     } finally {
       setStarting(false);
     }
   };
+  const send = (message: string, action?: ItemThread["action"]) => submit(async () => {
+    if (!message.trim()) return;
+    await api.message(item.id, thread.revision, message.trim(), action, agent);
+    setText("");
+    setAgent(undefined);
+  });
+  const fixJob = () => submit(async () => {
+    await api.fixJob(item.id, thread.revision);
+    setFixedRun(item.latest.id);
+  });
   return (
     <section aria-label="Next message" className="grid min-w-0 gap-4 border-t border-steel/40 pt-5">
-      {!busy && <Approval item={item} job={job} thread={thread} disabled={disabled || !!text.trim()} send={send} onDismiss={onDismiss} />}
+      {!busy && <Approval item={item} job={job} thread={thread} disabled={disabled || !!text.trim()} send={send}
+        onFix={fixJob} fixed={fixedRun === item.latest.id} onDismiss={onDismiss} />}
       <form className="grid min-w-0 gap-2" onSubmit={(event) => { event.preventDefault(); void send(text); }}>
         <label htmlFor="composer" className="sr-only">Message to the agent</label>
         <textarea id="composer" className="field min-h-[84px] resize-y leading-relaxed" value={text} readOnly={starting}

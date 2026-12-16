@@ -5,6 +5,7 @@ import { HttpError, intParam, readChunk, readJson } from "../http.ts";
 import { MAX_BULK_ITEMS, WAITING_STATES, closableWork, itemView, listItems, listRunView, reverifyTarget, runView } from "../items.ts";
 import { resolve } from "../resolution.ts";
 import { ACTIVE_STATUSES, type Run } from "../store.ts";
+import { workspacePolicy } from "../workspace.ts";
 import { MAX_INSTRUCTIONS, agentError } from "../validate.ts";
 import type { AppContext, Route } from "./context.ts";
 
@@ -98,14 +99,16 @@ export function runRoutes(ctx: AppContext): Route[] {
     ],
     [
       "POST",
-      /^\/api\/runs\/(\d+)\/message$/,
-      async (req, [id]) => {
+      /^\/api\/runs\/(\d+)\/(message|fix-job)$/,
+      async (req, [id, operation]) => {
         const owner = ctx.sessions.get(req);
         if (!owner || ctx.chatSessions.has(req)) throw new HttpError(403, "Reply directly from the item");
         const body = await readJson(req);
         const message = typeof body.message === "string" ? body.message.trim() : "";
-        if (!message || message.length > MAX_INSTRUCTIONS) throw new HttpError(400, "Enter a shorter, non-empty message");
-        const agent = await parseRunAgent(body, false);
+        const fixing = operation === "fix-job";
+        if (fixing && Object.keys(body).some((key) => key !== "revision")) throw new HttpError(400, "Only the reviewed revision is accepted");
+        if (!fixing && (!message || message.length > MAX_INSTRUCTIONS)) throw new HttpError(400, "Enter a shorter, non-empty message");
+        const agent = fixing ? undefined : await parseRunAgent(body, false);
         const target = ctx.findRun(id);
         const snapshot = findJob(String(target.jobId));
         const base = await repairBase(snapshot, store.itemRuns(target.itemId));
@@ -121,6 +124,13 @@ export function runRoutes(ctx: AppContext): Route[] {
         }
         store.assertCanStart(target.itemId);
         store.assertIndependent(target.itemId);
+        if (fixing) {
+          if (!thread.jobFix || workspacePolicy(store, job.id).archived) throw new HttpError(409, "Ask for a new job fix before applying changes.");
+          // Only the server's reviewed settings, never a patch supplied by the client.
+          const updated = store.updateJob(job.id, { ...job, ...thread.jobFix.changes }, job.webhookToken)!;
+          ctx.scheduler.sync(updated);
+          return ctx.jobView(updated);
+        }
         const waiting = work.status === "awaiting_approval";
         const command = job.kind === "command" || work.mode === "command";
         if (body.action === "retry" && command && !waiting && message === "Run again") {

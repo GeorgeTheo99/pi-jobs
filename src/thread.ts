@@ -1,6 +1,22 @@
 import { createHash } from "node:crypto";
 import { directoryKey, git } from "./git.ts";
-import type { Handoff, Job, Run } from "./store.ts";
+import { cronError } from "./scheduler.ts";
+import { MAX_RETRIES, type Handoff, type Job, type Run } from "./store.ts";
+
+/** Only a diagnosis of this job's current settings can offer a settings edit. */
+function settingsFix(job: Job, runs: Run[], last: Run, work: Run) {
+  const fix = last.structuredResult?.jobFix;
+  if (!fix || job.kind !== "command" || work.mode !== "command" || work.closedAt ||
+      last.mode !== "ask" || !last.startedAt || job.updatedAt > last.startedAt ||
+      !runs.some((r) => r.mode === "command" && (r.status === "failed" || r.status === "timed_out"))) return null;
+  const { schedule, timeoutMinutes, retries } = fix;
+  if (schedule !== undefined && (!job.schedule || cronError(schedule))) return null;
+  if (timeoutMinutes !== undefined && (timeoutMinutes < 1 || timeoutMinutes > 1440)) return null;
+  if (retries !== undefined && (retries < 0 || retries > MAX_RETRIES)) return null;
+  const before = { schedule: job.schedule, timeoutMinutes: job.timeoutMinutes, retries: job.retries };
+  if (Object.entries(fix).every(([key, value]) => before[key as keyof typeof before] === value)) return null;
+  return { before, changes: fix };
+}
 
 /** Never promote an arbitrary working directory (including a subfolder of
  * some unrelated checkout) to an editable repository. */
@@ -33,12 +49,13 @@ export function threadView(runs: Run[], job: Job, handoff?: Pick<Handoff, "id" |
   const action = command ? (waiting ? "start" : repair ? "proceed" : "retry")
     : ready || choices.length ? "proceed"
     : waiting && !reviewed ? "start" : null;
+  const jobFix = reviewed && plan === "answer" && !waiting ? settingsFix(job, runs, last, work) : null;
   const revision = createHash("sha256").update(JSON.stringify([
-    base, handoff?.id, handoff?.returnedAt, job.updatedAt, job.enabled, job.autoRelease, job.agent, job.baseRef,
+    base, jobFix, handoff?.id, handoff?.returnedAt, job.updatedAt, job.enabled, job.autoRelease, job.agent, job.baseRef,
     job.prompt, job.command, job.repoPath, job.checkCommand, job.releaseInstructions, job.verifyCommand,
     runs.map((r) => [r.id, r.agent, r.status, r.closedAt, r.headCommit, r.instructions, r.summary, r.structuredResult]),
   ])).digest("hex");
-  return { revision, action, choices, autoRelease: !command && job.autoRelease && job.enabled, command: command ? job.command : null };
+  return { revision, action, choices, jobFix, autoRelease: !command && job.autoRelease && job.enabled, command: command ? job.command : null };
 }
 
 /** A whole direct reply, never a keyword search in a transcript or an agent verdict. */

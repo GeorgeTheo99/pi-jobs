@@ -178,6 +178,41 @@ test("command repairs keep approval separate from replay", () => {
   expect(send.mock.calls).toEqual([["Proceed", "proceed"], ["Run again", "retry"]]);
 });
 
+test("Fix job previews the schedule and applies only the reviewed revision, not Run again", async () => {
+  vi.spyOn(api, "settings").mockRejectedValue(new Error("no settings"));
+  vi.spyOn(api, "piModels").mockResolvedValue({ models: [], error: null });
+  const apply = vi.spyOn(api, "fixJob").mockResolvedValue(baseJob);
+  const message = vi.spyOn(api, "message").mockResolvedValue(root);
+  const failed = baseRun({ mode: "command", status: "failed" });
+  const answer = baseRun({ id: 52, mode: "ask", status: "succeeded" });
+  const diagnosis = { ...item, runs: [failed, answer], latestWork: failed, latest: answer, state: "failed" as const };
+  const plan = { ...thread, action: "retry" as const, command: "sync", jobFix: {
+    before: { schedule: "30 6 * * *", timeoutMinutes: 45, retries: 1 }, changes: { schedule: "30 7 * * *" },
+  } };
+  const refresh = vi.fn().mockResolvedValue(null);
+  render(<MemoryRouter><Composer item={diagnosis} job={baseJob} busy={null} stale={false} thread={plan} onStarted={refresh} /></MemoryRouter>);
+  expect(screen.getByText(/Daily 6:30/)).toBeTruthy();
+  expect(screen.getByText("Daily 7:30")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Run again" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Fix job" }));
+  expect(await screen.findByText(/updated for future runs/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Fix job" })).toBeNull();
+  expect(apply).toHaveBeenCalledWith(51, "snapshot");
+  expect(message).not.toHaveBeenCalled();
+  expect(refresh).toHaveBeenCalled();
+  vi.restoreAllMocks();
+});
+
+test("a successful retry can still request prevention advice for an earlier failure", () => {
+  const send = vi.fn();
+  const failed = baseRun({ mode: "command", status: "failed" });
+  const retry = baseRun({ id: 53, mode: "command", status: "succeeded" });
+  render(<Approval item={{ ...item, state: "closed", latest: retry, latestWork: retry, runs: [failed, retry] }}
+    thread={{ ...thread, action: "retry", command: "sync" }} job={baseJob} disabled={false} send={send} />);
+  fireEvent.click(screen.getByRole("button", { name: "Suggest job fix" }));
+  expect(send).toHaveBeenCalledWith(expect.stringContaining("propose a specific job fix"));
+});
+
 test("before a proposal the owner can investigate without approving", () => {
   const send = vi.fn();
   render(<Approval item={item} thread={{ ...thread, action: "start" }} job={baseJob} disabled={false} send={send} />);

@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.39.1",
+  "version": "0.40.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "In new item and Inbox handoffs to Pi, say “Proceed and release” to approve the plan and its release in one reply. Pi reviews and checks the changes, verifies delivery and closes each fixed item without asking you to approve each commit. “Proceed” alone still stops before release."
+    "releaseNotes": "Review and apply a recommended schedule, timeout or retry change directly on a failed command item with Fix job. It updates future runs without repeating the command. Suggest job fix also works after a successful retry. Pi model discovery now gives slow launches more time and retries temporary failures before triage."
   },
   "private": true,
   "license": "Apache-2.0",

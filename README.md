@@ -216,7 +216,11 @@ and the recorded output. For a failed command at a Git repository root, **Procee
 (or a direct `approved` reply to a ready plan without choices) prepares the proposed fix
 from committed local HEAD in an isolated worktree. The agent runs targeted tests and
 returns a branch for review. This does not merge, publish or rerun the command.
-Use **Continue in Pi** for non-repository fixes or to review and apply the branch.
+For a command failure, the agent can recommend changing an existing schedule, timeout
+or retry count. **Fix job** applies the settings shown for future runs only. It won't
+change the command, start a run or approve a branch. **Suggest job fix** asks for a
+fresh recommendation, including after a successful retry. Use **Continue in Pi**
+for other non-repository fixes or to review and apply the branch.
 Check for partial effects first. Only **Run again** repeats the command with its
 original input, on the same item, in the configured directory.
 
@@ -555,7 +559,8 @@ model alias it lists (`pi models`, including two-word Antigravity aliases like `
 `pi:<alias>`: Pi's command with the alias words first, such as `pi claude -p {prompt}` or `pi agy neon -p {prompt}`. The list is read
 live from the server's `pi` (`GET /api/pi-models`, refreshed every 30 seconds), so new aliases need
 no setup; pick them under Pi for a job, a chat or the default. An alias is checked when it is chosen
-and again when a run starts: a run whose alias is gone fails at once, since Pi's launcher would
+and again when a run starts. A failed launcher probe gets one retry and isn't cached.
+A missing alias gets a fresh lookup before the run fails, since Pi's launcher would
 otherwise read an unknown alias as the start of the prompt. With stock Pi, which has no aliases,
 pi-jobs never asks it for models.
 

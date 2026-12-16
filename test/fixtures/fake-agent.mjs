@@ -17,6 +17,12 @@ function spawnStubbornChild(detached = false) {
 console.log(`fake agent (${mode}) in ${process.cwd()} run=${process.env.PI_JOBS_RUN_ID}`);
 
 switch (mode) {
+  case "settings-fix":
+    if (!prompt.includes('"schedule":"30 6 * * *"') || !prompt.includes("Fix job")) throw new Error("Missing settings context");
+    writeFileSync(process.env.PI_JOBS_RESULT_FILE, JSON.stringify({
+      plan: "answer", summary: "Move the sync later to wait for closing prices.", jobFix: { schedule: "30 7 * * *" },
+    }));
+    break;
   case "recommend":
     writeFileSync(process.env.PI_JOBS_RESULT_FILE, JSON.stringify({
       plan: "ready", summary: "Preserve local links and check offline.",
