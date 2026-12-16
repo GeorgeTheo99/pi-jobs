@@ -6,7 +6,7 @@ import { AgentSelect } from "@/components/AgentSelect";
 import { ChatComposer, ChatTurnView } from "@/components/Chat";
 import { FolderAccessPicker } from "@/components/FolderAccessPicker";
 import { ErrorNote, Skeleton } from "@/components/ui";
-import { ApiError, agentLabel, api, type AgentId, type Finding } from "@/lib/api";
+import { ApiError, agentLabel, api, type AgentId, type ChatIntent, type Finding } from "@/lib/api";
 import { chatDraftKey, newChatDraftKey } from "@/lib/chatState";
 import { DockContext, OpenChatContext, useDockBeside } from "@/lib/dock";
 import { useChat } from "@/lib/useChat";
@@ -33,11 +33,17 @@ function Suggestions({ questions, disabled, onAsk }: { questions: string[]; disa
   );
 }
 
-type Scope = { runId: number; jobId?: never } | { jobId: number; runId?: never };
+type Scope =
+  | { runId: number; jobId?: never; jobs?: never }
+  | { jobId: number; runId?: never; jobs?: never }
+  | { jobs: true; jobId?: never; runId?: never };
 const ignorePoint = () => {};
 function Conversation({
   chatId,
   questions,
+  intent,
+  placeholder = "Ask a follow-up, or give a command…",
+  readOnlyHint,
   onGone,
   openChat,
   suggestedDir,
@@ -46,6 +52,9 @@ function Conversation({
 }: {
   chatId: number;
   questions: string[];
+  intent?: ChatIntent;
+  placeholder?: string;
+  readOnlyHint?: string;
   /** The chat was deleted elsewhere. */
   onGone: () => void;
   openChat?: (id: number) => void;
@@ -75,7 +84,7 @@ function Conversation({
   const focusedRunIds = chat.runIds ?? [];
   const linkedRun = chat.runId ?? chat.origin?.runId;
   const parentChat = chat.origin?.chatId;
-  const send = async (message: string) => setData(await api.sendChat(chat.id, message));
+  const send = async (message: string) => setData(await api.sendChat(chat.id, message, intent));
   return (
     <>
       {openChat && (
@@ -166,11 +175,12 @@ function Conversation({
           compact
           draftKey={chatDraftKey(chat.id)}
           busy={chat.busy}
-          placeholder="Ask a follow-up, or give a command…"
+          placeholder={placeholder}
           hint={
-            dirs.length > 0
+            readOnlyHint ??
+            (dirs.length > 0
               ? "Has pi-jobs CLI access and direct folder access; can also propose action cards."
-              : "Has pi-jobs CLI access and proposes action cards; grant folder access above to edit repo files."
+              : "Has pi-jobs CLI access and proposes action cards; grant folder access above to edit repo files.")
           }
           onSend={send}
         />
@@ -201,7 +211,9 @@ export function SideChat({
   onPoint?: (runIds: number[] | null) => void;
   onItemsChanged?: () => void;
 }) {
-  const subject = scope && (scope.runId ? `run #${scope.runId}` : `job #${scope.jobId}`);
+  const isJobs = Boolean(scope && "jobs" in scope && scope.jobs);
+  const itemScope = scope && !isJobs ? scope : undefined;
+  const subject = itemScope && (itemScope.runId ? `run #${itemScope.runId}` : `job #${itemScope.jobId}`);
   const { node, occupy } = useContext(DockContext);
   const beside = useDockBeside();
   const [startError, setStartError] = useState<string | null>(null);
@@ -224,13 +236,13 @@ export function SideChat({
       setChatId(
         (
           await api.createChat(message, {
-            ...(scope ?? { inbox: true }),
+            ...(isJobs ? { intent: "triage" as const } : itemScope ?? { inbox: true }),
             ...(allowedDirs.length > 0 ? { allowedDirs } : {}),
             ...(agent ? { agent } : {}),
           })
         ).id,
       );
-      if (scope) onItemsChanged?.();
+      if (itemScope) onItemsChanged?.();
     } finally {
       setStarting(false);
     }
@@ -240,11 +252,17 @@ export function SideChat({
     <>
       <header className="flex items-center gap-1 border-b border-steel/40 py-2.5 pr-2 pl-4 pt-[calc(10px+var(--safe-top))] md:pt-2.5">
         <h2 className="mr-auto text-[14px] font-bold text-bone">
-          {scope ? chatId ? `Chat #${chatId}` : `New chat · ${subject}` : "Inbox chat"}
+          {isJobs ? (chatId ? `AI organize · Chat #${chatId}` : "AI organize") : itemScope ? (chatId ? `Chat #${chatId}` : `New chat · ${subject}`) : "Inbox chat"}
         </h2>
         {chatId !== null && (
           <>
-            <button type="button" className="icon-btn" aria-label={scope ? `New chat about ${subject}` : "New chat"} title={scope ? `New chat about ${subject}` : "New chat"} onClick={() => setChatId(null)}>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label={isJobs ? "New AI organize chat" : itemScope ? `New chat about ${subject}` : "New chat"}
+              title={isJobs ? "New AI organize chat" : itemScope ? `New chat about ${subject}` : "New chat"}
+              onClick={() => setChatId(null)}
+            >
               <Plus aria-hidden className="size-4" />
             </button>
             <Link to={`/chats/${chatId}`} className="icon-btn" aria-label="Open in Chat" title="Open in Chat">
@@ -260,10 +278,15 @@ export function SideChat({
         <>
           <div className="grid min-h-0 flex-1 content-start gap-4 overflow-y-auto p-4">
             <div className="grid gap-1">
-              <h3 className="text-[16px] font-semibold text-bone">{scope ? `Ask about ${subject}` : "Ask about the whole Inbox"}</h3>
+              <h3 className="text-[16px] font-semibold text-bone">
+                {isJobs ? "Organize jobs with AI" : itemScope ? `Ask about ${subject}` : "Ask about the whole Inbox"}
+              </h3>
               <p className="text-[13px] leading-relaxed text-bone/75">
-                {scope ? "The agent gets the current context. To work on repository files, grant folder access in Settings."
-                  : "For one report, open the item. For a group, select items in the Inbox and choose Get suggestions."}
+                {isJobs
+                  ? "Reviews your jobs read-only and proposes folder moves as cards. Nothing changes until you click Apply."
+                  : itemScope
+                    ? "The agent gets the current context. To work on repository files, grant folder access in Settings."
+                    : "For one report, open the item. For a group, select items in the Inbox and choose Get suggestions."}
               </p>
             </div>
             <Suggestions questions={finding ? [
@@ -283,7 +306,7 @@ export function SideChat({
                   </label>
                   <AgentSelect
                     id="inbox-chat-agent"
-                    ariaLabel="Inbox chat agent"
+                    ariaLabel={isJobs ? "AI organize agent" : "Inbox chat agent"}
                     className="field w-auto max-w-[240px] py-1 text-[12px]"
                     value={agent}
                     defaultLabel={settings ? `Default (${agentLabel(settings.defaultAgent)})` : "Default agent"}
@@ -301,21 +324,40 @@ export function SideChat({
               compact
               autoFocus={beside}
               busy={starting}
-              draftKey={scope ? newChatDraftKey(scope.jobId, scope.runId) : undefined}
-              placeholder={scope ? `Ask about ${subject}…` : "Ask about what's waiting, or say what to fix or clean up…"}
+              draftKey={itemScope ? newChatDraftKey(itemScope.jobId, itemScope.runId) : undefined}
+              placeholder={
+                isJobs
+                  ? "Describe how to group your jobs (e.g. by repo, by purpose, archive paused)…"
+                  : itemScope
+                    ? `Ask about ${subject}…`
+                    : "Ask about what's waiting, or say what to fix or clean up…"
+              }
               hint={
-                allowedDirs.length > 0
-                  ? "Has pi-jobs CLI access and direct folder access; can also propose action cards."
-                  : "Has pi-jobs CLI access and proposes action cards; grant folder access above to edit repo files."
+                isJobs
+                  ? "Read-only — proposes folder cards; nothing changes until you click Apply."
+                  : allowedDirs.length > 0
+                    ? "Has pi-jobs CLI access and direct folder access; can also propose action cards."
+                    : "Has pi-jobs CLI access and proposes action cards; grant folder access above to edit repo files."
               }
               onSend={start}
             />
           </div>
         </>
       ) : (
-        <OpenChatContext value={scope ? setChatId : null}>
-          <Conversation key={chatId} chatId={chatId} questions={questions} onGone={scope ? onClose : forget}
-            openChat={scope ? setChatId : undefined} suggestedDir={suggestedDir} onPoint={onPoint} onItemsChanged={onItemsChanged} />
+        <OpenChatContext value={itemScope ? setChatId : null}>
+          <Conversation
+            key={chatId}
+            chatId={chatId}
+            questions={isJobs ? [] : questions}
+            intent={isJobs ? "triage" : undefined}
+            placeholder={isJobs ? "Ask to adjust folders or moves…" : undefined}
+            readOnlyHint={isJobs ? "Read-only — proposes updated folder cards; nothing changes until you click Apply." : undefined}
+            onGone={itemScope ? onClose : forget}
+            openChat={itemScope ? setChatId : undefined}
+            suggestedDir={suggestedDir}
+            onPoint={onPoint}
+            onItemsChanged={onItemsChanged}
+          />
         </OpenChatContext>
       )}
     </>,

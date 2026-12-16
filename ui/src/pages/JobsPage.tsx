@@ -8,26 +8,33 @@ import {
   FolderInput,
   FolderOpen,
   FolderX,
-  MessagesSquare,
   Pencil,
   Play,
   Plus,
   RadioTower,
   Search,
+  Sparkles,
   X,
 } from "lucide-react";
-import { useId, useMemo, useState, type DragEvent, type FormEvent } from "react";
+import { useCallback, useId, useMemo, useState, type DragEvent, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { AgentSelect } from "@/components/AgentSelect";
+import { SideChat } from "@/components/SideChat";
 import { ErrorNote, PageHeader, Skeleton, StatusPill, Switch } from "@/components/ui";
-import { api, type Job } from "@/lib/api";
+import { api, type AgentId, type Job } from "@/lib/api";
+import { setCachedChat } from "@/lib/chatState";
 import { describeSchedule, relativeTime, repoName } from "@/lib/format";
 import {
+  AI_ORGANIZE_PRESETS,
   VALID_KIND_FILTERS,
   VALID_SORT_ORDERS,
   VALID_STATUS_FILTERS,
+  aiOrganizeSuggestions,
+  buildAiOrganizePrompt,
   compareJobs,
   filterJobs,
   groupJobsByFolder,
+  type AiOrganizeScope,
   type JobKindFilter,
   type JobSortOrder,
   type JobStatusFilter,
@@ -36,9 +43,31 @@ import { useNow, usePoll, useRefreshOnChange } from "@/lib/usePoll";
 
 const COLLAPSED_KEY = "pi-jobs-collapsed-folders";
 const SORT_KEY = "pi-jobs-sort-order";
+const AI_ORGANIZE_CHAT_KEY = "pi-jobs-organize-chat";
 const UNFILED_PARAM = "__unfiled__";
 const UNFILED_COLLAPSE_KEY = "__unfiled__";
-const ORGANIZE_CHAT_URL = `/chats?prompt=${encodeURIComponent("Organize my jobs into folders")}`;
+
+function readAiOrganizeChatId(): number | null {
+  try {
+    const raw = typeof localStorage?.getItem === "function" ? localStorage.getItem(AI_ORGANIZE_CHAT_KEY) : null;
+    const id = Number(raw);
+    return Number.isInteger(id) && id > 0 ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeAiOrganizeChatId(id: number | null): void {
+  try {
+    if (id === null) {
+      if (typeof localStorage?.removeItem === "function") localStorage.removeItem(AI_ORGANIZE_CHAT_KEY);
+    } else if (typeof localStorage?.setItem === "function") {
+      localStorage.setItem(AI_ORGANIZE_CHAT_KEY, String(id));
+    }
+  } catch {
+    // Ignore storage errors.
+  }
+}
 
 function readCollapsed(): Set<string> {
   try {
@@ -102,6 +131,22 @@ export function JobsPage() {
   const [organizing, setOrganizing] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [bulkFolder, setBulkFolder] = useState("");
+
+  // AI organize panel & prompt state
+  const [aiPanelOpen, setAiPanelOpen] = useState(false);
+  const [aiChatId, setAiChatIdState] = useState<number | null>(readAiOrganizeChatId);
+  const [aiScopeChoice, setAiScopeChoice] = useState<AiOrganizeScope | null>(null);
+  const [aiGuidance, setAiGuidance] = useState("");
+  const [aiAgent, setAiAgent] = useState<AgentId | null>(null);
+  const [startingAi, setStartingAi] = useState(false);
+  const setAiChatId = useCallback((id: number | null) => {
+    writeAiOrganizeChatId(id);
+    setAiChatIdState(id);
+  }, []);
+  const closeAiPanel = useCallback(() => setAiPanelOpen(false), []);
+  const refreshJobs = useCallback(() => {
+    void refresh();
+  }, [refresh]);
 
   // Drag and drop state
   const [draggingJobId, setDraggingJobId] = useState<number | null>(null);
@@ -218,6 +263,27 @@ export function JobsPage() {
     const validIds = new Set((jobs ?? []).map((j) => j.id));
     return new Set([...selectedIds].filter((id) => validIds.has(id)));
   }, [jobs, selectedIds]);
+
+  const selectedJobs = useMemo(
+    () => (jobs ?? []).filter((j) => activeSelected.has(j.id)),
+    [jobs, activeSelected],
+  );
+  const totalUnfiledCount = useMemo(() => (jobs ?? []).filter((j) => j.folder === null).length, [jobs]);
+  const pausedCount = useMemo(() => (jobs ?? []).filter((j) => !j.enabled).length, [jobs]);
+  const aiScope: AiOrganizeScope =
+    aiScopeChoice === "selected" && activeSelected.size > 0
+      ? "selected"
+      : aiScopeChoice === "unfiled" && hasFolders && totalUnfiledCount > 0
+        ? "unfiled"
+        : aiScopeChoice === "all"
+          ? "all"
+          : activeSelected.size > 0
+            ? "selected"
+            : "all";
+  const aiSuggestions = useMemo(
+    () => aiOrganizeSuggestions({ hasFolders, unfiledCount: totalUnfiledCount, pausedCount }),
+    [hasFolders, totalUnfiledCount, pausedCount],
+  );
 
   const toggleCollapsed = (key: string) => {
     setCollapsed((current) => {
@@ -378,12 +444,39 @@ export function JobsPage() {
   };
 
   const toggleSelect = (jobId: number, checked: boolean) => {
+    setAiScopeChoice(null);
     setSelectedIds((current) => {
       const next = new Set(current);
       if (checked) next.add(jobId);
       else next.delete(jobId);
       return next;
     });
+  };
+
+  const startAiOrganize = async () => {
+    if (startingAi || !jobs || jobs.length === 0) return;
+    setActionError(null);
+    setNotice(null);
+    setStartingAi(true);
+    try {
+      const message = buildAiOrganizePrompt({
+        scope: aiScope,
+        selectedJobs,
+        guidance: aiGuidance,
+      });
+      const created = await api.createChat(message, {
+        intent: "triage",
+        ...(aiAgent ? { agent: aiAgent } : {}),
+      });
+      setCachedChat(created);
+      setAiChatId(created.id);
+      setAiPanelOpen(true);
+      setAiGuidance("");
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setStartingAi(false);
+    }
   };
 
   const onDragStartJob = (event: DragEvent, jobId: number) => {
@@ -604,16 +697,23 @@ export function JobsPage() {
                   onClick={() => {
                     setOrganizing((on) => !on);
                     setSelectedIds(new Set());
+                    setAiScopeChoice(null);
                     setMovingJobId(null);
                   }}
                 >
                   <FolderInput aria-hidden className="size-4" />
                   {organizing ? "Done" : "Organize"}
                 </button>
-                <Link to={ORGANIZE_CHAT_URL} className="btn btn-ghost" title="Ask Chat to organize jobs into folders">
-                  <MessagesSquare aria-hidden className="size-4" />
-                  Chat
-                </Link>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  aria-expanded={aiPanelOpen}
+                  title="Ask AI to organize jobs into folders"
+                  onClick={() => setAiPanelOpen((open) => !open)}
+                >
+                  <Sparkles aria-hidden className="size-4 text-amber" />
+                  {aiPanelOpen ? "Hide AI organize" : aiChatId !== null ? "Resume AI organize" : "AI organize"}
+                </button>
               </>
             )}
             <Link to={newJobHref} className="btn btn-primary">
@@ -729,48 +829,158 @@ export function JobsPage() {
         )}
 
         {organizing && jobs && jobs.length > 0 && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (bulkFolder.trim()) void moveSelectedToFolder(bulkFolder);
-            }}
-            className="flex flex-wrap items-center gap-2.5 rounded-[12px] border border-steel/50 bg-inkwell/70 px-4 py-3"
-          >
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              onClick={() => setSelectedIds(allVisibleSelected ? new Set() : new Set(visibleJobs.map((j) => j.id)))}
+          <div className="grid gap-3 rounded-[12px] border border-steel/50 bg-inkwell/70 px-4 py-3">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (bulkFolder.trim()) void moveSelectedToFolder(bulkFolder);
+              }}
+              className="flex flex-wrap items-center gap-2.5"
             >
-              {allVisibleSelected ? "Clear selection" : "Select all"}
-            </button>
-            <span className="text-[13px] text-fog tabular-nums">{activeSelected.size} selected</span>
-            <div className="flex flex-1 flex-wrap items-center gap-2 sm:justify-end">
-              <input
-                type="text"
-                list={folderDatalistId}
-                aria-label="Destination folder"
-                className="field !min-h-[32px] !w-full !py-1 !text-[13px] sm:!w-[210px]"
-                placeholder="Folder name…"
-                value={bulkFolder}
-                onChange={(e) => setBulkFolder(e.target.value)}
-              />
-              <button
-                type="submit"
-                className="btn btn-primary btn-sm"
-                disabled={savingMove || activeSelected.size === 0 || !bulkFolder.trim()}
-              >
-                Move to folder
-              </button>
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
-                disabled={savingMove || activeSelected.size === 0}
-                onClick={() => void moveSelectedToFolder(null)}
+                onClick={() => {
+                  setAiScopeChoice(null);
+                  setSelectedIds(allVisibleSelected ? new Set() : new Set(visibleJobs.map((j) => j.id)));
+                }}
               >
-                Unfile
+                {allVisibleSelected ? "Clear selection" : "Select all"}
               </button>
-            </div>
-          </form>
+              <span className="text-[13px] text-fog tabular-nums">{activeSelected.size} selected</span>
+              <div className="flex flex-1 flex-wrap items-center gap-2 sm:justify-end">
+                <input
+                  type="text"
+                  list={folderDatalistId}
+                  aria-label="Destination folder"
+                  className="field !min-h-[32px] !w-full !py-1 !text-[13px] sm:!w-[210px]"
+                  placeholder="Folder name…"
+                  value={bulkFolder}
+                  onChange={(e) => setBulkFolder(e.target.value)}
+                />
+                <button
+                  type="submit"
+                  className="btn btn-primary btn-sm"
+                  disabled={savingMove || activeSelected.size === 0 || !bulkFolder.trim()}
+                >
+                  Move to folder
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  disabled={savingMove || activeSelected.size === 0}
+                  onClick={() => void moveSelectedToFolder(null)}
+                >
+                  Unfile
+                </button>
+              </div>
+            </form>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void startAiOrganize();
+              }}
+              className="grid gap-2.5 border-t border-steel/35 pt-3"
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-bone">
+                  <Sparkles aria-hidden className="size-3.5 text-amber" />
+                  AI organize
+                </span>
+                <div role="group" aria-label="AI organize scope" className="flex flex-wrap items-center gap-1">
+                  {activeSelected.size > 0 && (
+                    <button
+                      type="button"
+                      aria-pressed={aiScope === "selected"}
+                      disabled={startingAi}
+                      onClick={() => setAiScopeChoice("selected")}
+                      className={`chip cursor-pointer transition-colors ${
+                        aiScope === "selected" ? "chip-current" : "hover:bg-steel/50 hover:text-bone"
+                      }`}
+                    >
+                      Selected ({activeSelected.size})
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    aria-pressed={aiScope === "all"}
+                    disabled={startingAi}
+                    onClick={() => setAiScopeChoice("all")}
+                    className={`chip cursor-pointer transition-colors ${
+                      aiScope === "all" ? "chip-current" : "hover:bg-steel/50 hover:text-bone"
+                    }`}
+                  >
+                    All ({jobs.length})
+                  </button>
+                  {hasFolders && totalUnfiledCount > 0 && (
+                    <button
+                      type="button"
+                      aria-pressed={aiScope === "unfiled"}
+                      disabled={startingAi}
+                      onClick={() => setAiScopeChoice("unfiled")}
+                      className={`chip cursor-pointer transition-colors ${
+                        aiScope === "unfiled" ? "chip-current" : "hover:bg-steel/50 hover:text-bone"
+                      }`}
+                    >
+                      Unfiled ({totalUnfiledCount})
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 sm:ml-auto">
+                  {AI_ORGANIZE_PRESETS.filter((preset) => !preset.pausedOnly || pausedCount > 0).map((preset) => {
+                    const active = aiGuidance.trim() === preset.guidance;
+                    return (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        aria-pressed={active}
+                        disabled={startingAi}
+                        onClick={() => setAiGuidance(active ? "" : preset.guidance)}
+                        className={`chip cursor-pointer transition-colors ${
+                          active ? "chip-current" : "hover:bg-steel/50 hover:text-bone"
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  aria-label="AI organize instructions"
+                  className="field !min-h-[32px] min-w-[200px] flex-1 !py-1 !text-[13px]"
+                  placeholder="Optional instructions (e.g. group by repo, archive paused jobs)…"
+                  value={aiGuidance}
+                  disabled={startingAi}
+                  onChange={(e) => setAiGuidance(e.target.value)}
+                />
+                <AgentSelect
+                  ariaLabel="AI organize agent"
+                  className="field !min-h-[32px] w-auto max-w-[220px] !py-1 !text-[12.5px]"
+                  value={aiAgent}
+                  defaultLabel="Default agent"
+                  disabled={startingAi}
+                  onChange={setAiAgent}
+                />
+                <button type="submit" className="btn btn-primary btn-sm" disabled={startingAi}>
+                  <Sparkles aria-hidden className="size-3.5" />
+                  {startingAi ? "Starting…" : "Suggest folders"}
+                </button>
+                {aiChatId !== null && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setAiPanelOpen((open) => !open)}
+                  >
+                    {aiPanelOpen ? "Hide panel" : "Resume"}
+                  </button>
+                )}
+              </div>
+            </form>
+          </div>
         )}
 
         {hasFolders && jobs && jobs.length > 0 && (
@@ -1006,6 +1216,16 @@ export function JobsPage() {
           </div>
         )}
       </div>
+      {aiPanelOpen && (
+        <SideChat
+          scope={{ jobs: true }}
+          chatId={aiChatId}
+          setChatId={setAiChatId}
+          questions={aiSuggestions}
+          onClose={closeAiPanel}
+          onItemsChanged={refreshJobs}
+        />
+      )}
     </>
   );
 }

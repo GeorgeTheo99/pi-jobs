@@ -1214,3 +1214,58 @@ test("multi-item action turn can run `pi-jobs item batch` directly via CLI with 
   assert.equal(app.store.batchFor(h2.id)?.outcome, "accepted");
   assert.equal((await app.call("GET", "/api/items?waiting=1")).json.length, 0);
 });
+
+test("unscoped read-only planning chat includes job descriptions and proposes organize_jobs cards", async (t) => {
+  const app = await startApp(t);
+  const backupJob = (
+    await app.call("POST", "/api/jobs", {
+      name: "Nightly DB snapshot",
+      description: "Backs up Postgres to encrypted storage every night.",
+      repoPath: app.repo,
+      kind: "command",
+      command: "echo ok",
+    })
+  ).json;
+
+  const organizeAgent = path.join(app.root, "organize-agent.mjs");
+  writeFileSync(
+    organizeAgent,
+    [
+      'import { execFileSync } from "node:child_process";',
+      "const prompt = process.argv[2] ?? '';",
+      'if (!prompt.includes("Read-only planning")) throw new Error("expected read-only planning guidance");',
+      'if (prompt.includes("assess the selected items")) throw new Error("should not mention selected Inbox items");',
+      'if (!prompt.includes("Backs up Postgres to encrypted storage")) throw new Error("expected job description in state");',
+      "let blocked = false;",
+      "try {",
+      `  execFileSync("pi-jobs", ["job", "update", "${backupJob.id}", "--folder", "Backups"], { stdio: "pipe" });`,
+      "} catch {",
+      "  blocked = true;",
+      "}",
+      'if (!blocked) throw new Error("expected read-only CLI token to block mutations");',
+      'console.log("Grouped the database snapshot under Backups.\\n\\n```pi-jobs-actions\\n" + JSON.stringify([{ type: "organize_jobs", summary: "File database backup under Backups.", moves: [{ jobId: ' +
+        backupJob.id +
+        ', folder: "Backups" }] }]) + "\\n```");',
+    ].join("\n"),
+  );
+  const settings = app.store.getSettings();
+  settings.agents["org-bot"] = { command: `${process.execPath} ${organizeAgent} {prompt}` };
+  app.store.saveSettings(settings);
+
+  const created = await app.call("POST", "/api/chats", {
+    intent: "triage",
+    agent: "org-bot",
+    message: "Organize my unfiled jobs into folders.",
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.json));
+  const turn = await app.replied(created.json.turns[0].id);
+  assert.equal(turn.status, "succeeded", turn.error ?? "");
+  assert.equal(turn.actions.length, 1);
+  assert.equal(turn.actions[0]!.type, "organize_jobs");
+  assert.equal(app.store.getJob(backupJob.id)!.folder, null, "read-only turn must not mutate folders directly");
+
+  const applied = await app.call("POST", `/api/chats/${created.json.id}/turns/${turn.id}/actions/0`, { decision: "apply" });
+  assert.equal(applied.status, 200, JSON.stringify(applied.json));
+  assert.equal(applied.json.action.status, "applied");
+  assert.equal(app.store.getJob(backupJob.id)!.folder, "Backups");
+});

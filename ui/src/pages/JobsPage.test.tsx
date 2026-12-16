@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
-import { api, type Job } from "@/lib/api";
+import { api, type ChatWithTurns, type Job } from "@/lib/api";
+import { DockContext } from "@/lib/dock";
 import { JobOverview } from "./JobPage";
 import { JobsPage } from "./JobsPage";
 
@@ -61,24 +62,42 @@ test("saved job behavior is readable without editing or exposing a webhook token
 });
 
 function renderJobs(initialEntry = "/jobs") {
+  const dockNode = document.createElement("div");
+  document.body.appendChild(dockNode);
   const router = createMemoryRouter(
     [
       { path: "/jobs", element: <JobsPage /> },
       { path: "/jobs/new", element: <div>New job view</div> },
       { path: "/jobs/:id", element: <div>Job detail view</div> },
       { path: "/chats", element: <div>Chats view</div> },
+      { path: "/chats/:id", element: <div>Chat detail view</div> },
     ],
     { initialEntries: [initialEntry] },
   );
-  return { router, ...render(<RouterProvider router={router} />) };
+  const rendered = render(
+    <DockContext value={{ node: dockNode, occupy: () => () => {} }}>
+      <RouterProvider router={router} />
+    </DockContext>,
+  );
+  return {
+    router,
+    dockNode,
+    ...rendered,
+    unmount: () => {
+      rendered.unmount();
+      dockNode.remove();
+    },
+  };
 }
 
 beforeEach(() => {
   if (typeof localStorage?.clear === "function") localStorage.clear();
+  vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} }));
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 test("groups jobs into collapsible folders, filters by folder tab, and moves a single job", async () => {
@@ -209,4 +228,155 @@ test("filters jobs by search, status, and kind, and orders jobs and folders", as
   fireEvent.change(screen.getByRole("combobox", { name: "Order jobs" }), { target: { value: "attention" } });
   const sections = screen.getAllByRole("region");
   expect(sections.map((el) => el.getAttribute("aria-label"))).toEqual(["Support", "Backups", "Releases"]);
+});
+
+test("AI organize launches a read-only chat from Organize mode, adapts to selection, and refreshes on Apply", async () => {
+  const jobs = [
+    makeJob({ id: 1, name: "DB backup", folder: "Backups" }),
+    makeJob({ id: 2, name: "Weekly report", folder: null }),
+    makeJob({ id: 3, name: "Legacy deploy", folder: null, enabled: false }),
+  ];
+  const organizedJobs = [
+    jobs[0]!,
+    { ...jobs[1]!, folder: "Reports" },
+    { ...jobs[2]!, folder: "Archive" },
+  ];
+  let currentJobs = jobs;
+  const jobsSpy = vi.spyOn(api, "jobs").mockImplementation(async () => currentJobs);
+  vi.spyOn(api, "settings").mockResolvedValue({
+    defaultAgent: "pi",
+    maxConcurrent: 2,
+    notifyCommand: null,
+    desktopNotifyCommand: "",
+    publicUrl: null,
+    chatScratchDir: "/tmp/chats",
+    agents: { pi: { command: "pi -p {prompt}" }, claude: { command: "claude -p {prompt}" } },
+    agentInfo: [],
+  });
+  vi.spyOn(api, "piModels").mockResolvedValue({ models: [], error: null });
+
+  const proposedChat: ChatWithTurns = {
+    id: 42,
+    title: "Organize my jobs",
+    jobId: null,
+    runId: null,
+    runIds: [],
+    inbox: false,
+    mode: "manage",
+    cwd: null,
+    allowedDirs: [],
+    agent: "claude",
+    scratchDir: "/tmp/chats/chat-42",
+    sessionId: null,
+    createdAt: "2026-12-15T12:00:00.000Z",
+    updatedAt: "2026-12-15T12:00:00.000Z",
+    busy: false,
+    turns: [
+      {
+        id: 101,
+        chatId: 42,
+        message: "Organize only these 1 selected job",
+        reply: "Moved Weekly report into Reports.",
+        actions: [
+          {
+            type: "organize_jobs",
+            title: 'Move 1 job to folder "Reports"',
+            summary: "File Weekly report under Reports.",
+            changes: [{ field: "moves", before: null, after: "#2 Weekly report: (unfiled) → Reports" }],
+            risky: false,
+            args: { moves: [{ jobId: 2, folder: "Reports" }] },
+            basis: "abc",
+            status: "proposed",
+            result: null,
+            error: null,
+          },
+        ],
+        status: "succeeded",
+        error: null,
+        exitCode: 0,
+        createdAt: "2026-12-15T12:00:00.000Z",
+        startedAt: "2026-12-15T12:00:00.000Z",
+        finishedAt: "2026-12-15T12:00:02.000Z",
+      },
+    ],
+  };
+
+  const createChatSpy = vi.spyOn(api, "createChat").mockResolvedValue(proposedChat);
+  vi.spyOn(api, "chat").mockResolvedValue(proposedChat);
+  const decideSpy = vi.spyOn(api, "decideAction").mockImplementation(async () => {
+    currentJobs = organizedJobs;
+    return { action: { ...proposedChat.turns[0]!.actions[0]!, status: "applied", result: "Organized 1 job" } };
+  });
+
+  const { unmount } = renderJobs();
+  try {
+    await screen.findByText("DB backup");
+
+    // Enter Organize mode: AI organize controls appear alongside bulk move.
+    fireEvent.click(screen.getByRole("button", { name: "Organize" }));
+    expect(screen.getByRole("button", { name: "All (3)" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Unfiled (2)" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Archive paused" })).toBeTruthy();
+
+    // Selecting a job switches AI scope to Selected (1).
+    fireEvent.click(screen.getByLabelText("Select Weekly report"));
+    const selectedScope = screen.getByRole("button", { name: "Selected (1)" });
+    expect(selectedScope.getAttribute("aria-pressed")).toBe("true");
+
+    // Pick a preset, choose agent override, and submit Suggest folders.
+    fireEvent.click(screen.getByRole("button", { name: "By repo" }));
+    await waitFor(() => expect(screen.getByRole("option", { name: "Claude Code" })).toBeTruthy());
+    fireEvent.change(screen.getByLabelText("AI organize agent"), { target: { value: "claude" } });
+    fireEvent.click(screen.getByRole("button", { name: "Suggest folders" }));
+
+    await waitFor(() =>
+      expect(createChatSpy).toHaveBeenCalledWith(
+        expect.stringContaining("#2 Weekly report"),
+        expect.objectContaining({ intent: "triage", agent: "claude" }),
+      ),
+    );
+    expect(createChatSpy.mock.calls[0]![0]).toContain("Group jobs by repository or project.");
+
+    // Docked AI organize side panel opens with the proposed organize_jobs card.
+    await screen.findByText("AI organize · Chat #42");
+    expect(screen.getByText('Move 1 job to folder "Reports"')).toBeTruthy();
+
+    // Applying the card refreshes the Jobs list right beside the panel.
+    const callsBeforeApply = jobsSpy.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() => expect(decideSpy).toHaveBeenCalledWith(42, 101, 0, "apply"));
+    await waitFor(() => expect(jobsSpy.mock.calls.length).toBeGreaterThan(callsBeforeApply));
+    await screen.findByRole("tab", { name: /Reports/ });
+  } finally {
+    unmount();
+  }
+});
+
+test("header AI organize button opens the docked panel with starter suggestions", async () => {
+  const jobs = [
+    makeJob({ id: 1, name: "DB backup", folder: "Backups" }),
+    makeJob({ id: 2, name: "Daily sync", folder: null }),
+  ];
+  vi.spyOn(api, "jobs").mockResolvedValue(jobs);
+  vi.spyOn(api, "settings").mockResolvedValue({
+    defaultAgent: "pi",
+    maxConcurrent: 2,
+    notifyCommand: null,
+    desktopNotifyCommand: "",
+    publicUrl: null,
+    chatScratchDir: "/tmp/chats",
+    agents: { pi: { command: "pi -p {prompt}" } },
+    agentInfo: [],
+  });
+  vi.spyOn(api, "piModels").mockResolvedValue({ models: [], error: null });
+
+  const { unmount } = renderJobs();
+  try {
+    await screen.findByText("DB backup");
+    fireEvent.click(screen.getByRole("button", { name: "AI organize" }));
+    await screen.findByText("Organize jobs with AI");
+    expect(screen.getByText(/Organize my unfiled jobs into folders/)).toBeTruthy();
+  } finally {
+    unmount();
+  }
 });

@@ -153,3 +153,59 @@ export function groupJobsByFolder(
   }
   return { folders, groups, unfiledCount: unfiled.length };
 }
+
+export type AiOrganizeScope = "all" | "unfiled" | "selected";
+
+export const AI_ORGANIZE_PRESETS: readonly { label: string; guidance: string; pausedOnly?: boolean }[] = [
+  { label: "By purpose", guidance: "Group jobs by purpose (e.g. Backups, Support, Releases, Watches, Data Syncs)." },
+  { label: "By repo", guidance: "Group jobs by repository or project." },
+  { label: "Archive paused", guidance: "Move paused/disabled jobs into an Archive folder and organize active jobs cleanly.", pausedOnly: true },
+];
+
+/** Builds a concise read-only prompt asking Chat to propose folder organization cards. */
+export function buildAiOrganizePrompt({
+  scope,
+  selectedJobs = [],
+  guidance = "",
+}: {
+  scope: AiOrganizeScope;
+  selectedJobs?: Pick<Job, "id" | "name">[];
+  guidance?: string;
+}): string {
+  const note = guidance.trim();
+  let base: string;
+  if (scope === "selected" && selectedJobs.length > 0) {
+    const listed = selectedJobs.slice(0, 40).map((job) => `#${job.id} ${job.name}`).join(", ");
+    const extra = selectedJobs.length > 40 ? ` (+${selectedJobs.length - 40} more)` : "";
+    base = `Organize only these ${selectedJobs.length} selected job${selectedJobs.length === 1 ? "" : "s"} into folders (${listed}${extra}). Reuse existing folders where they fit, leave other jobs untouched, explain your grouping briefly, and propose an organize_jobs action card.`;
+  } else if (scope === "unfiled") {
+    base =
+      "Organize my unfiled jobs into folders. Reuse existing folder names where they fit (or suggest a new folder when needed), leave already-filed jobs where they are unless my instructions say otherwise, explain your choices briefly, and propose an organize_jobs action card.";
+  } else {
+    base =
+      "Organize my jobs into clean, scannable folders. Reuse existing folder names where they fit (or propose rename_folder if renaming or merging a folder is cleaner), explain your grouping briefly, and propose an organize_jobs action card.";
+  }
+  return note ? `${base}\n\nPreferences: ${note}` : base;
+}
+
+/** Context-aware starter prompts for the Jobs AI organize side panel. */
+export function aiOrganizeSuggestions({
+  hasFolders,
+  unfiledCount,
+  pausedCount,
+}: {
+  hasFolders: boolean;
+  unfiledCount: number;
+  pausedCount: number;
+}): string[] {
+  const list: string[] = [];
+  if (hasFolders && unfiledCount > 0) {
+    list.push(buildAiOrganizePrompt({ scope: "unfiled" }));
+  }
+  list.push(buildAiOrganizePrompt({ scope: "all", guidance: AI_ORGANIZE_PRESETS[0]!.guidance }));
+  list.push(buildAiOrganizePrompt({ scope: "all", guidance: AI_ORGANIZE_PRESETS[1]!.guidance }));
+  if (pausedCount > 0 && list.length < 3) {
+    list.push(buildAiOrganizePrompt({ scope: "all", guidance: AI_ORGANIZE_PRESETS[2]!.guidance }));
+  }
+  return list.slice(0, 3);
+}
