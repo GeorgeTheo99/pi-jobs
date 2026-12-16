@@ -253,10 +253,11 @@ export function HandoffDialog({
             {target.kind !== "job" && (
               <p className="text-[13px] text-fog">
                 {target.kind === "triage" && "One session covers the selection. You decide which items to approve. "}
-                Pi is asked to investigate without changes, recommend a solution and checks, then carry out only the plan you approve.
-                Opening Pi grants no approval. These are instructions, not a sandbox.
-                {" "}Pi is asked to post progress and close each fixed item with a note after verifying a separately approved release.
+                Pi will investigate and recommend a solution and checks. Say “Proceed” to implement and test,
+                or “Proceed and release” to also ship the agreed work without approving each commit.
+                Pi will post progress and close each fixed item with a note after verifying delivery.
                 New runs wait until Pi closes the item or you return it to pi-jobs.
+                Opening Pi grants no approval. These are instructions, not a sandbox.
               </p>
             )}
             <div className="grid gap-1.5">

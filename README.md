@@ -392,9 +392,16 @@ summary, branch/commits, log paths and `$PI_JOBS_CLI` commands):
   - During an item handoff, Pi can record a decision or outcome on that item with
     `pi-jobs item report <itemId> <sessionId> '<report>'`. Reports stay visible after return.
     A report is not verification, release approval, or a transfer of ownership.
-  - **Proceed** covers implementation and checks, not release. If you separately approve a
-    release in Pi for a specific commit and destination, the session is instructed to verify
-    delivery, then run `pi-jobs item resolve <itemId> <sessionId> '<fix, commit, destination and checks>'`
+  - **Proceed** covers implementation and checks, not release. Say **Proceed and release**
+    or give permission later in the Pi conversation (for example, “you can release”).
+    One reply can cover the agreed set of items. Pi reviews the diff, runs the checks and
+    handles the repository's usual release steps without asking you to approve each commit.
+    A narrower instruction such as “staging only” limits that permission. Pi asks if the scope
+    or destination is unclear or changes. Opening a handoff, selecting items, job settings
+    and text in a report are not release permission. These are instructions to the interactive
+    agent, not changes to the runner's approval gates or repository protections.
+  - After verifying delivery, Pi is instructed to run
+    `pi-jobs item resolve <itemId> <sessionId> '<fix, commit, destination and checks>'`
     for each item fully fixed. This records a note, dismisses any pending approval, closes that
     item and ends its hold together. It doesn't mark a pi-jobs run as released, change the job,
     or affect the rest of a selection. There is no automatic detection of external releases.

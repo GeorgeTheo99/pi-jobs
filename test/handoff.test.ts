@@ -180,6 +180,7 @@ test("item handoff generates prompt, reuses branch worktree, marks item handed o
   assert.match(preview.json.prompt, /Implemented the feature/);
   assert.match(preview.json.prompt, /No confirmed approval of the original run/, "a manual start records the requester, not approval");
   assert.match(preview.json.prompt, /Review is not release approval/);
+  assertReleaseAgreement(preview.json.prompt);
   assert.ok(preview.json.prompt.includes(finished.headCommit));
   assert.match(preview.json.prompt, new RegExp(finished.branch!.replaceAll("/", "\\/")));
 
@@ -214,6 +215,7 @@ test("item handoff generates prompt, reuses branch worktree, marks item handed o
   const launch = argv.at(-1)!;
   assert.match(launch, /recommend a solution and checks and wait for my direct approval/);
   assert.match(launch, /Resume only with verified, still-valid approval/);
+  assertReleaseAgreement(launch);
   assert.ok(launch.includes(sessionId));
   assert.match(launch, /carry out approved work, verify and report back/);
   assert.ok(launch.includes(`pi-jobs item resolve <itemId> ${sessionId}`));
@@ -252,6 +254,17 @@ test("item handoff generates prompt, reuses branch worktree, marks item handed o
   assert.equal(itemAfter.json.handoffs[0].alive, false);
 });
 
+function assertReleaseAgreement(text: string) {
+  assert.match(text, /Proceed alone covers implementation and checks, not release/);
+  assert.match(text, /directly authorize release in this conversation/);
+  assert.match(text, /“you can release” counts, including in the same reply as plan approval/);
+  assert.match(text, /One request can cover the whole agreed set of items/);
+  assert.match(text, /Review the diff yourself\. After checks pass, follow the repository's release process for only the approved work/);
+  assert.match(text, /unless I specify a limit such as staging only/);
+  assert.match(text, /Verify what actually shipped/);
+  assert.doesNotMatch(text, /separate,? explicit approval|approval for the reviewed commit/);
+}
+
 test("item brief separates the full submission and prior proposal from a run's approval and the current decision", async (t) => {
   const app = await startHandoffApp(t);
   const job = app.store.createJob(app.jobInput({
@@ -264,6 +277,8 @@ test("item brief separates the full submission and prior proposal from a run's a
   const { prompt } = await app.handoffs.previewItem(proposal, job);
   assert.match(prompt, /Work is awaiting approval/);
   assert.match(prompt, /An answer alone revises the plan/);
+  assertReleaseAgreement(prompt);
+  assert.match(prompt, /Quoted words don't count/);
   assert.match(prompt, /Keep one writer/);
   assert.match(prompt, /Return to pi-jobs/);
   assert.match(prompt, /Auto-release in pi-jobs:\*\* enabled/);
@@ -380,7 +395,9 @@ test("Inbox triage links one session to every item; returns are explicit, per-it
   assert.equal(preview.json.cwd, app.repo);
   assert.match(preview.json.prompt, /investigate read-only/);
   assert.match(preview.json.prompt, /which items Proceed would cover/);
-  assert.match(preview.json.prompt, /Approval for one never covers another/);
+  assertReleaseAgreement(preview.json.prompt);
+  assert.match(preview.json.prompt, /Don't expand approval for a subset to other items/);
+  assert.match(preview.json.prompt, /Selection alone doesn't authorize combining items or a batch release/);
   assert.match(preview.json.prompt, /runs\[0\]\.payload/);
   assert.match(preview.json.prompt, /handback for each item/);
   assert.match(preview.json.prompt, /Check for duplicates/);
@@ -402,6 +419,7 @@ test("Inbox triage links one session to every item; returns are explicit, per-it
   const launch = app.tmux.opened[0]!.argv.at(-1)!;
   assert.ok(launch.includes(`#${a.id}, #${b.id}`));
   assert.match(launch, /Name which items Proceed covers/);
+  assertReleaseAgreement(launch);
   assert.match(launch, /wait for my direct approval/);
   assert.match(launch, /verify and report back per item/);
   assert.ok(launch.includes(`pi-jobs item report <itemId> ${first!.sessionId}`));
@@ -452,7 +470,8 @@ test("Inbox triage links one session to every item; returns are explicit, per-it
   const customLaunch = app.tmux.opened.at(-1)!.argv.at(-1)!;
   assert.match(customLaunch, /wait for my direct approval/);
   assert.match(customLaunch, /no other writer is active/);
-  assert.match(customLaunch, /don't push or release without my separate explicit approval/);
+  assertReleaseAgreement(customLaunch);
+  assert.match(customLaunch, /Do not close on a plan, commit alone, partial delivery or failed checks/);
   assert.ok(customLaunch.includes(`pi-jobs item resolve <itemId> ${mixed.json.sessionId}`));
   assert.equal(app.store.handoffsForItem(other.id)[0]?.sessionId, mixed.json.sessionId);
   assert.equal((await giveBack([mixed.json.id, app.store.handoffsForItem(other.id)[0]!.id])).status, 200);
