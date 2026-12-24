@@ -8,12 +8,12 @@
   --color-inkwell: #1b263b;
   --color-channel: #223344;
   --color-steel: #415a77;
-  --color-fog: #778da9;
+  --color-fog: #9bb0c9;
   --color-bone: #e0e1dd;
   --color-amber: #f5a623;
   --color-green: #52b788;
   --color-violet: #9b59b6;
-  --color-red: #e74c3c;
+  --color-red: #f57c6e;
   --color-coral: #ff9385;
 
   --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -70,14 +70,14 @@
     letter-spacing: -0.03em;
   }
   .section-label {
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 700;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.06em;
     text-transform: uppercase;
     color: var(--color-fog);
   }
   .control-label {
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 700;
     line-height: 1.3;
   }
@@ -135,6 +135,15 @@
     cursor: default;
   }
   /* One solid amber action per view; everything else is ghost. */
+  .btn-pi {
+    border-color: rgb(245 166 35 / 0.42);
+    color: var(--color-amber);
+    background: rgb(245 166 35 / 0.055);
+  }
+  .btn-pi:hover:not(:disabled) {
+    border-color: var(--color-amber);
+    background: rgb(245 166 35 / 0.12);
+  }
   .btn-primary {
     background: var(--color-amber);
     border-color: var(--color-amber);
@@ -148,7 +157,7 @@
   .btn-sm {
     min-height: 30px;
     padding: 4px 10px;
-    font-size: 12px;
+    font-size: 12.5px;
   }
   .btn-ghost {
     background: transparent;
@@ -207,6 +216,166 @@
       width: 40px;
       height: 40px;
       margin: -12px;
+    }
+  }
+  .check-line {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 36px;
+    cursor: pointer;
+  }
+  .check-line input {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    accent-color: var(--color-amber);
+  }
+  .jobs-list {
+    container: jobs / inline-size;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .job-grid {
+    display: grid;
+    grid-template-columns: 1rem minmax(0, 1.7fr) minmax(0, .95fr) minmax(0, 1.12fr) minmax(7rem, .73fr) 2rem;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 16px;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+  }
+  .job-more {
+    grid-column: -2;
+  }
+  .job-next-prefix {
+    display: none;
+  }
+  .job-head {
+    color: var(--color-fog);
+    font-size: 12px;
+    font-weight: 600;
+    padding-block: 4px;
+  }
+  .job-head button {
+    min-height: 28px;
+    cursor: pointer;
+  }
+  .job-selection {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 12px;
+    border: 1px solid var(--color-steel);
+    border-radius: 12px;
+    background: var(--color-inkwell);
+    box-shadow: 0 -8px 24px rgb(0 0 0 / 0.16);
+  }
+  .jobs-filter-toggle {
+    display: none;
+  }
+  .jobs-filter-options, .folder-actions, .jobs-folders {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  .jobs-tools .btn-ghost, .folder-actions .btn-ghost {
+    border-color: transparent;
+  }
+  .job-folder-tab {
+    display: inline-flex;
+    cursor: pointer;
+    gap: 6px;
+    align-items: center;
+    min-height: 32px;
+    padding: 4px 10px;
+    border-radius: 6px;
+    color: var(--color-fog);
+    font-size: 13px;
+    font-weight: 500;
+    overflow-wrap: anywhere;
+  }
+  .job-folder-tab[aria-selected="true"], .job-folder-tab:hover {
+    background: var(--color-channel);
+    color: var(--color-bone);
+  }
+  .job-folder-tab[data-targeted="true"] {
+    outline: 1px solid var(--color-amber);
+  }
+  .jobs-toolbar, .jobs-tools {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .jobs-tools {
+    flex: none;
+    margin-left: auto;
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+  .jobs-folders {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: auto;
+    flex-wrap: nowrap;
+  }
+  .job-folder-tab {
+    white-space: nowrap;
+  }
+  @container jobs (max-width: 44rem) {
+    .jobs-filter-toggle {
+      display: inline-flex;
+    }
+    .jobs-filter-options {
+      display: none;
+    }
+    .jobs-filter-options.jobs-show-options {
+      display: flex;
+      flex-basis: 100%;
+    }
+    .jobs-toolbar {
+      flex-direction: column;
+      align-items: start;
+    }
+    .jobs-tools {
+      margin-left: 0;
+    }
+    .jobs-tools .btn {
+      padding-inline: 5px;
+    }
+    .folder-actions:not(.show-actions) {
+      display: none;
+    }
+    .folder-actions {
+      flex-basis: 100%;
+    }
+    .job-grid {
+      grid-template-columns: 1rem minmax(0, 1fr) auto;
+      padding-inline: 12px;
+      gap: 5px 10px;
+      font-size: 12px;
+    }
+    .job-trigger, .job-result, .job-next {
+      grid-column: 2 / -1;
+    }
+    .job-more {
+      grid-row: 1;
+    }
+    .job-head :is(.job-trigger, .job-result, .job-next) {
+      display: none;
+    }
+    .job-next-prefix {
+      display: inline;
+    }
+    .job-selection {
+      padding: 8px;
+      gap: 4px;
+    }
+    .job-selection .btn-sm {
+      padding-inline: 7px;
     }
   }
   /* Named by the chat card under the pointer. */
@@ -309,12 +478,12 @@
   .chip {
     display: inline-flex;
     align-items: center;
-    min-height: 22px;
-    padding: 1px 8px;
+    min-height: 24px;
+    padding: 2px 8px;
     border-radius: 6px;
     background: var(--color-channel);
     color: var(--color-fog);
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 600;
     white-space: nowrap;
   }
@@ -415,9 +584,9 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 700;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.05em;
     text-transform: uppercase;
     color: var(--color-fog);
   }

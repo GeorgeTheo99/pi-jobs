@@ -162,22 +162,22 @@ export function ChatsPage() {
   return (
     <>
       <PageHeader title="Chat" meta="Ask about pi-jobs, or grant folder access to work directly in a repo." />
-      <div className="grid max-w-[880px] gap-8">
-        <div className="grid gap-3">
+      <div className="grid min-w-0 max-w-[880px] gap-8">
+        <div className="grid min-w-0 gap-3">
           {settings && (
-            <p className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-[10px] border border-steel/30 bg-inkwell/40 px-3 py-2 text-[12.5px] text-fog">
+            <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-[10px] border border-steel/30 bg-inkwell/40 px-3 py-2 text-[12.5px] text-fog">
               <FolderOpen aria-hidden className="size-3.5 shrink-0 text-amber" />
               {hasFolders ? (
                 <>
                   Runs in
-                  <code className="min-w-0 truncate font-mono text-[12px] text-bone" title={allowedDirs[0]}>
+                  <code className="min-w-0 break-all font-mono text-[12px] text-bone" title={allowedDirs[0]}>
                     {allowedDirs[0]}
                   </code>
                 </>
               ) : (
                 <>
                   With no folder chosen, the chat runs read-only in its own scratch folder
-                  <code className="min-w-0 truncate font-mono text-[12px] text-bone" title={`${settings.chatScratchDir}/chat-<id>`}>
+                  <code className="min-w-0 break-all font-mono text-[12px] text-bone" title={`${settings.chatScratchDir}/chat-<id>`}>
                     {settings.chatScratchDir}/chat-&lt;id&gt;
                   </code>
                 </>
@@ -188,7 +188,7 @@ export function ChatsPage() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>{scopedToItem && <About jobId={jobId ?? null} runId={runId ?? null} />}</div>
               {settings && (Object.keys(settings.agents).length > 1 || (piModels?.models.length ?? 0) > 0) && (
-                <div className="flex items-start gap-2 text-[12px] text-fog">
+                <div className="flex min-w-0 max-w-full items-start gap-2 text-[12.5px] text-fog">
                   <label htmlFor="new-chat-agent" className="pt-1.5">
                     Agent
                   </label>

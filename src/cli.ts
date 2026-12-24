@@ -8,6 +8,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { RepoState } from "./changes.ts";
+import { readJobFile } from "./job-file.ts";
 import { loadConfig } from "./config.ts";
 import { listItems, listRunView, runView } from "./items.ts";
 import { resolve, type Resolution } from "./resolution.ts";
@@ -15,6 +16,7 @@ import { jobConsistencyWarnings } from "./result.ts";
 import { ACTIVE_STATUSES, Store, TOKEN_PATTERN, TOKEN_RULE, type Job, type Run, type WatchRunRecord } from "./store.ts";
 import type { DoctorReport, JobPreflightResult } from "./runner.ts";
 import type { WatchResult } from "./watch.ts";
+import type { workspaceView } from "./workspace.ts";
 
 /** Where Pi's pi-jobs tools (and this CLI) look for their server URL and token. */
 export const CLIENT_CONFIG = path.join(os.homedir(), ".config", "pi-jobs", "client.json");
@@ -27,6 +29,13 @@ const USAGE = `Usage:
   pi-jobs verify                                  Read-only check: LaunchAgent loaded and /api/health answers
 
   pi-jobs jobs [--json]                           List all jobs with schedule/watch status and warnings
+  pi-jobs jobs export [<id>...] [--file <path>]   Export portable JSON (all by default; creates a new private file)
+  pi-jobs jobs bulk --file <path> [--update-existing] [--revision <preview revision>]
+                                                  Preview import or edit/run/archive/delete. Review before applying.
+  pi-jobs sessions                                List Pi sessions and their linked handoff IDs
+  pi-jobs sessions focus|resume <handoffId>        Focus a live session or reopen an ended one
+  pi-jobs sessions return <handoffId...>           Release item holds without stopping Pi
+  pi-jobs settings [--file <patch.json>]          Inspect non-secret settings or change selected defaults
   pi-jobs job get <id> [--json]                   Show a job's full settings and recent watch checks
   pi-jobs job create --json '<obj>' | --file <f> [--check-watch] [--run] [--json]
   pi-jobs job update <id> [flags] [--json]        Update job fields (--description, --folder, --check-command, --release-instructions,
@@ -40,6 +49,14 @@ const USAGE = `Usage:
   pi-jobs job watch [<id> | --all] [--logs] [--json]
                                                   Check one job's watch (or --all), or view watch history (--logs)
   pi-jobs job run <id> [--payload '<str>'] [--allow-empty-payload] [--agent '<agent>'] [--wait] [--json]
+
+  pi-jobs workspace get <jobId>                  Settings, reports and findings; excludes private notes and memory text
+  pi-jobs workspace update <jobId> --file <patch.json> --revision <revision>
+  pi-jobs workspace clone <jobId> --name <name> --revision <revision>
+  pi-jobs workspace pin|unpin <jobId> <runId>
+  pi-jobs workspace finding <jobId> <findingId> --file <decision.json>  Include action, reason and lastRunId
+  pi-jobs workspace report <jobId> <runId>        Inspect a published report and coverage
+  pi-jobs workspace run <jobId> --without-memory   One manual run without job memory
 
   pi-jobs items [--waiting] [--job <id>] [--limit <n>] [--json]
   pi-jobs item get <runId> [--json]
@@ -374,6 +391,111 @@ async function runApiCommand(argv: string[]): Promise<number> {
     }
     console.log(`Inbox: ${report.waitingItems} waiting (${report.failedWaitingItems} failed)`);
     return report.ok ? 0 : 1;
+  }
+
+  if (command === "jobs" && sub === "export") {
+    const rest = args.slice(2);
+    const file = takeOption(rest, "--file");
+    const jobIds = rest.map((id) => parseId(id, "jobId"));
+    const bundle = await client.request("POST", "/api/jobs/export", jobIds.length ? { jobIds } : {});
+    const json = JSON.stringify(bundle, null, 2);
+    if (file !== undefined) {
+      writeFileSync(file, json + "\n", { mode: 0o600, flag: "wx" });
+      console.log(`Exported jobs to ${file}`);
+    } else console.log(json);
+    return 0;
+  }
+
+  if (command === "jobs" && sub === "bulk") {
+    const rest = args.slice(2);
+    const file = takeOption(rest, "--file");
+    const revision = takeOption(rest, "--revision");
+    const updateExisting = takeFlag(rest, "--update-existing");
+    if (!file || rest.length || revision === "") throw new Error("Usage: pi-jobs jobs bulk --file PATH [--update-existing] [--revision REVISION]");
+    const op = await readJobFile(readFileSync(file, "utf8"), { updateExisting, allowActions: true });
+    if (op.action !== "import" && updateExisting) throw new Error("--update-existing only applies to imports.");
+    const result = await client.request<{ rows: { status: string }[] }>("POST", "/api/jobs/bulk", { ...op, revision });
+    console.log(JSON.stringify(result, null, 2));
+    return result.rows.some((row) => row.status === "error") ? 1 : 0;
+  }
+
+  if (command === "workspace") {
+    const rest = args.slice(2);
+    const jobId = parseId(rest.shift(), "jobId");
+    const route = `/api/jobs/${jobId}/workspace`;
+    type View = ReturnType<typeof workspaceView>;
+    const visible = ({ enabled, configured, archived, memory, projectMemory, projectSections, specification, revision, reports, findings }: View) =>
+      ({ jobId, enabled, configured, archived, memory, projectMemory, projectSections, specification, revision, reports, findings });
+    function filePatch(allowed: string[]) {
+      const file = takeOption(rest, "--file");
+      if (!file || rest.length) throw new Error("Supply a JSON file with --file");
+      const input = JSON.parse(readFileSync(file, "utf8"));
+      if (!input || typeof input !== "object" || Array.isArray(input) || !Object.keys(input).length ||
+          Object.keys(input).some((key) => !allowed.includes(key))) throw new Error(`Allowed fields: ${allowed.join(", ")}`);
+      return input;
+    }
+    let result: unknown;
+    if (sub === "get" && !rest.length) {
+      result = visible(await client.request<View>("GET", route));
+    } else if (sub === "update" || sub === "clone") {
+      const revision = takeOption(rest, "--revision");
+      if (!revision) throw new Error("Review the saved workspace and provide --revision");
+      if (sub === "clone") {
+        const name = takeOption(rest, "--name");
+        if (!name || rest.length) throw new Error("Supply the clone name with --name");
+        result = await client.request("POST", route + "/clone", { revision, name });
+      } else {
+        const changes = filePatch(["enabled", "memory", "projectMemory", "projectSections", "specification"]);
+        result = visible(await client.request<View>("PATCH", route, { revision, ...changes }));
+      }
+    } else if (sub === "finding") {
+      const id = parseId(rest.shift(), "findingId");
+      const decision = filePatch(["action", "reason", "targetId", "targetRevision", "lastRunId"]);
+      if (!Number.isSafeInteger(decision.lastRunId)) throw new Error("Include the finding’s latest reviewed lastRunId");
+      result = await client.request("POST", `${route}/findings/${id}`, decision);
+    } else if ((sub === "pin" || sub === "unpin" || sub === "report") && rest.length === 1) {
+      const report = `${route}/reports/${parseId(rest[0], "runId")}`;
+      result = sub === "report" ? await client.request("GET", report) : await client.request("POST", report + "/pin", { pinned: sub === "pin" });
+    } else if (sub === "run" && rest.length === 1 && rest[0] === "--without-memory") {
+      result = await client.request("POST", route + "/run", { withoutMemory: true });
+    } else throw new Error("Use pi-jobs --help to check workspace commands");
+    console.log(JSON.stringify(result, null, 2));
+    return 0;
+  }
+
+  if (command === "sessions") {
+    if (!sub) {
+      const rows = await client.request<Array<Record<string, unknown>>>("GET", "/api/handoffs?limit=200");
+      console.log(JSON.stringify(rows.map(({ id, jobId, runId, itemId, sessionId, kind, agent, alive, exitCode, returnedAt, resumeBlocked, createdAt, tmuxWindowName }) =>
+        ({ id, jobId, runId, itemId, sessionId, kind, agent, alive, exitCode, returnedAt, resumeBlocked, createdAt, tmuxWindowName })), null, 2));
+    } else if (sub === "return" && args.length > 2) {
+      const handoffIds = args.slice(2).map((id) => parseId(id, "handoffId"));
+      console.log(JSON.stringify(await client.request("POST", "/api/handoffs/return", { handoffIds })));
+    } else if ((sub === "resume" || sub === "focus") && args.length === 3) {
+      const id = parseId(args[2], "handoffId");
+      const { tmuxTarget, alive } = await client.request<{ tmuxTarget: string; alive: boolean }>("POST", `/api/handoffs/${id}/${sub}`);
+      console.log(JSON.stringify({ id, tmuxTarget, alive }));
+    } else throw new Error("Usage: pi-jobs sessions [focus|resume <handoffId> | return <handoffId...>]");
+    return 0;
+  }
+
+  if (command === "settings") {
+    const rest = args.slice(1);
+    const file = takeOption(rest, "--file");
+    if (rest.length) throw new Error("Usage: pi-jobs settings [--file patch.json]");
+    const allowed = ["maxConcurrent", "defaultAgent", "handoffTmuxSession", "handoffTerminalUrl", "publicUrl"];
+    let settings = await client.request<Record<string, unknown>>("GET", "/api/settings");
+    if (file !== undefined) {
+      const changes = JSON.parse(readFileSync(file, "utf8"));
+      if (!changes || typeof changes !== "object" || Array.isArray(changes) || !Object.keys(changes).length || Object.keys(changes).some((key) => !allowed.includes(key))) {
+        throw new Error(`Choose one or more settings: ${allowed.join(", ")}`);
+      }
+      settings = await client.request("PUT", "/api/settings", { ...settings, ...changes });
+    }
+    const { maxConcurrent, defaultAgent, handoffTmuxSession, publicUrl, handoffTerminalUrl, agents } = settings;
+    console.log(JSON.stringify({ maxConcurrent, defaultAgent, handoffTmuxSession, hasPublicUrl: !!publicUrl,
+      hasTerminalUrl: !!handoffTerminalUrl, agents: Object.keys(agents as object) }, null, 2));
+    return 0;
   }
 
   if ((command === "jobs" && args.length === 1) || (command === "job" && sub === "list" && args.length === 2)) {
@@ -835,13 +957,14 @@ async function runApiCommand(argv: string[]): Promise<number> {
   return 2;
 }
 
-const API_COMMANDS = new Set(["doctor", "jobs", "job", "watches", "items", "item", "runs", "run"]);
+const API_COMMANDS = new Set(["doctor", "jobs", "job", "watches", "items", "item", "runs", "run", "sessions", "settings", "workspace"]);
 
 /** True when `argv` is strictly a read-only inspection query (safe inside unattended runs and Chat). */
 export function isReadOnlyCliInvocation(argv: string[]): boolean {
   const clean = argv.filter((a) => a !== "--json");
   const [cmd, sub] = clean;
-  if (cmd === "verify" || cmd === "doctor" || cmd === "jobs" || cmd === "items" || cmd === "runs") return true;
+  if (cmd === "jobs") return clean.length === 1;
+  if (cmd === "verify" || cmd === "doctor" || cmd === "items" || cmd === "runs") return true;
   if (cmd === "job" && sub === "list" && clean.length === 2) return true;
   if (cmd === "job" && (sub === "get" || sub === "show") && clean.length === 3) return true;
   if (cmd === "job" && sub === "watch" && clean.includes("--logs") && !clean.includes("--all")) return true;
@@ -1074,6 +1197,10 @@ async function main(argv: string[]): Promise<number> {
       console.error((error as Error).message);
       return 1;
     }
+  }
+  if (inChat && (command === "workspace" || command === "sessions" || command === "settings" || (command === "jobs" && !isReadOnlyCliInvocation(argv)))) {
+    console.error("Use an interactive Pi session for management, or propose a chat action card.");
+    return 1;
   }
   if (inChat && (command === "token" || command === "client-config" || command === "connect-local")) {
     console.error("Token and client-config commands are not available inside Chat; propose create_token or revoke_token cards instead.");

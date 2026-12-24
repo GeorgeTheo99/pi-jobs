@@ -1,5 +1,6 @@
 import { Check, Copy, ExternalLink, FolderGit2, Terminal, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import { AgentSelect } from "@/components/AgentSelect";
 import { CopyButton, ErrorNote, Skeleton } from "@/components/ui";
@@ -12,9 +13,10 @@ import {
   type HandoffPromptPreview,
   type HandoffRecord,
   type HandoffSummary,
+  type ManagementContext,
 } from "@/lib/api";
 import { dateTime, relativeTime } from "@/lib/format";
-import { focusLabel, handoffStatus, openHandoffSession } from "@/lib/handoff";
+import { canResume, focusLabel, formatTmuxTarget, handoffStatus, openHandoffSession } from "@/lib/handoff";
 import { useNow } from "@/lib/usePoll";
 
 const CWD_KIND_LABELS: Record<HandoffCwdKind, string> = {
@@ -25,23 +27,28 @@ const CWD_KIND_LABELS: Record<HandoffCwdKind, string> = {
 };
 
 export type HandoffTarget =
+  | { kind: "manage"; context: ManagementContext; title: string }
   | { kind: "triage"; runIds: number[]; note: string; agent: AgentId | null; title: string }
   | { kind: "item"; runId: number; title: string }
   | { kind: "job"; jobId: number; title: string };
 
 /** Modal showing the generated "Prompt for agent" (copyable & editable) and one-click handoff to a new tmux Pi session. */
 export function HandoffDialog({
-  target,
+  target: initialTarget,
   onClose,
   onHandedOff,
 }: {
   target: HandoffTarget;
   onClose: () => void;
-  onHandedOff: (handoff: HandoffRecord) => void;
+  onHandedOff?: (handoff: HandoffRecord) => void;
 }) {
+  // Parent pages poll for new data. Do not regenerate a briefing the owner is editing.
+  const [target] = useState(initialTarget);
   const [preview, setPreview] = useState<HandoffPromptPreview | null>(null);
   const [loadError, setLoadError] = useState<Error | null>(null);
   const [prompt, setPrompt] = useState("");
+  const [instructions, setInstructions] = useState("");
+  const briefing = instructions.trim() ? prompt.trimEnd() + "\n\nOwner request:\n" + instructions.trim() : prompt;
   const [agent, setAgent] = useState<AgentId | null>(null);
   const [copied, setCopied] = useState(false);
   const [launching, setLaunching] = useState(false);
@@ -51,10 +58,11 @@ export function HandoffDialog({
   const [opening, setOpening] = useState(false);
   const [openNote, setOpenNote] = useState<string | null>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let stale = false;
-    const req = target.kind === "triage"
+    const req = target.kind === "manage" ? api.managePrompt(target.context) : target.kind === "triage"
       ? api.triageHandoffPrompt(target.runIds, target.note, target.agent)
       : target.kind === "item" ? api.runHandoffPrompt(target.runId) : api.jobHandoffPrompt(target.jobId);
     req.then(
@@ -74,8 +82,23 @@ export function HandoffDialog({
   }, [target]);
 
   useEffect(() => {
+    const opener = document.activeElement;
+    closeRef.current?.focus();
+    return () => { if (opener instanceof HTMLElement && opener.isConnected) opener.focus(); };
+  }, []);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !launching) {
+      if (e.key === "Tab" && dialogRef.current) {
+        const nodes = dialogRef.current.querySelectorAll<HTMLElement>("button:enabled, a[href], input:enabled, textarea:enabled, select:enabled, summary");
+        const first = nodes[0];
+        const last = nodes[nodes.length - 1];
+        if (document.activeElement === (e.shiftKey ? first : last)) {
+          e.preventDefault();
+          (e.shiftKey ? last : first)?.focus();
+        }
+      }
+      if (e.key === "Escape" && !e.isComposing && !launching) {
         // Don't let the same key dismiss the dialog that regains focus.
         e.preventDefault();
         onClose();
@@ -93,7 +116,7 @@ export function HandoffDialog({
 
   const copyPrompt = () => {
     if (!prompt) return;
-    void navigator.clipboard.writeText(prompt).then(() => setCopied(true));
+    void navigator.clipboard.writeText(briefing).then(() => setCopied(true), () => setLaunchError("Could not copy. Select the text and copy it manually."));
   };
 
   const launch = async () => {
@@ -103,14 +126,14 @@ export function HandoffDialog({
     setAgentError(null);
     try {
       const payload = {
-        prompt,
+        prompt: briefing,
         ...(agent ? { agent } : {}),
       };
-      const record = target.kind === "triage"
+      const record = target.kind === "manage" ? await api.manageHandoff(target.context, payload) : target.kind === "triage"
         ? await api.handoffTriage(target.runIds, { prompt, note: target.note, agent: agent ?? preview.defaultAgent })
         : target.kind === "item" ? await api.handoffRun(target.runId, payload) : await api.handoffJob(target.jobId, payload);
       setLaunched(record);
-      onHandedOff(record);
+      onHandedOff?.(record);
     } catch (err) {
       if (err instanceof ApiError && err.fields.agent) setAgentError(err.fields.agent);
       setLaunchError(err instanceof Error ? err.message : String(err));
@@ -134,7 +157,7 @@ export function HandoffDialog({
     }
   };
 
-  return (
+  return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-midnight/80 p-4 backdrop-blur-xs"
       onClick={(e) => {
@@ -142,16 +165,17 @@ export function HandoffDialog({
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="handoff-dialog-title"
-        className="grid max-h-[90vh] w-full max-w-[740px] gap-4 overflow-y-auto rounded-[16px] border border-steel/60 bg-slate p-5 shadow-2xl"
+        className="grid max-h-[90dvh] w-full max-w-[740px] grid-cols-1 gap-4 overflow-y-auto rounded-[16px] border border-steel/60 bg-slate p-5 shadow-2xl"
       >
         <div className="flex items-start justify-between gap-3">
           <div className="grid gap-1">
             <h2 id="handoff-dialog-title" className="flex items-center gap-2 text-[17px] font-semibold text-bone">
               <Terminal aria-hidden className="size-4 text-amber" />
-              {launched ? "Pi session opened" : target.kind === "job" ? "Open job in Pi" : "Continue in Pi"}
+              {launched ? "Pi session opened" : target.kind === "manage" ? "Open in Pi" : target.kind === "job" ? "Open job in Pi" : "Continue in Pi"}
             </h2>
             <p className="text-[12.5px] text-fog">{target.title}</p>
           </div>
@@ -172,12 +196,14 @@ export function HandoffDialog({
         {!preview && !loadError && <Skeleton rows={4} />}
 
         {launched ? (
-          <div className="grid gap-4">
-            <div className="grid gap-2 rounded-[12px] border border-green/40 bg-green/10 p-4 text-[13px]">
+          <div className="grid min-w-0 gap-4">
+            <div className="grid min-w-0 gap-2 rounded-[12px] border border-green/40 bg-green/10 p-4 text-[13px]">
               <p className="font-semibold text-green">
                 Opened tmux window <span className="font-mono">{launched.tmuxWindowName}</span> ({launched.currentTarget ?? launched.tmuxTarget})
               </p>
-              <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-[12.5px]">
+              <details className="min-w-0">
+              <summary className="cursor-pointer text-bone">Session details</summary>
+              <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-[12.5px]">
                 <dt className="text-fog">Agent</dt>
                 <dd className="text-bone">{agentLabel(launched.agent)}</dd>
                 {launched.sessionId && (
@@ -201,9 +227,10 @@ export function HandoffDialog({
                   {launched.handoffFile}
                 </dd>
               </dl>
+              </details>
             </div>
 
-            <div className="flex items-center justify-between gap-2 rounded-[10px] border border-steel/40 bg-inkwell/60 px-3 py-2">
+            <div className="flex min-w-0 items-center justify-between gap-2 rounded-[10px] border border-steel/40 bg-inkwell/60 px-3 py-2">
               <code className="min-w-0 flex-1 overflow-x-auto font-mono text-[12px] text-bone">{launched.attachCommand}</code>
               <CopyButton value={launched.attachCommand} label="Copy tmux command" />
             </div>
@@ -235,7 +262,9 @@ export function HandoffDialog({
           </div>
         ) : preview ? (
           <>
-            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 rounded-[12px] border border-steel/35 bg-inkwell/45 px-4 py-3 text-[12.5px]">
+            <details open={target.kind === "item" || !preview.tmuxAvailable} className="min-w-0">
+            <summary className="cursor-pointer text-[13px] text-fog">Session location</summary>
+            <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 rounded-lg border border-steel/35 bg-inkwell/45 px-4 py-3 text-[12.5px]">
               <dt className="text-fog">Directory</dt>
               <dd className="min-w-0 break-all font-mono text-bone">
                 {preview.cwd}
@@ -253,8 +282,17 @@ export function HandoffDialog({
                 {!preview.tmuxAvailable && <span className="ml-2 font-sans text-red">(tmux not found on server PATH)</span>}
               </dd>
             </dl>
+            </details>
 
-            {target.kind !== "job" && (
+            {target.kind === "manage" && <>
+              <label className="grid gap-2 text-sm font-semibold">
+                What should Pi look into?
+                <textarea className="field min-h-24 resize-y font-normal" disabled={launching}
+                  placeholder="Optional instructions" value={instructions} onChange={(e) => setInstructions(e.target.value)} />
+              </label>
+              <p className="text-[13px] text-fog">This interactive session won’t reserve items or approve changes.</p>
+            </>}
+            {(target.kind === "item" || target.kind === "triage") && (
               <p className="text-[13px] text-fog">
                 {target.kind === "triage" && "One session covers the selection. You decide which items to approve. "}
                 Pi will investigate and recommend a solution and checks. Say “Proceed” to implement and test,
@@ -284,28 +322,21 @@ export function HandoffDialog({
               />
             </div>
 
-            <div className="grid gap-1.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label htmlFor="handoff-prompt" className="text-[12.5px] font-semibold text-bone">
-                  Prompt for agent
-                </label>
-                <button type="button" className="btn btn-ghost btn-sm" onClick={copyPrompt}>
-                  {copied ? <Check aria-hidden className="size-3.5 text-green" /> : <Copy aria-hidden className="size-3.5" />}
-                  {copied ? "Copied" : "Copy prompt"}
-                </button>
-              </div>
+            <details className="min-w-0" open={target.kind !== "manage"}>
+              <summary className="cursor-pointer text-[13px] font-semibold text-bone">Review or edit briefing</summary>
+              <label className="sr-only" htmlFor="handoff-prompt">Prompt for agent</label>
               <textarea
                 id="handoff-prompt"
-                className="field min-h-[260px] resize-y font-mono text-[12px] leading-relaxed"
+                className="field mt-2 min-h-48 resize-y font-mono text-[12px] leading-relaxed"
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
                 disabled={launching}
               />
               <p className="text-[11.5px] text-fog">
-                Opening Pi saves the prompt in <code className="font-mono text-bone">~/.pi/handoffs/</code> and opens a new tmux window.
-                {target.kind !== "job" && " Copying the prompt alone does not reserve work in pi-jobs."}
+                Pi saves this prompt locally and opens a tmux window.
+                {(target.kind === "item" || target.kind === "triage") && " Copying the prompt alone does not reserve work in pi-jobs."}
               </p>
-            </div>
+            </details>
 
             <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
               <button type="button" className="btn btn-ghost" disabled={launching} onClick={onClose}>
@@ -322,13 +353,13 @@ export function HandoffDialog({
                 onClick={() => void launch()}
               >
                 <Terminal aria-hidden className="size-3.5" />
-                {launching ? "Starting Pi session…" : target.kind === "triage" ? "Open one Pi session" : target.kind === "job" ? "Open Pi session" : "Continue in Pi"}
+                {launching ? "Starting Pi session…" : target.kind === "triage" ? "Open one Pi session" : target.kind === "job" || target.kind === "manage" ? "Open Pi session" : "Continue in Pi"}
               </button>
             </div>
           </>
         ) : null}
       </div>
-    </div>
+    </div>, document.body,
   );
 }
 
@@ -360,8 +391,14 @@ function SessionDetails({ handoff }: { handoff: HandoffRecord }) {
 export function ReturnToJobs({ ids, onReturned, bulk = false }: { ids: number[]; onReturned: () => void; bulk?: boolean }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const countLabel = `${ids.length} item${ids.length === 1 ? "" : "s"}`;
   const giveBack = async () => {
-    if (!window.confirm(`Return ${ids.length === 1 ? "this item" : ids.length + " items"} to pi-jobs? Save the outcome and stop Pi work on ${ids.length === 1 ? "this item" : "these items"} first. Returning allows new runs. It does not stop Pi, copy the conversation or start a run.`)) return;
+    if (
+      !window.confirm(
+        `Return ${ids.length === 1 ? "this item" : countLabel} to the pi-jobs Inbox? Save the outcome and stop Pi work on ${ids.length === 1 ? "this item" : "these items"} first. pi-jobs will regain control to approve, combine, or run ${ids.length === 1 ? "it" : "them"}. Returning does not stop your Pi terminal, copy the conversation, or start a run.`,
+      )
+    )
+      return;
     setBusy(true);
     setError(null);
     try {
@@ -375,8 +412,14 @@ export function ReturnToJobs({ ids, onReturned, bulk = false }: { ids: number[];
   };
   return (
     <>
-      <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => void giveBack()}>
-        {busy ? "Returning…" : bulk ? `Return ${ids.length} to pi-jobs` : "Return to pi-jobs"}
+      <button
+        type="button"
+        className="btn btn-ghost btn-sm"
+        disabled={busy}
+        title={`Return control of ${ids.length === 1 ? "this item" : countLabel} to the pi-jobs Inbox so it can be approved, combined, or run again. Does not stop Pi or start runs.`}
+        onClick={() => void giveBack()}
+      >
+        {busy ? "Returning…" : bulk ? `Return ${countLabel} to Inbox` : "Return item to Inbox"}
       </button>
       {error && <span role="alert" className="text-[12px] text-red">{error}</span>}
     </>
@@ -419,7 +462,7 @@ export function HandoffBanner({
 
   return (
     <section
-      aria-label={latest.returnedAt ? "Returned to pi-jobs" : "With Pi"}
+      aria-label={latest.returnedAt ? "Returned to pi-jobs Inbox" : "Held by interactive Pi"}
       className={`grid gap-2.5 rounded-[12px] border px-4 py-3 text-[13px] ${
         latest.alive ? "border-amber/45 bg-amber/10" : "border-steel/45 bg-inkwell/45"
       }`}
@@ -428,17 +471,24 @@ export function HandoffBanner({
         <div className="grid min-w-0 gap-1">
           <div className="flex flex-wrap items-center gap-2">
             <Terminal aria-hidden className={`size-4 shrink-0 ${latest.alive ? "text-amber" : "text-fog"}`} />
-            <span className={`font-semibold ${latest.alive ? "text-amber" : "text-bone"}`}>{latest.returnedAt ? "Returned to pi-jobs" : "With Pi"}</span>
+            <span className={`font-semibold ${latest.alive ? "text-amber" : "text-bone"}`}>
+              {latest.returnedAt ? "Returned to pi-jobs Inbox" : "Held by interactive Pi"}
+            </span>
             <span className={`chip ${live ? "border-green/40 text-green" : ""}`}>
               <span aria-hidden className={`mr-1 inline-block size-1.5 rounded-full ${live ? "bg-green" : "bg-fog"}`} />
               {handoffStatus(latest)}
             </span>
             <span className="font-mono text-[12px] text-bone">{latest.tmuxWindowName}</span>
-            <span className="font-mono text-[12px] text-fog">({targetLabel})</span>
+            <span className="text-[12px] text-fog">({formatTmuxTarget(targetLabel)})</span>
             <span className="text-[12px] text-fog">
               · {agentLabel(latest.agent)} · {relativeTime(latest.createdAt, now)}
             </span>
           </div>
+          {!latest.returnedAt && (
+            <p className="text-[12.5px] leading-snug text-bone/85">
+              Owned by your interactive Pi terminal. Approvals, follow-ups, and releases stay paused in pi-jobs until Pi resolves this item or you return it to the Inbox.
+            </p>
+          )}
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-fog">
             <FolderGit2 aria-hidden className="size-3.5 shrink-0" />
             <span className="min-w-0 truncate font-mono text-bone/90" title={latest.cwd}>
@@ -454,10 +504,11 @@ export function HandoffBanner({
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {!latest.returnedAt && onReturned && <ReturnToJobs ids={[latest.id]} onReturned={onReturned} />}
+          {canResume(latest) && <ResumeInPi handoff={latest} onResumed={onReturned} />}
           {latest.alive ? (
             <button
               type="button"
-              className="btn btn-primary btn-sm"
+              className={`btn btn-sm ${live ? "btn-pi" : "btn-ghost"}`}
               disabled={busyId !== null}
               onClick={() => void handleOpen(latest)}
             >
@@ -465,7 +516,7 @@ export function HandoffBanner({
               {busyId === latest.id ? "Opening…" : focusLabel(latest)}
             </button>
           ) : (
-            onNewHandoff && (
+            latest.returnedAt && onNewHandoff && (
               <button type="button" className="btn btn-ghost btn-sm" onClick={onNewHandoff}>
                 <Terminal aria-hidden className="size-3.5" />
                 Continue in Pi
@@ -530,18 +581,44 @@ export function HandoffBanner({
 /** Compact chip shown on item pills / Inbox cards when an item has been handed to a bespoke Pi session. */
 export function HandoffChip({ handoff }: { handoff: HandoffSummary }) {
   if (handoff.returnedAt) return null;
+  const target = formatTmuxTarget(handoff.tmuxTarget);
   return (
     <span
       className={`chip ${handoff.alive ? "border-amber/45 text-amber" : ""}`}
-      title={`Handed to Pi session ${handoff.tmuxWindowName} (${handoff.tmuxTarget}) — ${handoffStatus(handoff)}`}
+      title={`Owned by interactive Pi (${target}, ${handoffStatus(handoff)}). Automatic runs wait until returned to the pi-jobs Inbox.`}
     >
       <Terminal aria-hidden className="mr-1 inline-block size-3" />
-      {handoff.alive && handoff.exitCode == null ? `Handed to Pi · ${handoff.tmuxTarget}` : "Handed to Pi"}
+      {handoff.alive && handoff.exitCode == null ? `Held by Pi · ${target}` : "Held by Pi"}
     </span>
   );
 }
 
-/** List of recent job-level bespoke Pi sessions on the Job page. */
+export function ResumeInPi({ handoff, onResumed }: { handoff: HandoffRecord | HandoffSummary; onResumed?: (message: string | null) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  async function resume() {
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await openHandoffSession(handoff, true);
+      setMessage(result.message);
+      onResumed?.(result.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <div className="grid min-w-0 gap-1">
+    <button type="button" className="btn btn-pi btn-sm" disabled={busy} onClick={() => void resume()}>
+      <Terminal aria-hidden className="size-4" />{busy ? "Resuming…" : "Resume in Pi"}
+    </button>
+    {message && <span role="status" className="text-xs text-fog">{message}</span>}
+    <ErrorNote error={error} />
+  </div>;
+}
+
 export function JobHandoffs({ handoffs }: { handoffs: HandoffRecord[] }) {
   const now = useNow(30_000);
   const [busyId, setBusyId] = useState<number | null>(null);
@@ -585,7 +662,7 @@ export function JobHandoffs({ handoffs }: { handoffs: HandoffRecord[] }) {
               <SessionDetails handoff={h} />
             </div>
             <div className="flex items-center gap-2">
-              {h.alive && (
+              {canResume(h) ? <ResumeInPi handoff={h} /> : h.alive && (
                 <button
                   type="button"
                   className="btn btn-ghost btn-sm"

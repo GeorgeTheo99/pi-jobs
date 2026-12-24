@@ -37,7 +37,7 @@ export function RunList({ runs, jobNames, compact = false }: { runs: Run[]; jobN
                   {/* What the run was about leads; the job's name follows below. */}
                   {headline ?? (jobNames ? (jobNames.get(run.jobId) ?? "Deleted job") : TRIGGER_LABELS[run.trigger])}
                 </div>
-                <div className="truncate text-[12px] text-fog">
+                <div className="break-words text-[12.5px] text-fog">
                   {jobNames && headline && `${jobNames.get(run.jobId) ?? "Deleted job"} · `}
                   {!titledByTrigger && `${TRIGGER_LABELS[run.trigger]} · `}
                   {run.mode === "command" ? "Command" : agentLabel(run.agent)} · {relativeTime(run.createdAt, now)}
@@ -47,28 +47,28 @@ export function RunList({ runs, jobNames, compact = false }: { runs: Run[]; jobN
                   {compact && (run.commits ?? 0) > 0 && <span className="text-bone"> · +{run.commits}</span>}
                 </div>
               </div>
-              <div className={`min-w-0 truncate font-mono text-[12px] text-fog ${compact ? "hidden" : ""}`}>
+              <div className={`min-w-0 break-words font-mono text-[12.5px] text-fog ${compact ? "hidden" : ""}`}>
                 {failed && failText ? (
-                  <span className="font-sans text-red" title={failText}>
+                  <span className="line-clamp-2 font-sans text-red" title={failText}>
                     {failText}
                   </span>
                 ) : run.summaryHeadline && !compact && run.mode !== "command" ? (
-                  <span className="font-sans text-bone/85" title={run.summaryHeadline}>
+                  <span className="line-clamp-2 font-sans text-bone/90" title={run.summaryHeadline}>
                     {run.summaryHeadline}
                   </span>
                 ) : run.branch ? (
-                  <span className="inline-flex max-w-full items-center gap-1.5" title={run.branch}>
+                  <span className="inline-flex max-w-full flex-wrap items-center gap-1.5" title={run.branch}>
                     <GitBranch aria-hidden className="size-3.5 shrink-0" />
-                    <span className="truncate">{run.branch}</span>
+                    <span className="break-all">{run.branch}</span>
                     {run.commits !== null && <span className="shrink-0 text-bone">+{run.commits}</span>}
                   </span>
                 ) : run.status === "succeeded" ? (
-                  run.mode === "command" ? (run.summaryHeadline ? <span className="font-sans text-bone/85">{run.summaryHeadline}</span> : "Succeeded") : "No changes"
+                  run.mode === "command" ? (run.summaryHeadline ? <span className="line-clamp-2 font-sans text-bone/90">{run.summaryHeadline}</span> : "Succeeded") : "No changes"
                 ) : (
                   failText
                 )}
               </div>
-              <div className={`text-[12px] tabular-nums sm:text-right ${dur.slept ? "text-amber" : "text-fog"}`}>
+              <div className={`text-[12.5px] tabular-nums sm:text-right ${dur.slept ? "text-amber" : "text-fog"}`}>
                 {dur.text}
               </div>
             </Link>

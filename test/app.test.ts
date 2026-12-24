@@ -362,6 +362,7 @@ test("feedback stays private, scoped to known pages, and requires a pi-jobs chec
   for (const change of [{ message: " " }, { message: "a".repeat(4001) }, { page: "/runs/4?secret" }, { route: "start" }]) {
     assert.equal((await app.call("POST", url, { ...body, ...change })).status, 400);
   }
+  assert.equal((await app.call("POST", url, { ...body, page: "/sessions" })).status, 409);
   assert.equal((await app.call("POST", url, { ...body, repoPath: app.repo })).status, 409);
   assert.equal(app.store.listJobs().length, 0);
 });
@@ -687,6 +688,8 @@ test("schedule preview", async (t) => {
   const ok = (await app.call("GET", `/api/schedule-preview?expression=${encodeURIComponent("0 9 * * 1-5")}`)).json;
   assert.equal(ok.valid, true);
   assert.equal(ok.next.length, 3);
+  assert.equal(typeof ok.timeZone, "string");
+  assert.ok(ok.timeZone.length > 0);
   const bad = (await app.call("GET", "/api/schedule-preview?expression=nope")).json;
   assert.equal(bad.valid, false);
 });
@@ -1602,4 +1605,213 @@ test("a failed run's page says how to resolve it; a failed release that is out i
   const marked = await app.call("POST", `/api/runs/${unpushed.id}/reverify`, { manual: true });
   assert.equal(marked.json.error, "The item's result isn't on origin/main, so it wasn't released");
   assert.equal(marked.json.item.state, "failed");
+});
+
+test("bulk jobs: portable export, paused imports, opt-in updates and no webhook leakage or rotation", async (t) => {
+  const { call, store, jobInput, scheduler } = await startApp(t);
+  const bulk = (body: unknown) => call("POST", "/api/jobs/bulk", body);
+  const job = store.createJob(jobInput({ folder: "Scripts", schedule: "0 0 * * *" }), "existing-hook");
+  store.setWatchResult(job.id, "private history");
+  const path = `/api/jobs/${job.id}/workspace`;
+  const { revision } = (await call("GET", path)).json;
+  await call("PATCH", path, { revision, notepad: "private notes", enabled: true });
+  const bundle = (await call("POST", "/api/jobs/export", { jobIds: [job.id] })).json;
+  assert.equal(bundle.schemaVersion, 1);
+  const [definition] = bundle.jobs;
+  assert.equal(definition.webhookEnabled, true);
+  assert.equal(definition.folder, "Scripts");
+  assert.doesNotMatch(JSON.stringify(bundle), /"id"|existing-hook|private|webhookToken|createdAt|updatedAt|workspace|watchError/);
+  const create = { action: "import", jobs: [definition, { ...definition, name: "Copy" }] };
+  const preview = (await bulk(create)).json;
+  assert.deepEqual(preview.rows.map((r: { status: string }) => r.status), ["skip", "create"]);
+  assert.equal(preview.rows[1].changes.enabled.after, false);
+  assert.equal(store.listJobs().length, 1);
+  assert.equal((await bulk({ ...create, updateExisting: true, revision: preview.revision })).status, 409);
+  const committed = (await bulk({ ...create, revision: preview.revision })).json;
+  assert.equal(committed.applied, true);
+  const copy = store.getJob(committed.rows[1].id)!;
+  assert.equal(copy.enabled, false);
+  assert.equal(scheduler.nextRun(copy.id), null);
+  assert.ok(copy.webhookToken && copy.webhookToken !== job.webhookToken);
+  assert.equal(JSON.stringify(committed).includes(copy.webhookToken), false);
+  assert.equal((await bulk({ ...create, revision: preview.revision })).status, 409);
+  const update = { action: "import", updateExisting: true, jobs: [{ ...definition, enabled: false, webhookEnabled: false, folder: "New" }] };
+  const edit = (await bulk(update)).json;
+  assert.deepEqual(edit.rows[0].changes, { folder: { before: "Scripts", after: "New" } });
+  assert.equal((await bulk({ ...update, revision: edit.revision })).json.applied, true);
+  assert.equal(store.getJob(job.id)?.enabled, true);
+  assert.equal(store.getJob(job.id)?.webhookToken, job.webhookToken);
+  assert.equal(store.getJob(job.id)?.folder, "New");
+  const refused = (await bulk({ ...update, jobs: [{ ...definition, prompt: "Change the task" }] })).json;
+  assert.match(refused.rows[0].error, /workspace/);
+});
+
+test("bulk jobs: ambiguous matches, repeated imports, invalid definitions and unknown fields never partially apply", async (t) => {
+  const { call, store, jobInput, repo } = await startApp(t);
+  const bulk = (body: unknown) => call("POST", "/api/jobs/bulk", body);
+  store.createJob(jobInput(), null);
+  store.createJob(jobInput(), null);
+  const fresh = { name: "Duplicate", repoPath: repo, prompt: "Valid" };
+  const op = { action: "import", jobs: [jobInput(), fresh, { ...fresh, repoPath: repo + "/" },
+    { ...fresh, name: "Invalid", webhookToken: "never-import" }, { ...fresh, name: "Bad", schedule: "not cron" },
+    { ...fresh, name: "New" }] };
+  const preview = (await bulk(op)).json;
+  assert.deepEqual(preview.rows.map((r: { status: string }) => r.status), ["error", "error", "error", "error", "error", "create"]);
+  assert.doesNotMatch(JSON.stringify(preview), /never-import/);
+  assert.equal((await bulk({ ...op, revision: preview.revision })).json.applied, false);
+  assert.equal(store.listJobs().length, 2);
+  for (const jobIds of [[], [1, 1], [0], ["2"], Array.from({ length: 201 }, (_, i) => i + 1)]) {
+    assert.equal((await bulk({ action: "delete", jobIds })).status, 400);
+  }
+  assert.equal((await bulk({ action: "edit", jobIds: [1], changes: { approveRuns: "false" } })).json.rows[0].status, "error");
+});
+
+test("bulk jobs: edit revisions bind the caller, current job and input, and timers only change at commit", async (t) => {
+  const { call, store, jobInput, scheduler, chats } = await startApp(t);
+  const job = store.createJob(jobInput({ approveRuns: true, proposeBeforeApproval: true }), null);
+  const url = "/api/jobs/bulk";
+  const op = { action: "edit", jobIds: [job.id], changes: { approveRuns: false, schedule: "1 1 * * *", folder: " Test  Folder " } };
+  const preview = (await call("POST", url, op)).json;
+  assert.equal(preview.rows[0].changes.proposeBeforeApproval.after, false);
+  assert.match(preview.rows[0].warning, /approval/);
+  assert.equal(scheduler.nextRun(job.id), null);
+  const apply = { ...op, revision: preview.revision };
+  assert.equal((await call("POST", url, apply, { authorization: `Bearer ${store.createToken("another").secret}` })).status, 409);
+  assert.equal((await call("POST", url, { ...apply, changes: { enabled: false } })).status, 409);
+  store.updateJob(job.id, { ...job, prompt: "A concurrent edit" }, null);
+  assert.equal((await call("POST", url, apply)).status, 409);
+  assert.equal(store.getJob(job.id)?.approveRuns, true);
+  const { revision } = (await call("POST", url, op)).json;
+  assert.equal((await call("POST", url, { ...op, revision })).json.applied, true);
+  assert.ok(scheduler.nextRun(job.id));
+  assert.equal(store.getJob(job.id)?.folder, "Test Folder");
+  assert.equal(store.getJob(job.id)?.prompt, "A concurrent edit");
+  chats.authenticateTurn = () => ({ chatId: 1, turnId: 2, readOnly: false });
+  for (const endpoint of [url, "/api/jobs/export"]) {
+    assert.equal((await call("POST", endpoint, op, { authorization: "Bearer chat-test" })).status, 403);
+  }
+});
+
+test("bulk jobs: manual run warnings, payload and queue checks, attribution, replay protection", async (t) => {
+  const { call, store, jobInput, runner } = await startApp(t);
+  const bulk = (body: unknown) => call("POST", "/api/jobs/bulk", body);
+  const job = store.createJob(jobInput({ approveRuns: true, autoRelease: true, checkCommand: "true", verifyCommand: "true", releaseInstructions: "test" }), null);
+  const payload = store.createJob(jobInput({ prompt: "Read {{payload}}" }), null);
+  const watch = store.createJob(jobInput({ watchCommand: "false" }), null);
+  const op = { action: "run", jobIds: [job.id] };
+  const blocked = (await bulk({ ...op, jobIds: [job.id, payload.id, watch.id] })).json;
+  assert.match(blocked.rows[0].warning, /approval.*release/);
+  assert.match(blocked.rows[1].error, /payload/);
+  assert.match(blocked.rows[2].error, /payload/);
+  assert.equal(store.runIdsForJob(job.id).length, 0);
+  const { revision } = (await bulk(op)).json;
+  runner.pump = () => {};
+  const result = (await bulk({ ...op, revision })).json;
+  const run = store.getRun(result.rows[0].runId)!;
+  assert.equal(run.requestedBy, "test");
+  assert.equal(run.trigger, "manual");
+  assert.equal((await bulk({ ...op, revision })).status, 409);
+  for (let i = 1; i < 20; i++) store.createRun(job.id, "manual", "pi", null);
+  assert.match((await bulk(op)).json.rows[0].error, /queue/);
+});
+
+test("bulk jobs: archive normal or workspace jobs; never delete active jobs, chats or private data", async (t) => {
+  const { call, store, jobInput, scheduler } = await startApp(t);
+  const bulk = (body: unknown) => call("POST", "/api/jobs/bulk", body);
+  const job = store.createJob(jobInput({ schedule: "0 2 * * *" }), "old-hook");
+  scheduler.sync(job);
+  const other = store.createJob(jobInput(), null);
+  const url = `/api/jobs/${other.id}/workspace`;
+  const { revision } = (await call("GET", url)).json;
+  await call("PATCH", url, { revision, enabled: true, notepad: "keep this" });
+  const del = { action: "delete", jobIds: [job.id, other.id] };
+  const preview = (await bulk(del)).json;
+  assert.match(preview.rows[1].error, /private/);
+  assert.equal((await bulk({ ...del, revision: preview.revision })).json.applied, false);
+  const archive = { ...del, action: "archive" };
+  const review = (await bulk(archive)).json;
+  assert.ok(scheduler.nextRun(job.id));
+  assert.equal((await bulk({ ...archive, revision: review.revision })).json.applied, true);
+  assert.equal(store.getJob(job.id)?.enabled, false);
+  assert.equal(store.getJob(job.id)?.webhookToken, null);
+  assert.equal(scheduler.nextRun(job.id), null);
+  assert.equal((await call("GET", `/api/jobs/${job.id}`)).json.archived, true);
+  assert.equal((await call("GET", url)).json.notepad, "keep this");
+  assert.equal((await call("POST", `/api/jobs/${job.id}/run`, {})).status, 409);
+  const target = store.createJob(jobInput(), null);
+  const remove = { action: "delete", jobIds: [target.id] };
+  const first = (await bulk(remove)).json;
+  const run = store.createRun(target.id, "manual", "pi", null);
+  assert.equal((await bulk({ ...remove, revision: first.revision })).status, 409);
+  assert.match((await bulk(remove)).json.rows[0].error, /running/);
+  store.updateRun(run.id, { status: "succeeded" });
+  const chat = store.createChat({ title: "Active", jobId: target.id, runId: null, agent: "pi", sessionId: null });
+  const turn = store.createTurn(chat.id, "Wait");
+  assert.match((await bulk(remove)).json.rows[0].error, /chat/);
+  store.updateTurn(turn.id, { status: "succeeded" });
+  const last = (await bulk(remove)).json;
+  assert.equal((await bulk({ ...remove, revision: last.revision })).json.applied, true);
+  assert.equal(store.getJob(target.id), null);
+});
+
+test("folder confirmations and close actions do not expand to unreviewed targets", async (t) => {
+  const { call, store, jobInput, runner } = await startApp(t);
+  const first = store.createJob(jobInput({ name: "First", folder: "Team" }), null);
+  const second = store.createJob(jobInput({ name: "Second", folder: "Team" }), null);
+  const folder = { from: "Team", to: null, expectedJobIds: [first.id] };
+  assert.equal((await call("POST", "/api/jobs/folders/rename", folder)).status, 409);
+  assert.equal(store.getJob(first.id)?.folder, "Team");
+  assert.equal((await call("PATCH", `/api/jobs/${first.id}`, { expectedUpdatedAt: "outdated", enabled: false })).status, 409);
+  const archive = { action: "archive", jobIds: [second.id] };
+  const { revision } = (await call("POST", "/api/jobs/bulk", archive)).json;
+  const checking = t.mock.method(runner, "jobBusy", (id: number) => id === second.id);
+  for (const action of ["archive", "delete"]) {
+    const plan = (await call("POST", "/api/jobs/bulk", { ...archive, action })).json;
+    assert.match(plan.rows[0].error, /checks/);
+  }
+  assert.equal((await call("POST", "/api/jobs/bulk", { ...archive, revision })).status, 409);
+  assert.equal((await call("DELETE", `/api/jobs/${second.id}`, {})).status, 409);
+  checking.mock.restore();
+  assert.equal((await call("POST", "/api/jobs/bulk", { ...archive, revision })).json.applied, true);
+  assert.equal((await call("POST", "/api/jobs/folders/rename", folder)).json.changed, 1);
+  assert.equal((await call("POST", "/api/jobs/organize", { moves: [{ jobId: second.id, folder: "Other" }] })).status, 409);
+  assert.equal(store.getJob(second.id)?.folder, "Team");
+  const run = store.createRun(first.id, "manual", "pi", null);
+  const done = store.updateRun(run.id, { status: "succeeded" });
+  const next = store.createFollowUp(done, "pi", "New work");
+  store.updateRun(next.id, { status: "succeeded" });
+  const closed = await call("POST", "/api/items/closed", { runIds: [run.id], value: true });
+  assert.deepEqual(closed.json.changed, []);
+  assert.match(closed.json.skipped[0].reason, /latest run/);
+  assert.equal(store.getRun(next.id)?.closedAt, null);
+  assert.equal((await call("POST", "/api/items/closed", { runIds: [next.id], value: true })).json.changed[0], next.id);
+});
+
+test("bulk jobs: protect Pi sessions and identify post-commit cleanup failures by row", async (t) => {
+  const { call, store, runner, jobInput, repo } = await startApp(t);
+  const first = store.createJob(jobInput(), null);
+  const second = store.createJob(jobInput(), null);
+  const session = store.createJob(jobInput(), null);
+  store.createHandoff({
+    jobId: session.id, itemId: null, runId: null, kind: "job", agent: "pi", cwd: repo,
+    branch: null, worktree: null, handoffFile: "test.md", sessionId: "test-session", tmuxSession: "0",
+    tmuxWindowId: "@1", tmuxTarget: "0:1", tmuxWindowName: "test", note: null, requestedBy: "test",
+  });
+  const bulk = (body: unknown) => call("POST", "/api/jobs/bulk", body);
+  assert.match((await bulk({ action: "delete", jobIds: [session.id] })).json.rows[0].error, /Pi session/);
+  const op = { action: "delete", jobIds: [first.id, second.id] };
+  const cleaned: number[] = [];
+  runner.cleanupJobWorktrees = async (job) => {
+    cleaned.push(job.id);
+    if (job.id === first.id) throw new Error("simulated failure");
+  };
+  const { revision } = (await bulk(op)).json;
+  assert.deepEqual(cleaned, []);
+  const result = (await bulk({ ...op, revision })).json;
+  assert.equal(result.applied, true);
+  assert.equal(result.rows[0].status, "error");
+  assert.match(result.rows[0].error, /Deleted, but/);
+  assert.equal(result.rows[1].status, "delete");
+  assert.deepEqual(cleaned, op.jobIds);
+  assert.deepEqual(store.listJobs().map((job) => job.id), [session.id]);
 });

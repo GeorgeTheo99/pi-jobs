@@ -6,12 +6,14 @@ import type { InboxContext } from "@/components/Layout";
 import { AgentSelect } from "@/components/AgentSelect";
 import { HandoffDialog, ReturnToJobs, type HandoffTarget } from "@/components/Handoff";
 import { SideChat } from "@/components/SideChat";
-import { FailingCard, ItemList, TriageCard, WaitingCard, type Selection } from "@/components/Items";
+import { InboxQueue } from "@/components/InboxQueue";
+import { ItemList, type Selection } from "@/components/Items";
+import { OpenInPi } from "@/components/OpenInPi";
 import { ErrorNote, PageHeader, Skeleton } from "@/components/ui";
 import { agentLabel, api, isReleaseMode, type AgentId, type ChatIntent, type Finding, type Job } from "@/lib/api";
 import { setCachedChat } from "@/lib/chatState";
 import { relativeTime, repoName } from "@/lib/format";
-import { foldPastFailures, groupWaiting, isGroup, itemsOfRuns, sortWaiting, suggestedQuestions, withPi } from "@/lib/inbox";
+import { foldPastFailures, itemsOfRuns, sortWaiting, suggestedQuestions, withPi } from "@/lib/inbox";
 import { WAITING_STATES, canClose, isPendingRelease, itemRun, type Item, type ItemState } from "@/lib/items";
 import { useInboxChat } from "@/lib/useInboxChat";
 import { useItems } from "@/lib/useItems";
@@ -106,9 +108,12 @@ export function InboxPage() {
   const selectedItems = useMemo(() => waiting.filter((item) => selected.has(item.id)), [waiting, selected]);
   const grouped = selectedItems.length > 1;
   const selectedClosable = useMemo(() => selectedItems.filter(canClose), [selectedItems]);
-  const selectedApprovals = useMemo(() => selectedItems.filter((item) => item.state === "approval"), [selectedItems]);
+  const selectedApprovals = useMemo(() => selectedItems.filter((item) => item.state === "approval" && !withPi(item)), [selectedItems]);
   const selectedStartable = startable.filter((item) => selected.has(item.id));
-  const selectedHandoffs = selectedItems.filter(withPi).map((item) => item.latestHandoff.id);
+  const held = selectedItems.filter(withPi);
+  const selectedHandoffs = held.map((item) => item.latestHandoff.id);
+  const liveSession = held.some(({ latestHandoff }) => latestHandoff.alive && latestHandoff.exitCode == null);
+  const busy = startingChat || closing || bulkActing !== null;
   const selectedRepos = useMemo(
     () => [
       ...new Set(
@@ -162,6 +167,7 @@ export function InboxPage() {
   const anySelectedFailed = selectedItems.some((item) => item.state === "failed");
   const pointed = useMemo(() => (pointedRuns && items ? itemsOfRuns(items, pointedRuns) : new Set<number>()), [items, pointedRuns]);
   const selection: Selection = {
+    openPi: (item, title) => setTriageTarget({ kind: "item", runId: item.latest.id, title }),
     selected,
     pointed,
     select: (which, on) =>
@@ -342,6 +348,7 @@ export function InboxPage() {
         }
         actions={
           <>
+            {!selected.size && <OpenInPi scope="inbox" />}
             {pending.length > 0 && (
               <a href="#pending-releases" className="text-[13px] font-semibold text-amber hover:underline">
                 Pending releases ({pending.length})
@@ -360,7 +367,7 @@ export function InboxPage() {
           </>
         }
       />
-      <div className="grid gap-8">
+      <div className="grid grid-cols-1 gap-6">
         <ErrorNote error={checkError ?? bulkError ?? error} />
         {findings.error && <ErrorNote error={`Could not load findings: ${findings.error.message}`} />}
         {settlesInSec > 0 && (
@@ -421,7 +428,7 @@ export function InboxPage() {
                 title="Waiting for you"
                 count={waitingCount}
                 aside={
-                  <div className="flex flex-wrap gap-2">
+                  <div className="flex min-w-0 flex-wrap gap-1.5">
                     {repoQuickFilters.map((group) => {
                       const allInRepoSelected = group.items.every((item) => selected.has(item.id));
                       return (
@@ -429,7 +436,8 @@ export function InboxPage() {
                           key={group.key}
                           type="button"
                           aria-pressed={allInRepoSelected}
-                          className={`btn btn-ghost btn-sm ${allInRepoSelected ? "border-amber/60 text-amber" : ""}`}
+                          title={`Select items in ${group.key}`}
+                          className={`btn btn-ghost btn-sm max-w-full whitespace-normal wrap-anywhere ${allInRepoSelected ? "border-amber/60 text-amber" : ""}`}
                           onClick={() => selection.select(group.items, !allInRepoSelected)}
                         >
                           {group.label} · {group.items.length}
@@ -450,25 +458,11 @@ export function InboxPage() {
               >
                 {actionable.length > 0 && <Findings findings={actionable} jobs={jobs} refresh={findings.refresh}
                   investigate={(finding) => { closeChat(); setInvestigation({ finding, chatId: null }); }} />}
-                <ul className="@container grid gap-2 empty:hidden">
-                  {groupWaiting(waiting).map((entry) =>
-                    isGroup(entry) && entry.kind === "triage" ? (
-                      <TriageCard key={entry.sessionId} group={entry} jobs={jobs} selection={selection} onChanged={() => void refresh()} />
-                    ) : isGroup(entry) ? (
-                      <FailingCard key={`failing-${entry.jobId}`} group={entry} job={jobs.get(entry.jobId)} selection={selection} onClose={close} />
-                    ) : (
-                      <WaitingCard
-                        key={entry.root.id}
-                        item={entry}
-                        job={jobs.get(entry.root.jobId)}
-                        selection={selection}
-                        onChanged={() => void refresh()}
-                      />
-                    ),
-                  )}
-                </ul>
+                {waiting.length > 0 && (
+                  <InboxQueue waiting={waiting} jobs={jobs} selection={selection} onChanged={refresh} onClose={close} />
+                )}
                 {selected.size > 0 && (
-                  <div role="region" aria-label="Selected items" className="save-bar @container grid min-w-0 gap-2 rounded-t-xl border border-steel/60 bg-inkwell px-3 shadow-[0_-10px_24px_rgb(0_0_0/0.14)]">
+                  <div role="region" aria-label="Selected items" className="save-bar @container grid max-h-[70dvh] min-w-0 grid-cols-1 gap-2 overflow-y-auto rounded-xl border border-steel/60 bg-inkwell px-3 py-2 wrap-anywhere shadow-[0_-10px_24px_rgb(0_0_0/0.14)]">
                     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
                       <span aria-live="polite" className="text-[13px] font-semibold text-amber">{selected.size} selected</span>
                       {sameRepoLabel && <span className="max-w-40 truncate font-mono text-[12px] text-bone">{sameRepoLabel}</span>}
@@ -489,13 +483,13 @@ export function InboxPage() {
                           aria-label="Note for selected items"
                           className="field min-w-0 flex-[1_1_12rem]"
                           value={commandText}
-                          disabled={startingChat || bulkActing !== null}
+                          disabled={busy}
                           onChange={(e) => setCommandText(e.target.value)}
                           onKeyDown={(e) => {
                             if (e.key === "Enter" && !e.nativeEvent.isComposing && !e.ctrlKey && !e.metaKey) {
                               e.preventDefault();
-                              if (grouped) previewPi();
-                              else continueInItem();
+                              if (!grouped) continueInItem();
+                              else if (!liveSession) previewPi();
                             }
                           }}
                           placeholder="Note or instructions…"
@@ -507,26 +501,23 @@ export function InboxPage() {
                           defaultLabel={settings ? `Default (${agentLabel(settings.defaultAgent)})` : "Default agent"}
                           settings={settings}
                           piModels={piModels}
-                          disabled={startingChat}
+                          disabled={busy}
                           onChange={setSelectedAgent}
                         />
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5 @max-[20rem]:gap-1 @max-[20rem]:[&>button]:px-1">
-                        {!grouped && (
-                          <button type="button" className="btn btn-primary btn-sm" disabled={startingChat || bulkActing !== null}
-                            onClick={continueInItem}>
-                            <MessagesSquare aria-hidden className="hidden size-3.5 @md:block" />
+                        <button type="button" className="btn btn-primary btn-sm"
+                          disabled={busy || liveSession} onClick={previewPi}
+                          aria-describedby={grouped || liveSession ? "pi-selection-hint" : undefined}>
+                          <Terminal aria-hidden className="hidden size-3.5 @md:block" />
+                          Open in Pi
+                        </button>
+                        {!grouped ? (
+                          <button type="button" className="btn btn-ghost btn-sm text-bone" disabled={busy} onClick={continueInItem}>
                             Continue in item
                           </button>
-                        )}
-                        <button type="button" className={`btn btn-sm ${grouped ? "btn-primary" : "btn-ghost text-bone"}`}
-                          disabled={startingChat || bulkActing !== null} onClick={previewPi}
-                          aria-describedby={grouped ? "pi-selection-hint" : undefined}>
-                          <Terminal aria-hidden className="hidden size-3.5 @md:block" />
-                          Continue in Pi
-                        </button>
-                        {grouped && (
-                          <button type="button" className="btn btn-ghost btn-sm text-bone" disabled={startingChat || bulkActing !== null}
+                        ) : (
+                          <button type="button" className="btn btn-ghost btn-sm text-bone" disabled={busy}
                             aria-describedby="suggestions-hint" onClick={() => void startSelectedChat("triage")}>
                             <MessagesSquare aria-hidden className="hidden size-3.5 @md:block" />
                             {startingIntent === "triage" ? "Asking…" : "Get suggestions"}
@@ -537,10 +528,10 @@ export function InboxPage() {
                         </button>
                       </div>
                     </div>
-                    {grouped && (
+                    {(grouped || liveSession) && (
                       <div className="flex flex-wrap gap-x-3 text-[12px] text-bone/80">
-                        <span id="pi-selection-hint">Pi: one session, separate items.</span>
-                        <span id="suggestions-hint">Suggestions: read-only Inbox chat.</span>
+                        <span id="pi-selection-hint">{liveSession ? "Already in Pi. Deselect held items or return them under Actions." : "Pi: one session, separate items."}</span>
+                        {grouped && <span id="suggestions-hint">Suggestions: read-only Inbox chat.</span>}
                       </div>
                     )}
                     <div id="selection-actions" hidden={!expanded} className="max-h-[38dvh] overflow-y-auto overscroll-contain [&_.btn-ghost]:text-bone/90">
@@ -555,18 +546,21 @@ export function InboxPage() {
                               type="button"
                               className="btn btn-ghost btn-sm"
                               title="Start one batch run with a shared branch and checks. Review before release."
-                              disabled={bulkActing !== null || closing || startingChat}
+                              disabled={busy}
                               onClick={() => void combineSelected()}
                             >
                               <Layers aria-hidden className="size-3.5" />
                               {bulkActing === "combine" ? "Combining…" : `Combine ${selectedItems.length} into one run`}
                             </button>
                           )}
+                          {selectedStartable.some((item) => jobs.get(item.root.jobId)?.autoRelease) && (
+                            <span className="text-amber">Starting work can release automatically.</span>
+                          )}
                           {selectedStartable.length > 0 && (
                             <button
                               type="button"
                               className="btn btn-ghost btn-sm"
-                              disabled={bulkActing !== null || startingChat}
+                              disabled={busy}
                               onClick={() => void bulk("approve", selectedStartable, selectedAgent, commandText)}
                             >
                               <Check aria-hidden className="size-3.5" />
@@ -577,7 +571,7 @@ export function InboxPage() {
                             <button
                               type="button"
                               className="btn btn-ghost btn-sm"
-                              disabled={bulkActing !== null || startingChat}
+                              disabled={busy}
                               onClick={() => void bulk("dismiss", selectedApprovals)}
                             >
                               {bulkActing === "dismiss" ? "Dismissing…" : `Dismiss ${selectedApprovals.length}`}
@@ -587,7 +581,7 @@ export function InboxPage() {
                             <button
                               type="button"
                               className="btn btn-ghost btn-sm"
-                              disabled={closing || bulkActing !== null || startingChat}
+                              disabled={busy}
                               onClick={() => void close(selectedClosable)}
                             >
                               {closing ? "Closing…" : `Close ${selectedClosable.length}`}
@@ -668,7 +662,7 @@ export function InboxPage() {
                                   <span className="break-all">Allow edits in {sameRepoLabel ?? `${selectedRepos.length} repositories`}</span>
                                 </label>
                               )}
-                              <button type="button" className="btn btn-ghost btn-sm text-bone" disabled={startingChat || bulkActing !== null || !commandText.trim()}
+                              <button type="button" className="btn btn-ghost btn-sm text-bone" disabled={busy || !commandText.trim()}
                                 aria-describedby="execute-hint" onClick={() => void startSelectedChat("action")}>
                                 <Play aria-hidden className="size-3.5" />
                                 {startingIntent === "action" ? "Starting…" : "Run instructions now"}
@@ -743,7 +737,7 @@ export function InboxPage() {
 
 function Section({ title, count, aside, children }: { title: string; count?: number; aside?: ReactNode; children: ReactNode }) {
   return (
-    <section className="grid gap-3">
+    <section className="grid min-w-0 grid-cols-1 gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="section-label">
           {title}

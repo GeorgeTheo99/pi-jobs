@@ -1805,6 +1805,7 @@ test("checking a failed release again holds its item's runs, yields to one queue
   writeFileSync(slow, "");
   writeFileSync(ok, "");
   const checking = ctx.runner.reverify(failed);
+  assert.equal(ctx.runner.jobBusy(failed.jobId), true, "finished run has an active verification");
   await new Promise((resolve) => setTimeout(resolve, 300));
   ctx.useFakeAgent("edit");
   const message = ctx.runner.followUp(failed, "One more thing");

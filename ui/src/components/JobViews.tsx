@@ -7,15 +7,17 @@ import { Findings } from "./Findings";
 import { WorkspaceReports } from "./WorkspaceReports";
 import { ErrorNote, Field, Skeleton, Switch } from "./ui";
 
-export function JobViews({ job, children, investigate }: { job: Job; children: ReactNode; investigate: (f: Finding) => void }) {
+export function JobViews({ job, children, history, investigate, onEdit }: {
+  job: Job; children: ReactNode; history: ReactNode; investigate: (f: Finding) => void; onEdit: () => void;
+}) {
   const [params] = useSearchParams();
   const { data, error, refresh, setData } = usePoll(() => api.workspace(job.id), null);
   const reports = data?.reports ?? [];
-  const views = ["Overview", "Workspace"];
+  const views = ["Overview", "History", "Workspace"];
   if (reports.length) views.push("Reports");
   if (reports.some((r) => r.coverageCount)) views.push("Coverage");
   const requested = params.get("view");
-  const view = requested === "workspace" || requested === "reports" || requested === "coverage" ? requested : "overview";
+  const view = requested === "history" || requested === "workspace" || requested === "reports" || requested === "coverage" ? requested : "overview";
   const run = reports.find((r) => r.runId === Number(params.get("run")));
   return (
     <div className="grid min-w-0 gap-5">
@@ -27,10 +29,12 @@ export function JobViews({ job, children, investigate }: { job: Job; children: R
             className="flex min-h-11 items-center border-b-2 border-transparent text-bone/80 hover:text-bone aria-[current=page]:border-amber aria-[current=page]:text-amber"
             to={key === "overview" ? `/jobs/${job.id}` : `?view=${key}${keepRun ? `&run=${run.runId}` : ""}`}>{label}</Link>;
         })}
-        {view !== "overview" && <button type="button" className="icon-btn ml-auto" aria-label="Refresh workspace" onClick={() => void refresh()}><RefreshCw className="size-4" /></button>}
+        {!job.archived && !data?.archived && <button type="button" onClick={onEdit}
+          className="min-h-11 cursor-pointer text-bone/80 hover:text-amber">Edit job</button>}
+        {view !== "overview" && view !== "history" && <button type="button" className="icon-btn ml-auto" aria-label="Refresh workspace" onClick={() => void refresh()}><RefreshCw className="size-4" /></button>}
       </nav>
-      {view === "overview" ? children : <ErrorNote error={error} />}
-      {!data && !error && view !== "overview" && <Skeleton />}
+      {view === "overview" ? children : view === "history" ? history : <ErrorNote error={error} />}
+      {!data && !error && view !== "overview" && view !== "history" && <Skeleton />}
       {data && <>
         {view === "workspace" && data.findings.length > 0 && <section className="grid min-w-0 max-w-[760px] gap-2">
           <h2 className="section-heading">Findings</h2>

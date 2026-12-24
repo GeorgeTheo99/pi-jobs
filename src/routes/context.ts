@@ -11,6 +11,7 @@ import type { Runner } from "../runner.ts";
 import type { Scheduler } from "../scheduler.ts";
 import { scanCheckouts, type Checkout } from "../repos.ts";
 import { jobConsistencyWarnings } from "../result.ts";
+import { workspacePolicy } from "../workspace.ts";
 import { DESKTOP_NOTIFY_COMMAND, type ApiToken, type Job, type Run, type Settings, type Store } from "../store.ts";
 
 export type Handler = (req: IncomingMessage, params: string[], url: URL) => Promise<unknown>;
@@ -34,7 +35,7 @@ export interface AppContext {
   jobView: (
     job: Job,
     latest?: Run | null,
-  ) => Job & { feedback: boolean; effectiveAgent: string; nextRunAt: string | null; lastRun: Run | null; webhookPath: string; warnings: string[] };
+  ) => Job & { archived?: boolean; feedback: boolean; effectiveAgent: string; nextRunAt: string | null; lastRun: Run | null; webhookPath: string; warnings: string[] };
   findJob: (id: string | undefined) => Job;
   findRun: (id: string | undefined) => Run;
   settingsView: (settings: Settings) => Promise<unknown>;
@@ -66,6 +67,7 @@ export function createContext(
     },
     jobView: (job, latest = store.latestRuns().get(job.id) ?? null) => ({
       ...job,
+      archived: workspacePolicy(store, job.id).archived,
       feedback: job.id === store.feedbackJobId(),
       effectiveAgent: job.kind === "command" ? "command" : (job.agent ?? store.getSettings().defaultAgent),
       nextRunAt: scheduler.nextRun(job.id),

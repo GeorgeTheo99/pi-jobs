@@ -1,6 +1,8 @@
 import {
   AlertTriangle,
   ArrowUpDown,
+  Ellipsis,
+  Upload,
   CalendarClock,
   Check,
   ChevronRight,
@@ -8,6 +10,7 @@ import {
   FolderInput,
   FolderOpen,
   FolderX,
+  ListFilter,
   Pencil,
   Play,
   Plus,
@@ -16,14 +19,16 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import { useCallback, useId, useMemo, useState, type DragEvent, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type DragEvent, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { AgentSelect } from "@/components/AgentSelect";
+import { OpenInPi } from "@/components/OpenInPi";
+import { ExportJobs, JobBatch, type BatchAction } from "@/components/JobBatch";
 import { SideChat } from "@/components/SideChat";
 import { ErrorNote, PageHeader, Skeleton, StatusPill, Switch } from "@/components/ui";
-import { api, type AgentId, type Job } from "@/lib/api";
+import { agentLabel, api, type AgentId, type Job } from "@/lib/api";
 import { setCachedChat } from "@/lib/chatState";
-import { describeSchedule, relativeTime, repoName } from "@/lib/format";
+import { dateTime, describeSchedule, relativeTime, repoName } from "@/lib/format";
 import {
   AI_ORGANIZE_PRESETS,
   VALID_KIND_FILTERS,
@@ -34,6 +39,7 @@ import {
   compareJobs,
   filterJobs,
   groupJobsByFolder,
+  needsAttention,
   type AiOrganizeScope,
   type JobKindFilter,
   type JobSortOrder,
@@ -113,9 +119,40 @@ export function JobsPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [checkingId, setCheckingId] = useState<number | null>(null);
+  const [confirmRowAction, setConfirmRowAction] = useState<{ jobId: number; kind: "run" | "watch" | "pause" | "enable" } | null>(null);
+  const [confirmRemoveFolder, setConfirmRemoveFolder] = useState<string | null>(null);
+  const [actingJobId, setActingJobId] = useState<number | null>(null);
 
   // Saved sort preference (URL ?sort= overrides if present)
   const [savedSort, setSavedSort] = useState<JobSortOrder>(readSavedSort);
+
+  // Local search input state so fast typing/paste never loses characters or caret to React Router transitions.
+  const urlQuery = params.get("q") ?? "";
+  const [queryInput, setQueryInput] = useState(urlQuery);
+  const prevUrlQueryRef = useRef(urlQuery);
+  const pendingQueriesRef = useRef<string[]>([]);
+  const searchTimerRef = useRef<number | null>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (urlQuery === prevUrlQueryRef.current) return;
+    prevUrlQueryRef.current = urlQuery;
+    const matchIdx = pendingQueriesRef.current.indexOf(urlQuery);
+    if (matchIdx !== -1) {
+      pendingQueriesRef.current = pendingQueriesRef.current.slice(matchIdx + 1);
+      return;
+    }
+    if (searchTimerRef.current !== null) {
+      window.clearTimeout(searchTimerRef.current);
+      searchTimerRef.current = null;
+    }
+    pendingQueriesRef.current = [];
+    setQueryInput(urlQuery);
+  }, [urlQuery]);
+
+  useEffect(() => () => {
+    if (searchTimerRef.current !== null) window.clearTimeout(searchTimerRef.current);
+  }, []);
 
   // Folder UI state
   const [collapsed, setCollapsed] = useState<Set<string>>(readCollapsed);
@@ -126,11 +163,13 @@ export function JobsPage() {
   // Inline folder rename state
   const [renamingFolder, setRenamingFolder] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
+  const [folderTargets, setFolderTargets] = useState<Job[]>([]);
 
-  // Bulk organize mode
   const [organizing, setOrganizing] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
-  const [bulkFolder, setBulkFolder] = useState("");
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [batch, setBatch] = useState<{ action: BatchAction; jobs: Job[] } | null>(null);
+  const [expandedRow, setExpandedRow] = useState<number | null>(null);
 
   // AI organize panel & prompt state
   const [aiPanelOpen, setAiPanelOpen] = useState(false);
@@ -156,8 +195,8 @@ export function JobsPage() {
   const navigate = useNavigate();
   const now = useNow();
 
-  // Filter & sort state derived from URL search params
-  const query = params.get("q") ?? "";
+  // Filter & sort state: search filters immediately from local input; other filters read URL params
+  const query = queryInput;
   const rawStatus = params.get("status");
   const statusFilter: JobStatusFilter =
     rawStatus && (VALID_STATUS_FILTERS as readonly string[]).includes(rawStatus) ? (rawStatus as JobStatusFilter) : "all";
@@ -168,16 +207,48 @@ export function JobsPage() {
   const sortOrder: JobSortOrder =
     rawSort && (VALID_SORT_ORDERS as readonly string[]).includes(rawSort) ? (rawSort as JobSortOrder) : savedSort;
 
-  const updateParam = (key: string, value: string | null) => {
-    setParams(
-      (prev) => {
-        const updated = new URLSearchParams(prev);
-        if (value === null || value === "") updated.delete(key);
-        else updated.set(key, value);
-        return updated;
-      },
-      { replace: true },
-    );
+  const updateParam = useCallback(
+    (key: string, value: string | null) => {
+      setParams(
+        (prev) => {
+          const updated = new URLSearchParams(prev);
+          if (value === null || value === "") updated.delete(key);
+          else updated.set(key, value);
+          return updated;
+        },
+        { replace: true },
+      );
+    },
+    [setParams],
+  );
+
+  const syncQueryToUrl = useCallback(
+    (next: string, immediate = false) => {
+      if (searchTimerRef.current !== null) {
+        window.clearTimeout(searchTimerRef.current);
+        searchTimerRef.current = null;
+      }
+      const commit = () => {
+        searchTimerRef.current = null;
+        if (next === prevUrlQueryRef.current && pendingQueriesRef.current.length === 0) return;
+        pendingQueriesRef.current.push(next);
+        updateParam("q", next || null);
+      };
+      if (immediate) commit();
+      else searchTimerRef.current = window.setTimeout(commit, 150);
+    },
+    [updateParam],
+  );
+
+  const handleQueryChange = (next: string) => {
+    setQueryInput(next);
+    syncQueryToUrl(next, false);
+  };
+
+  const clearQuery = () => {
+    setQueryInput("");
+    syncQueryToUrl("", true);
+    searchInputRef.current?.focus();
   };
 
   const setSortOrder = (next: JobSortOrder) => {
@@ -189,10 +260,10 @@ export function JobsPage() {
   // All folders across all jobs (for datalists, quick-move pills, and knowing whether folder UI is active)
   const allFolders = useMemo(
     () =>
-      [...new Set((jobs ?? []).map((j) => j.folder).filter((f): f is string => Boolean(f)))].sort((a, b) =>
+      [...new Set((jobs ?? []).filter((j) => !!j.archived === (statusFilter === "archived")).map((j) => j.folder).filter((f): f is string => Boolean(f)))].sort((a, b) =>
         a.localeCompare(b, undefined, { sensitivity: "base" }),
       ),
-    [jobs],
+    [jobs, statusFilter],
   );
   const hasFolders = allFolders.length > 0;
 
@@ -229,6 +300,12 @@ export function JobsPage() {
   const hasAnyFilter = hasNonFolderFilter || activeFolderFilter !== null;
 
   const clearAllFilters = () => {
+    if (searchTimerRef.current !== null) {
+      window.clearTimeout(searchTimerRef.current);
+      searchTimerRef.current = null;
+    }
+    setQueryInput("");
+    if (prevUrlQueryRef.current !== "") pendingQueriesRef.current.push("");
     setParams(
       (prev) => {
         const updated = new URLSearchParams(prev);
@@ -264,6 +341,9 @@ export function JobsPage() {
     return new Set([...selectedIds].filter((id) => validIds.has(id)));
   }, [jobs, selectedIds]);
 
+  // Discard deleted IDs. Filtered jobs remain selected and are counted explicitly.
+  if (activeSelected.size !== selectedIds.size) setSelectedIds(activeSelected);
+
   const selectedJobs = useMemo(
     () => (jobs ?? []).filter((j) => activeSelected.has(j.id)),
     [jobs, activeSelected],
@@ -298,15 +378,15 @@ export function JobsPage() {
   const runNow = async (job: Job) => {
     setActionError(null);
     setNotice(null);
-    if (job.kind === "agent" && job.prompt.includes("{{payload}}")) {
-      navigate(`/jobs/${job.id}`);
-      return;
-    }
+    setActingJobId(job.id);
     try {
       const run = await api.runJob(job.id);
+      setConfirmRowAction(null);
       navigate(`/runs/${run.id}`);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setActingJobId(null);
     }
   };
 
@@ -316,6 +396,7 @@ export function JobsPage() {
     setCheckingId(job.id);
     try {
       const result = await api.checkWatch(job.id);
+      setConfirmRowAction(null);
       await refresh();
       if (result.runs.length === 1 && !result.error) {
         navigate(`/runs/${result.runs[0]!.id}`);
@@ -335,13 +416,19 @@ export function JobsPage() {
 
   const setEnabled = async (job: Job, enabled: boolean) => {
     setActionError(null);
+    setNotice(null);
+    setActingJobId(job.id);
     setData((current) => current?.map((j) => (j.id === job.id ? { ...j, enabled } : j)) ?? null);
     try {
       await api.patchJob(job.id, { enabled });
+      setConfirmRowAction(null);
+      setNotice(enabled ? `Enabled "${job.name}". Triggers are active again.` : `Paused "${job.name}". Scheduled runs, webhooks, and watch checks are paused.`);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setActingJobId(null);
+      await refresh();
     }
-    await refresh();
   };
 
   const moveJobToFolder = async (job: Job, target: string | null) => {
@@ -367,31 +454,7 @@ export function JobsPage() {
     }
   };
 
-  const moveSelectedToFolder = async (target: string | null) => {
-    const cleaned = target?.trim() ? target.trim().replace(/\s+/g, " ") : null;
-    const ids = [...activeSelected];
-    if (ids.length === 0) return;
-    setActionError(null);
-    setNotice(null);
-    setSavingMove(true);
-    try {
-      const res = await api.organizeJobs(ids.map((jobId) => ({ jobId, folder: cleaned })));
-      setSelectedIds(new Set());
-      if (cleaned) setBulkFolder("");
-      setNotice(
-        res.changed === 0
-          ? "Selected jobs were already there."
-          : cleaned
-            ? `Moved ${res.changed} job${res.changed === 1 ? "" : "s"} to ${cleaned}.`
-            : `Removed ${res.changed} job${res.changed === 1 ? "" : "s"} from folders.`,
-      );
-      await refresh();
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSavingMove(false);
-    }
-  };
+
 
   const submitRenameFolder = async (event: FormEvent, from: string) => {
     event.preventDefault();
@@ -409,7 +472,7 @@ export function JobsPage() {
     setSavingMove(true);
     try {
       const merging = allFolders.includes(to);
-      const res = await api.renameFolder(from, to);
+      const res = await api.renameFolder(from, to, folderTargets.map((job) => job.id));
       setRenamingFolder(null);
       setRenameValue("");
       if (activeFolderFilter === from) updateParam("folder", to);
@@ -426,15 +489,15 @@ export function JobsPage() {
     }
   };
 
-  const removeFolder = async (folder: string, count: number) => {
-    if (!window.confirm(`Remove folder "${folder}"? Its ${count} job${count === 1 ? "" : "s"} will stay as unfiled.`)) return;
+  const removeFolder = async (folder: string) => {
     setActionError(null);
     setNotice(null);
     setSavingMove(true);
     try {
-      await api.renameFolder(folder, null);
+      await api.renameFolder(folder, null, folderTargets.map((job) => job.id));
+      setConfirmRemoveFolder(null);
       if (activeFolderFilter === folder) updateParam("folder", null);
-      setNotice(`Removed folder "${folder}".`);
+      setNotice(`Removed folder "${folder}". Its jobs are now unfiled.`);
       await refresh();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
@@ -443,12 +506,14 @@ export function JobsPage() {
     }
   };
 
-  const toggleSelect = (jobId: number, checked: boolean) => {
+  const selectJobs = (group: Job[], checked: boolean) => {
     setAiScopeChoice(null);
     setSelectedIds((current) => {
       const next = new Set(current);
-      if (checked) next.add(jobId);
-      else next.delete(jobId);
+      for (const job of group) {
+        if (checked) next.add(job.id);
+        else next.delete(job.id);
+      }
       return next;
     });
   };
@@ -497,124 +562,237 @@ export function JobsPage() {
     setDraggingJobId(null);
     setDropTarget(null);
     const job = jobs?.find((j) => j.id === jobId);
-    if (job) void moveJobToFolder(job, targetFolder);
+    if (job && !job.archived && draggingJobId === job.id) void moveJobToFolder(job, targetFolder);
   };
 
   const newJobHref =
     activeFolderFilter && activeFolderFilter !== UNFILED_PARAM
       ? `/jobs/new?folder=${encodeURIComponent(activeFolderFilter)}`
       : "/jobs/new";
-  const allVisibleSelected = visibleJobs.length > 0 && visibleJobs.every((j) => activeSelected.has(j.id));
+  const selectedVisible = visibleJobs.filter((j) => activeSelected.has(j.id)).length;
+  const hiddenCount = selectedJobs.length - selectedVisible;
+  const selectionBox = (group: Job[], label: string) => {
+    const count = group.filter((j) => activeSelected.has(j.id)).length;
+    return <label className="tick">
+      <input type="checkbox" aria-label={label} checked={count === group.length}
+        ref={(node) => { if (node) node.indeterminate = count > 0 && count < group.length; }}
+        onChange={(e) => selectJobs(group, e.target.checked)} />
+    </label>;
+  };
+  const startBatch = (action: BatchAction) => {
+    setActionError(null);
+    setNotice(null);
+    setBatch({ action, jobs: action === "import" ? [] : selectedJobs });
+  };
+  const mutable = !selectedJobs.some((job) => job.archived);
 
   const renderJobRow = (job: Job) => {
     const isMoving = movingJobId === job.id;
     const isChecked = activeSelected.has(job.id);
+    const pendingConfirm = confirmRowAction?.jobId === job.id ? confirmRowAction.kind : null;
+    const expectsPayload = job.kind === "agent" && job.prompt.includes("{{payload}}");
+    const rowBusy = actingJobId === job.id || checkingId === job.id;
     return (
       <li
         key={job.id}
-        draggable={!organizing && !isMoving}
+        draggable={!job.archived && !organizing && !isMoving && !pendingConfirm}
         onDragStart={(e) => onDragStartJob(e, job.id)}
         onDragEnd={onDragEndJob}
-        className={`transition-colors duration-150 hover:bg-inkwell/70 ${job.enabled ? "" : "opacity-60"} ${
-          draggingJobId === job.id ? "opacity-40" : ""
-        }`}
+        className={`transition-colors hover:bg-inkwell/70 ${isChecked ? "bg-channel/60" : ""} ${draggingJobId === job.id ? "opacity-40" : ""}`}
       >
-        <div className="grid items-center gap-x-5 gap-y-2 px-4 py-3.5 sm:px-5 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1.2fr)_minmax(140px,0.9fr)_auto]">
-          <div className="flex min-w-0 items-center gap-3">
-            {organizing && (
-              <label className="tick">
-                <input
-                  type="checkbox"
-                  checked={isChecked}
-                  aria-label={`Select ${job.name}`}
-                  onChange={(e) => toggleSelect(job.id, e.target.checked)}
-                />
-              </label>
-            )}
-            <div className="min-w-0 flex-1">
-              <Link to={`/jobs/${job.id}`} className="block truncate text-[15px] font-semibold hover:text-amber">
-                {job.name}
-              </Link>
-              {job.description && <p className="mt-0.5 line-clamp-2 text-[13px] leading-snug break-words text-bone/80">{job.description}</p>}
-              <div className="truncate font-mono text-[12px] text-fog" title={job.repoPath}>
-                {job.kind === "command" ? `Command · ${repoName(job.repoPath)}` : `${repoName(job.repoPath)} · ${job.baseRef}`}
-              </div>
+        <div className="job-grid">
+          {selectionBox([job], `Select ${job.name}`)}
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-baseline gap-x-2">
+              <Link to={`/jobs/${job.id}`} className="text-sm font-semibold wrap-anywhere hover:text-amber">{job.name}</Link>
+              {job.autoRelease && <span className="text-xs font-medium text-amber">Auto-release</span>}
             </div>
+            <p className="truncate text-xs text-fog" title={job.repoPath}>
+              {job.kind === "command" ? "Command" : agentLabel(job.effectiveAgent)} · {repoName(job.repoPath)}
+              {job.kind === "agent" && job.baseRef && ` · ${job.baseRef}`}
+            </p>
+            {job.description && <p className="line-clamp-1 text-xs text-bone/85" title={job.description}>{job.description}</p>}
           </div>
-
-          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[13px]">
-            <span className="inline-flex items-center gap-1.5 text-bone">
-              {job.watchCommand ? (
-                <RadioTower aria-hidden className={`size-3.5 ${job.watchError ? "text-red" : "text-fog"}`} />
-              ) : (
-                <CalendarClock aria-hidden className="size-3.5 text-fog" />
-              )}
-              {job.watchCommand && job.schedule ? `Watches ${describeSchedule(job.schedule).toLowerCase()}` : describeSchedule(job.schedule)}
-            </span>
-            {job.nextRunAt && <span className="text-fog">next {relativeTime(job.nextRunAt, now)}</span>}
-            {job.watchError && (
-              <span className="inline-flex items-center gap-1 font-semibold text-red" title={job.watchError}>
-                <AlertTriangle aria-hidden className="size-3.5" />
-                Watch failing
-              </span>
-            )}
-            {job.autoRelease && (
-              <span className="text-[12px] font-semibold text-amber" title="Releases automatically when check and verify pass">
-                Auto-release
-              </span>
-            )}
+          <div className="job-trigger min-w-0 wrap-anywhere">
+            {job.watchCommand ? `Watch · ${describeSchedule(job.schedule)}` : job.feedback ? "Feedback" : job.schedule ? describeSchedule(job.schedule) : !job.webhookToken && "Manual"}
+            {job.webhookToken && `${job.schedule || job.watchCommand ? " + " : ""}Webhook`}
+            {job.watchError && <span className="block text-red" title={job.watchError}>Watch failing</span>}
           </div>
-
-          <div className="flex min-w-0 items-center gap-2.5 overflow-hidden text-[13px]">
-            {job.lastRun ? (
-              <Link to={`/runs/${job.lastRun.id}`} className="flex min-w-0 items-center gap-2.5 hover:text-bone">
-                <span className="shrink-0">
-                  <StatusPill run={job.lastRun} />
-                </span>
-                <span className="min-w-0 truncate text-fog">{relativeTime(job.lastRun.createdAt, now)}</span>
-              </Link>
-            ) : (
-              <span className="text-fog">Never run</span>
-            )}
+          <div className="job-result min-w-0">
+            {job.lastRun ? <Link to={`/runs/${job.lastRun.id}`} className="flex flex-wrap items-center gap-x-2 gap-y-1 hover:text-bone"
+              title={`Last run #${job.lastRun.id}: ${dateTime(job.lastRun.createdAt)}`}>
+              <StatusPill run={job.lastRun} />
+              <span className="whitespace-nowrap text-fog">{relativeTime(job.lastRun.createdAt, now)}</span>
+            </Link> : <span className="text-fog">Never run</span>}
           </div>
-
-          <div className="flex items-center gap-2 lg:justify-end">
+          <span className="job-next text-fog" title={job.nextRunAt ? dateTime(job.nextRunAt) : undefined}>
+            {job.archived ? "Archived" : !job.enabled ? "Paused" : job.nextRunAt ?
+              <><span className="job-next-prefix">Next </span>{relativeTime(job.nextRunAt, now)}</> : "Enabled"}
+          </span>
+          <button type="button" className="job-more icon-btn" aria-label={`Actions for ${job.name}`}
+            aria-expanded={expandedRow === job.id} onClick={() => {
+              setExpandedRow(expandedRow === job.id ? null : job.id);
+              setConfirmRowAction(null);
+              setMovingJobId(null);
+            }}>
+            <Ellipsis aria-hidden className="size-4" />
+          </button>
+        </div>
+        {expandedRow === job.id && (
+          <div className="flex flex-wrap items-center gap-2 border-t border-steel/30 bg-abyss/40 px-4 py-2">
+            <OpenInPi scope="jobs" jobIds={[job.id]} title={job.name} className="btn-sm" />
+            <Link className="btn btn-ghost btn-sm" to={`/jobs/${job.id}?view=history`}>History</Link>
+            {!job.archived && <>
             <button
               type="button"
-              className="icon-btn"
+              className="btn btn-ghost btn-sm"
               aria-expanded={isMoving}
               aria-label={`Move ${job.name} to folder`}
               title={job.folder ? `Folder: ${job.folder} (change)` : "Move to folder"}
               onClick={() => {
+                setConfirmRowAction(null);
                 setMovingJobId(isMoving ? null : job.id);
                 setRowFolderInput("");
               }}
             >
-              <FolderInput aria-hidden className={`size-4 ${isMoving ? "text-amber" : ""}`} />
+              <FolderInput aria-hidden className={`size-3.5 ${isMoving ? "text-amber" : ""}`} />
+              <span>Folder</span>
             </button>
+
             {job.watchCommand ? (
               <button
                 type="button"
-                className="btn btn-ghost"
+                className="btn btn-ghost btn-sm"
+                aria-expanded={pendingConfirm === "watch"}
                 disabled={!job.enabled || checkingId === job.id}
-                onClick={() => void checkWatchNow(job)}
+                title={job.enabled ? "Check watch command now" : "Enable this job before checking its watch"}
+                onClick={() => {
+                  setMovingJobId(null);
+                  setConfirmRowAction(pendingConfirm === "watch" ? null : { jobId: job.id, kind: "watch" });
+                }}
               >
                 <RadioTower aria-hidden className="size-3.5" />
                 {checkingId === job.id ? "Checking…" : "Check watch"}
               </button>
+            ) : expectsPayload ? (
+              <Link
+                to={`/jobs/${job.id}`}
+                className="btn btn-ghost btn-sm"
+                title="Opens job page so you can provide a payload before running"
+              >
+                <span>Open to run…</span>
+                <ChevronRight aria-hidden className="size-3.5" />
+              </Link>
             ) : (
-              <button type="button" className="btn btn-ghost" onClick={() => void runNow(job)}>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                aria-expanded={pendingConfirm === "run"}
+                disabled={rowBusy}
+                onClick={() => {
+                  setMovingJobId(null);
+                  setConfirmRowAction(pendingConfirm === "run" ? null : { jobId: job.id, kind: "run" });
+                }}
+              >
                 <Play aria-hidden className="size-3.5" />
-                {job.kind === "agent" && job.prompt.includes("{{payload}}") ? "Run with payload…" : "Run now"}
+                Run now
               </button>
             )}
-            <Switch
-              checked={job.enabled}
-              label={job.enabled ? `Pause ${job.name}` : `Resume ${job.name}`}
-              onChange={(value) => void setEnabled(job, value)}
-            />
+
+            <div className="flex items-center gap-2 px-2">
+              <span className="text-[12.5px] font-semibold">Triggers</span>
+              <Switch
+                checked={job.enabled}
+                disabled={rowBusy}
+                label={job.enabled ? `Pause ${job.name}` : `Resume ${job.name}`}
+                onChange={(value) => {
+                  setMovingJobId(null);
+                  setConfirmRowAction({ jobId: job.id, kind: value ? "enable" : "pause" });
+                }}
+              />
+            </div>
+            </>}
           </div>
-        </div>
+        )}
+
+        {pendingConfirm && (
+          <div
+            role="region"
+            aria-label={`Confirm action for ${job.name}`}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setConfirmRowAction(null);
+            }}
+            className="flex flex-wrap items-center justify-between gap-3 border-t border-amber/35 bg-abyss/70 px-4 py-3 text-[13px] sm:px-5"
+          >
+            <p className="max-w-[66ch] leading-snug text-bone">
+              {pendingConfirm === "run" ? (
+                job.kind === "command" ? (
+                  <>
+                    <strong>Run “{job.name}” now?</strong> Executes its shell command directly in{" "}
+                    <code className="font-mono text-[12px]">{job.repoPath}</code> (no worktree isolation) and bypasses start approval.
+                  </>
+                ) : (
+                  <>
+                    <strong>Run “{job.name}” now?</strong> Starts {agentLabel(job.effectiveAgent)} in a fresh git worktree from{" "}
+                    <code className="font-mono text-[12px]">{job.baseRef}</code> of {repoName(job.repoPath)}.{" "}
+                    {job.autoRelease ? (
+                      <span className="text-amber">Auto-release is on: eligible changes can ship automatically after checks pass.</span>
+                    ) : (
+                      "Changes stay on a branch for your review."
+                    )}{" "}
+                    Manual runs bypass start approval.
+                  </>
+                )
+              ) : pendingConfirm === "watch" ? (
+                <>
+                  <strong>Check watch for “{job.name}” now?</strong> Runs the watch command and queues a new run for each unseen item.
+                </>
+              ) : pendingConfirm === "pause" ? (
+                <>
+                  <strong>Pause “{job.name}”?</strong> Future schedules, webhooks, and watch checks will be ignored. Runs in progress finish, and items waiting for approval stay held until re-enabled.
+                </>
+              ) : (
+                <>
+                  <strong>Enable “{job.name}”?</strong> Resumes its configured triggers
+                  {job.schedule && job.catchUp ? " (missed scheduled runs may catch up once)." : "."}
+                </>
+              )}
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                autoFocus
+                disabled={rowBusy}
+                onClick={() => {
+                  if (pendingConfirm === "run") void runNow(job);
+                  else if (pendingConfirm === "watch") void checkWatchNow(job);
+                  else if (pendingConfirm === "pause") void setEnabled(job, false);
+                  else void setEnabled(job, true);
+                }}
+              >
+                {pendingConfirm === "run"
+                  ? rowBusy
+                    ? "Starting…"
+                    : "Start run"
+                  : pendingConfirm === "watch"
+                    ? rowBusy
+                      ? "Checking…"
+                      : "Run watch check"
+                    : pendingConfirm === "pause"
+                      ? rowBusy
+                        ? "Pausing…"
+                        : "Pause job"
+                      : rowBusy
+                        ? "Enabling…"
+                        : "Enable job"}
+              </button>
+              <button type="button" className="btn btn-ghost btn-sm" disabled={rowBusy} onClick={() => setConfirmRowAction(null)}>
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
 
         {isMoving && (
           <div className="flex flex-wrap items-center gap-2 border-t border-steel/25 bg-abyss/50 px-4 py-2.5 sm:px-5">
@@ -688,34 +866,12 @@ export function JobsPage() {
         title="Jobs"
         actions={
           <>
-            {jobs && jobs.length > 0 && (
-              <>
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  aria-pressed={organizing}
-                  onClick={() => {
-                    setOrganizing((on) => !on);
-                    setSelectedIds(new Set());
-                    setAiScopeChoice(null);
-                    setMovingJobId(null);
-                  }}
-                >
-                  <FolderInput aria-hidden className="size-4" />
-                  {organizing ? "Done" : "Organize"}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  aria-expanded={aiPanelOpen}
-                  title="Ask AI to organize jobs into folders"
-                  onClick={() => setAiPanelOpen((open) => !open)}
-                >
-                  <Sparkles aria-hidden className="size-4 text-amber" />
-                  {aiPanelOpen ? "Hide AI organize" : aiChatId !== null ? "Resume AI organize" : "AI organize"}
-                </button>
-              </>
-            )}
+            {!selectedJobs.length && jobs && (!hasAnyFilter || !!visibleJobs.length) &&
+              <OpenInPi scope="jobs" jobIds={hasAnyFilter ? visibleJobs.map((j) => j.id) : undefined}
+                title={hasAnyFilter ? `${visibleJobs.length} matching ${visibleJobs.length === 1 ? "job" : "jobs"}` : "All jobs"} />}
+            <button type="button" className="btn btn-ghost" onClick={() => startBatch("import")}>
+              <Upload aria-hidden className="size-4" />Import
+            </button>
             <Link to={newJobHref} className="btn btn-primary">
               <Plus aria-hidden className="size-4" />
               New job
@@ -730,7 +886,7 @@ export function JobsPage() {
         ))}
       </datalist>
 
-      <div className="grid gap-3">
+      <div className="jobs-list grid min-w-0 gap-3">
         <ErrorNote error={actionError ?? error} />
         {notice && (
           <p role="status" className="rounded-[10px] border border-steel/40 bg-inkwell/60 px-3.5 py-2 text-[13px] text-bone">
@@ -739,29 +895,30 @@ export function JobsPage() {
         )}
 
         {jobs && jobs.length > 0 && (
-          <div className="grid gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative min-w-[180px] flex-1">
+          <div className="grid min-w-0 gap-2">
+            <div className="jobs-filters flex min-w-0 flex-wrap items-center gap-2">
+              <div className="relative min-w-[130px] flex-1">
                 <Search aria-hidden className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-fog" />
                 <input
+                  ref={searchInputRef}
                   type="search"
                   aria-label="Filter jobs"
                   placeholder="Filter by name, repo, folder…"
-                  value={query}
-                  onChange={(e) => updateParam("q", e.target.value)}
+                  value={queryInput}
+                  onChange={(e) => handleQueryChange(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Escape" && query) {
+                    if (e.key === "Escape" && queryInput) {
                       e.preventDefault();
-                      updateParam("q", null);
+                      clearQuery();
                     }
                   }}
                   className="field !min-h-[34px] !py-1.5 !pr-8 !pl-8 !text-[13px]"
                 />
-                {query && (
+                {queryInput && (
                   <button
                     type="button"
                     aria-label="Clear search"
-                    onClick={() => updateParam("q", null)}
+                    onClick={clearQuery}
                     className="absolute top-1/2 right-1.5 grid size-6 -translate-y-1/2 place-items-center rounded text-fog hover:text-bone"
                   >
                     <X aria-hidden className="size-3.5" />
@@ -769,17 +926,23 @@ export function JobsPage() {
                 )}
               </div>
 
+              <button type="button" className="btn btn-ghost jobs-filter-toggle" aria-expanded={filtersOpen} aria-controls="job-filters"
+                onClick={() => setFiltersOpen(!filtersOpen)}>
+                <ListFilter aria-hidden className="size-4" /> Filters
+              </button>
+              <div id="job-filters" className={`jobs-filter-options ${filtersOpen ? "jobs-show-options" : ""}`}>
               <select
                 aria-label="Filter by status"
                 value={statusFilter}
                 onChange={(e) => updateParam("status", e.target.value === "all" ? null : e.target.value)}
                 className="field !min-h-[34px] !w-auto !py-1.5 !text-[13px]"
               >
-                <option value="all">All statuses</option>
-                <option value="enabled">Enabled</option>
-                <option value="paused">Paused</option>
-                <option value="attention">Needs attention</option>
+                <option value="all">All statuses ({jobs.filter((j) => !j.archived).length})</option>
+                <option value="enabled">Enabled ({jobs.filter((j) => j.enabled).length})</option>
+                <option value="paused">Paused ({jobs.filter((j) => !j.enabled && !j.archived).length})</option>
+                <option value="attention">Needs attention ({jobs.filter((j) => !j.archived && needsAttention(j)).length})</option>
                 <option value="active">Active runs</option>
+                <option value="archived">Archived ({jobs.filter((j) => j.archived).length})</option>
               </select>
 
               <select
@@ -809,6 +972,7 @@ export function JobsPage() {
                   <option value="updated">Recently updated</option>
                 </select>
               </div>
+              </div>
             </div>
 
             {hasAnyFilter && (
@@ -828,61 +992,94 @@ export function JobsPage() {
           </div>
         )}
 
-        {organizing && jobs && jobs.length > 0 && (
-          <div className="grid gap-3 rounded-[12px] border border-steel/50 bg-inkwell/70 px-4 py-3">
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (bulkFolder.trim()) void moveSelectedToFolder(bulkFolder);
-              }}
-              className="flex flex-wrap items-center gap-2.5"
-            >
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={() => {
-                  setAiScopeChoice(null);
-                  setSelectedIds(allVisibleSelected ? new Set() : new Set(visibleJobs.map((j) => j.id)));
-                }}
-              >
-                {allVisibleSelected ? "Clear selection" : "Select all"}
-              </button>
-              <span className="text-[13px] text-fog tabular-nums">{activeSelected.size} selected</span>
-              <div className="flex flex-1 flex-wrap items-center gap-2 sm:justify-end">
-                <input
-                  type="text"
-                  list={folderDatalistId}
-                  aria-label="Destination folder"
-                  className="field !min-h-[32px] !w-full !py-1 !text-[13px] sm:!w-[210px]"
-                  placeholder="Folder name…"
-                  value={bulkFolder}
-                  onChange={(e) => setBulkFolder(e.target.value)}
-                />
-                <button
-                  type="submit"
-                  className="btn btn-primary btn-sm"
-                  disabled={savingMove || activeSelected.size === 0 || !bulkFolder.trim()}
-                >
-                  Move to folder
-                </button>
+        {jobs && jobs.length > 0 && (
+          <div className="jobs-toolbar">
+            {hasFolders && (
+              <div role="tablist" aria-label="Filter jobs by folder" className="jobs-folders">
                 <button
                   type="button"
-                  className="btn btn-ghost btn-sm"
-                  disabled={savingMove || activeSelected.size === 0}
-                  onClick={() => void moveSelectedToFolder(null)}
+                  role="tab"
+                  aria-selected={activeFolderFilter === null}
+                  onClick={() => updateParam("folder", null)}
+                  className="job-folder-tab"
                 >
-                  Unfile
+                  All
+                  <span className="tabular-nums opacity-75">{filteredJobs.length}</span>
                 </button>
+                {tabFolders.map((folder) => {
+                  const count = countsByFolder.get(folder) ?? 0;
+                  const selected = activeFolderFilter === folder;
+                  const targeted = dropTarget === `pill:${folder}`;
+                  return (
+                    <button
+                      key={folder}
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      onClick={() => updateParam("folder", selected ? null : folder)}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = "move";
+                        setDropTarget(`pill:${folder}`);
+                      }}
+                      onDragLeave={() => setDropTarget((current) => (current === `pill:${folder}` ? null : current))}
+                      onDrop={(e) => onDropIntoFolder(e, folder)}
+                      className="job-folder-tab" data-targeted={targeted}
+                    >
+                      <Folder aria-hidden className="size-3.5 shrink-0" />
+                      {folder}
+                      <span className="tabular-nums opacity-75">{count}</span>
+                    </button>
+                  );
+                })}
+                {(unfiledCount > 0 || activeFolderFilter === UNFILED_PARAM) && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeFolderFilter === UNFILED_PARAM}
+                    onClick={() => updateParam("folder", activeFolderFilter === UNFILED_PARAM ? null : UNFILED_PARAM)}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = "move";
+                      setDropTarget("pill:__unfiled__");
+                    }}
+                    onDragLeave={() => setDropTarget((current) => (current === "pill:__unfiled__" ? null : current))}
+                    onDrop={(e) => onDropIntoFolder(e, null)}
+                    className="job-folder-tab" data-targeted={dropTarget === "pill:__unfiled__"}
+                  >
+                    Unfiled
+                    <span className="tabular-nums opacity-75">{unfiledCount}</span>
+                  </button>
+                )}
               </div>
-            </form>
+            )}
+            <div className="jobs-tools">
+              <button type="button" className="btn btn-ghost btn-sm" aria-expanded={organizing}
+                onClick={() => { setOrganizing((on) => !on); setAiScopeChoice(null); setMovingJobId(null); }}>
+                <FolderInput aria-hidden className="size-3.5" />{organizing ? "Done" : "Organize"}
+              </button>
+              <button type="button" className="btn btn-ghost btn-sm" aria-expanded={aiPanelOpen}
+                onClick={() => setAiPanelOpen((open) => !open)}>
+                <Sparkles aria-hidden className="size-3.5" />
+                {aiPanelOpen ? "Hide AI organize" : aiChatId !== null ? "Resume AI organize" : "AI organize"}
+              </button>
+              {!selectedJobs.length && <ExportJobs onError={setActionError} />}
+            </div>
+          </div>
+        )}
 
+        {organizing && jobs && jobs.length > 0 && (
+          <div className="grid gap-3 rounded-lg border border-steel/50 bg-inkwell/50 px-4 py-3">
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 void startAiOrganize();
               }}
-              className="grid gap-2.5 border-t border-steel/35 pt-3"
+              className="grid gap-2.5"
             >
+              <p className="text-[12.5px] text-fog">
+                Read-only triage: suggests folder moves as reviewable cards. Nothing changes until you click Apply.
+              </p>
               <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-bone">
                   <Sparkles aria-hidden className="size-3.5 text-amber" />
@@ -983,82 +1180,16 @@ export function JobsPage() {
           </div>
         )}
 
-        {hasFolders && jobs && jobs.length > 0 && (
-          <div role="tablist" aria-label="Filter jobs by folder" className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeFolderFilter === null}
-              onClick={() => updateParam("folder", null)}
-              className={`inline-flex min-h-8 items-center gap-1.5 rounded-[8px] border px-2.5 py-1 text-[12.5px] font-semibold transition-colors ${
-                activeFolderFilter === null
-                  ? "border-bone bg-bone text-midnight"
-                  : "border-steel/45 bg-inkwell/40 text-fog hover:border-steel hover:text-bone"
-              }`}
-            >
-              All
-              <span className="tabular-nums opacity-75">{filteredJobs.length}</span>
-            </button>
-            {tabFolders.map((folder) => {
-              const count = countsByFolder.get(folder) ?? 0;
-              const selected = activeFolderFilter === folder;
-              const targeted = dropTarget === `pill:${folder}`;
-              return (
-                <button
-                  key={folder}
-                  type="button"
-                  role="tab"
-                  aria-selected={selected}
-                  onClick={() => updateParam("folder", selected ? null : folder)}
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    e.dataTransfer.dropEffect = "move";
-                    setDropTarget(`pill:${folder}`);
-                  }}
-                  onDragLeave={() => setDropTarget((current) => (current === `pill:${folder}` ? null : current))}
-                  onDrop={(e) => onDropIntoFolder(e, folder)}
-                  className={`inline-flex min-h-8 items-center gap-1.5 rounded-[8px] border px-2.5 py-1 text-[12.5px] font-semibold transition-colors ${
-                    targeted
-                      ? "border-amber bg-amber/15 text-bone"
-                      : selected
-                        ? "border-bone bg-bone text-midnight"
-                        : "border-steel/45 bg-inkwell/40 text-fog hover:border-steel hover:text-bone"
-                  }`}
-                >
-                  <Folder aria-hidden className={`size-3.5 ${selected ? "text-midnight" : "text-amber"}`} />
-                  {folder}
-                  <span className="tabular-nums opacity-75">{count}</span>
-                </button>
-              );
-            })}
-            {(unfiledCount > 0 || activeFolderFilter === UNFILED_PARAM) && (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeFolderFilter === UNFILED_PARAM}
-                onClick={() => updateParam("folder", activeFolderFilter === UNFILED_PARAM ? null : UNFILED_PARAM)}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = "move";
-                  setDropTarget("pill:__unfiled__");
-                }}
-                onDragLeave={() => setDropTarget((current) => (current === "pill:__unfiled__" ? null : current))}
-                onDrop={(e) => onDropIntoFolder(e, null)}
-                className={`inline-flex min-h-8 items-center gap-1.5 rounded-[8px] border px-2.5 py-1 text-[12.5px] font-semibold transition-colors ${
-                  dropTarget === "pill:__unfiled__"
-                    ? "border-amber bg-amber/15 text-bone"
-                    : activeFolderFilter === UNFILED_PARAM
-                      ? "border-bone bg-bone text-midnight"
-                      : "border-steel/45 bg-inkwell/40 text-fog hover:border-steel hover:text-bone"
-                }`}
-              >
-                Unfiled
-                <span className="tabular-nums opacity-75">{unfiledCount}</span>
-              </button>
-            )}
-          </div>
-        )}
-
+        {!!visibleJobs.length && <div className="job-grid job-head">
+          {selectionBox(visibleJobs, hasAnyFilter ? "Select all matching jobs" : "Select all jobs")}
+          <button type="button" onClick={() => selectJobs(visibleJobs, selectedVisible !== visibleJobs.length)}
+            className="justify-self-start font-semibold hover:text-amber">
+            {selectedVisible === visibleJobs.length ? "Deselect" : "Select"} {hasAnyFilter ? `${visibleJobs.length} ${visibleJobs.length === 1 ? "match" : "matches"}` : "all"}
+          </button>
+          <span className="job-trigger">Trigger</span>
+          <span className="job-result">Last run</span>
+          <span className="job-next">Next run / state</span>
+        </div>}
         {jobs === null ? (
           <Skeleton />
         ) : jobs.length === 0 ? (
@@ -1075,11 +1206,11 @@ export function JobsPage() {
             </button>
           </div>
         ) : !hasFolders ? (
-          <ul className="divide-y divide-steel/35 overflow-hidden rounded-[14px] border border-steel/40 bg-inkwell/40">
+          <ul className="divide-y divide-steel/35 border-y border-steel/40">
             {sortedFlatJobs.map(renderJobRow)}
           </ul>
         ) : (
-          <div className="grid gap-4">
+          <div className="grid min-w-0 grid-cols-1 gap-4">
             {visibleGroups.map((group) => {
               const key = group.name ?? UNFILED_COLLAPSE_KEY;
               const isOpen = activeFolderFilter !== null || hasNonFolderFilter || !collapsed.has(key);
@@ -1101,11 +1232,10 @@ export function JobsPage() {
                     }
                   }}
                   onDrop={(e) => onDropIntoFolder(e, group.name)}
-                  className={`overflow-hidden rounded-[14px] border transition-colors ${
-                    targeted ? "border-amber bg-amber/5" : "border-steel/40 bg-inkwell/40"
-                  }`}
+                  className={`border-y border-steel/35 transition-colors ${targeted ? "bg-amber/5" : ""}`}
                 >
-                  <div className="flex flex-wrap items-center gap-2 bg-inkwell/60 px-4 py-2.5 sm:px-5">
+                  <div className="flex flex-wrap items-center gap-3 bg-inkwell/60 px-4 py-2">
+                    {selectionBox(group.jobs, `Select ${group.name ?? "Unfiled"} folder`)}
                     {isRenaming ? (
                       <form
                         className="flex flex-1 flex-wrap items-center gap-2"
@@ -1123,6 +1253,10 @@ export function JobsPage() {
                             if (e.key === "Escape") setRenamingFolder(null);
                           }}
                         />
+                        <details className="order-last basis-full text-xs text-fog">
+                          <summary className="cursor-pointer">Applies to all {folderTargets.length} non-archived jobs in this folder</summary>
+                          {folderTargets.map((job) => <p key={job.id}>#{job.id} · {job.name}</p>)}
+                        </details>
                         <button type="submit" className="btn btn-primary btn-sm" disabled={savingMove || !renameValue.trim()}>
                           <Check aria-hidden className="size-3.5" />
                           Save
@@ -1172,36 +1306,45 @@ export function JobsPage() {
                           </div>
                         )}
 
-                        {group.name && (
-                          <div className="flex items-center gap-0.5">
+                        {group.name && statusFilter !== "archived" && (
+                          <div className={`folder-actions ${organizing ? "show-actions" : ""}`}>
                             <Link
                               to={`/jobs/new?folder=${encodeURIComponent(group.name)}`}
-                              className="icon-btn !size-8"
-                              title={`New job in ${group.name}`}
+                              className="btn btn-ghost btn-sm"
+                              title={`Create a new job in ${group.name}`}
                               aria-label={`New job in ${group.name}`}
                             >
                               <Plus aria-hidden className="size-3.5" />
+                              <span>New job</span>
                             </Link>
                             <button
                               type="button"
-                              className="icon-btn !size-8"
+                              className="btn btn-ghost btn-sm"
                               title={`Rename folder ${group.name}`}
                               aria-label={`Rename folder ${group.name}`}
                               onClick={() => {
+                                setConfirmRemoveFolder(null);
+                                setFolderTargets(jobs.filter((j) => !j.archived && j.folder === group.name));
                                 setRenamingFolder(group.name);
                                 setRenameValue(group.name!);
                               }}
                             >
                               <Pencil aria-hidden className="size-3.5" />
+                              <span>Rename</span>
                             </button>
                             <button
                               type="button"
-                              className="icon-btn !size-8"
+                              className="btn btn-ghost btn-sm"
+                              aria-expanded={confirmRemoveFolder === group.name}
                               title={`Remove folder ${group.name} (keeps jobs as unfiled)`}
                               aria-label={`Remove folder ${group.name}`}
-                              onClick={() => void removeFolder(group.name!, group.jobs.length)}
+                              onClick={() => {
+                                setFolderTargets(jobs.filter((j) => !j.archived && j.folder === group.name));
+                                setConfirmRemoveFolder(confirmRemoveFolder === group.name ? null : group.name);
+                              }}
                             >
                               <FolderX aria-hidden className="size-3.5" />
+                              <span>Remove</span>
                             </button>
                           </div>
                         )}
@@ -1209,13 +1352,83 @@ export function JobsPage() {
                     )}
                   </div>
 
+                  {group.name && confirmRemoveFolder === group.name && (
+                    <div
+                      role="region"
+                      aria-label={`Confirm removing folder ${group.name}`}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") setConfirmRemoveFolder(null);
+                      }}
+                      className="flex flex-wrap items-center justify-between gap-3 border-t border-amber/35 bg-abyss/70 px-4 py-2.5 text-[13px] sm:px-5"
+                    >
+                      <div className="grid gap-1 text-bone">
+                        <strong>Remove folder “{group.name}”?</strong>
+                        <span>Move {folderTargets.length} non-archived {folderTargets.length === 1 ? "job" : "jobs"} to Unfiled, including any hidden by filters.</span>
+                        <details><summary className="cursor-pointer">Affected jobs</summary>
+                          {folderTargets.map((job) => <p key={job.id}>#{job.id} · {job.name}</p>)}
+                        </details>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          autoFocus
+                          disabled={savingMove}
+                          onClick={() => void removeFolder(group.name!)}
+                        >
+                          {savingMove ? "Removing…" : "Remove folder"}
+                        </button>
+                        <button type="button" className="btn btn-ghost btn-sm" disabled={savingMove} onClick={() => setConfirmRemoveFolder(null)}>
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   {isOpen && <ul className="divide-y divide-steel/35 border-t border-steel/30">{group.jobs.map(renderJobRow)}</ul>}
                 </section>
               );
             })}
           </div>
         )}
+        {selectedJobs.length > 0 && (
+          <div role="group" aria-label="Selected jobs" className="save-bar job-selection">
+            <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+              <button type="button" className="icon-btn" aria-label="Clear selection" onClick={() => setSelectedIds(new Set())}>
+                <X aria-hidden className="size-4" />
+              </button>
+              <span aria-live="polite" className="text-sm font-semibold tabular-nums">{selectedJobs.length} selected</span>
+              {hiddenCount > 0 && <button type="button" className="text-xs text-amber underline"
+                onClick={() => setSelectedIds(new Set(visibleJobs.filter((j) => activeSelected.has(j.id)).map((j) => j.id)))}>
+                Exclude {hiddenCount} hidden
+              </button>}
+              <OpenInPi scope="jobs" jobIds={selectedJobs.map((j) => j.id)} title={`${selectedJobs.length} selected ${selectedJobs.length === 1 ? "job" : "jobs"}`}
+                className="ml-auto sm:ml-2" />
+            </div>
+            {mutable && <>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => startBatch("run")}>Run</button>
+              {selectedJobs.some((j) => j.enabled) && <button type="button" className="btn btn-ghost btn-sm" onClick={() => startBatch("pause")}>Pause</button>}
+              {selectedJobs.some((j) => !j.enabled) && <button type="button" className="btn btn-ghost btn-sm" onClick={() => startBatch("resume")}>Resume</button>}
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => startBatch("edit")}>Edit</button>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => startBatch("move")}>Move</button>
+            </>}
+            <ExportJobs ids={selectedJobs.map((j) => j.id)} onError={setActionError} />
+            {mutable && <select aria-label="More selected job actions" value="" className="field !min-h-8 !w-auto !py-1 text-xs"
+              onChange={(event) => { if (event.target.value) startBatch(event.target.value as BatchAction); }}>
+              <option value="">More…</option><option value="archive">Archive…</option><option value="delete">Delete…</option>
+            </select>}
+          </div>
+        )}
       </div>
+      {batch && <JobBatch {...batch} folders={allFolders} onClose={() => setBatch(null)} onDone={(message) => {
+        setBatch(null);
+        setSelectedIds(new Set());
+        setNotice(message);
+        setExpandedRow(null);
+        setConfirmRowAction(null);
+        setMovingJobId(null);
+        void refresh();
+      }} />}
       {aiPanelOpen && (
         <SideChat
           scope={{ jobs: true }}
@@ -1232,17 +1445,12 @@ export function JobsPage() {
 
 function EmptyState() {
   return (
-    <div className="rounded-[14px] border border-dashed border-steel/60 px-6 py-12 text-center">
+    <div className="border-y border-steel/40 px-6 py-12 text-center">
       <CalendarClock aria-hidden className="mx-auto size-8 text-fog" />
       <h2 className="mt-3 text-[16px] font-semibold">No jobs yet</h2>
       <p className="mx-auto mt-1.5 max-w-[460px] text-[14px] text-fog">
-        A job points an agent at a repository with instructions. Each run works in its own git worktree and leaves its
-        changes on a branch for you to review.
+        Create a job or import definitions from a JSON or YAML file.
       </p>
-      <Link to="/jobs/new" className="btn btn-primary mt-5">
-        <Plus aria-hidden className="size-4" />
-        Create the first job
-      </Link>
     </div>
   );
 }

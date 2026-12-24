@@ -1,14 +1,15 @@
 import { AlertTriangle, CheckCircle2, MessagesSquare, RefreshCw, Square, Terminal } from "lucide-react";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { Changes } from "@/components/Changes";
 import { HandoffBanner, HandoffDialog } from "@/components/Handoff";
 import { ItemPill, ReleaseChecks } from "@/components/Items";
+import type { MarkdownFileNav } from "@/components/Markdown";
 import { RelatedChats } from "@/components/RelatedChats";
 import { SideChat } from "@/components/SideChat";
 import { useSideChat } from "@/lib/useSideChat";
 import { CopyButton, Disclosure, ErrorNote, Skeleton, StatusPill } from "@/components/ui";
-import { agentLabel, api, isActive, type Job, type Run } from "@/lib/api";
+import { agentLabel, api, isActive, type ChangedFile, type Job, type ReleasePreview, type Run } from "@/lib/api";
 import { dateTime, relativeTime, repoName, runDelaySummary, submissionTitle } from "@/lib/format";
 import { isPendingRelease, itemFields, itemTitle, toItem, type Item } from "@/lib/items";
 import { splitReply } from "@/lib/report";
@@ -43,8 +44,41 @@ function RunPage({ runId }: { runId: number }) {
   const [actionError, setActionError] = useState<string | null>(null);
   const [reverifying, setReverifying] = useState(false);
   const [handoffOpen, setHandoffOpen] = useState(false);
+  const [changedFiles, setChangedFiles] = useState<ChangedFile[]>([]);
+  const [releasePreview, setReleasePreview] = useState<ReleasePreview | null>(null);
+  const [focusFile, setFocusFile] = useState<{ path: string; seq: number } | null>(null);
   const jobId = run?.jobId;
   const loaded = !!run;
+
+  const handleFilesLoaded = useCallback((files: ChangedFile[]) => setChangedFiles(files), []);
+  const handlePreviewLoaded = useCallback((preview: ReleasePreview | null) => setReleasePreview(preview), []);
+
+  const repoPath = job?.repoPath ?? null;
+  const fileNav = useMemo<MarkdownFileNav | undefined>(() => {
+    if (changedFiles.length === 0) return undefined;
+    const paths = changedFiles.map((f) => f.path);
+    const repoPrefix = repoPath ? `${repoPath.replace(/\/+$/, "")}/` : null;
+    const matchFile = (rawPath: string): string | null => {
+      const normalized = rawPath.replace(/\\/g, "/").replace(/^\.\//, "");
+      if (paths.includes(normalized)) return normalized;
+      if (repoPrefix && normalized.startsWith(repoPrefix)) {
+        const rel = normalized.slice(repoPrefix.length);
+        if (paths.includes(rel)) return rel;
+      }
+      // Suffix match for worktree paths (e.g., .../worktrees/job-1/item-2/ui/src/foo.ts -> ui/src/foo.ts).
+      let best: string | null = null;
+      for (const candidate of paths) {
+        if (normalized.endsWith(`/${candidate}`) && (!best || candidate.length > best.length)) {
+          best = candidate;
+        }
+      }
+      return best;
+    };
+    return {
+      matchFile,
+      onOpenFile: (matchedPath) => setFocusFile((prev) => ({ path: matchedPath, seq: (prev?.seq ?? 0) + 1 })),
+    };
+  }, [changedFiles, repoPath]);
   useEffect(() => {
     if (!loaded || !hash) return;
     const target = document.getElementById(hash.slice(1));
@@ -118,7 +152,7 @@ function RunPage({ runId }: { runId: number }) {
     ...turns.map((entry, index) => ({
       key: `run-${entry.id}`,
       time: entry.startedAt ?? entry.finishedAt ?? (isActive(entry.status) ? "pending" : entry.createdAt),
-      content: <Turn run={entry} selected={entry.id === run.id} latest={index === turns.length - 1} />,
+      content: <Turn run={entry} selected={entry.id === run.id} latest={index === turns.length - 1} fileNav={fileNav} />,
     })),
     ...(poll.data?.reports ?? []).map((report) => ({
       key: `report-${report.id}`, time: report.createdAt,
@@ -145,6 +179,18 @@ function RunPage({ runId }: { runId: number }) {
     }
   };
 
+  const showChanges = Boolean(item.withChanges && itemFinished);
+  const showRelease = Boolean(!withPi && !poll.error && item.canRelease && job);
+  const showReviewSummary = Boolean(
+    itemFinished && (showChanges || showRelease || waiting || item.state === "review" || item.state === "decision"),
+  );
+  const checkRun = item.withChanges ?? item.latestWork;
+  const diffTotals = changedFiles.reduce(
+    (sum, f) => ({ additions: sum.additions + (f.additions ?? 0), deletions: sum.deletions + (f.deletions ?? 0) }),
+    { additions: 0, deletions: 0 },
+  );
+  const touchedHooks = releasePreview?.touchedHooks ?? [];
+
   return (
     <article className="grid max-w-[880px] grid-cols-1 gap-6">
       <ItemHeader
@@ -164,12 +210,14 @@ function RunPage({ runId }: { runId: number }) {
                 {activeRun.status === "queued" ? "Cancel" : "Stop"}
               </button>
             )}
-            {!withPi && !activeRun && !held && <button type="button" className="btn btn-ghost" onClick={() => setHandoffOpen(true)}>
+            {!withPi && !activeRun && !held && <button type="button" className="btn btn-pi" onClick={() => setHandoffOpen(true)}>
               <Terminal aria-hidden className="size-3.5" />
-              Continue in Pi
+              Open in Pi
             </button>}
-            <Link to="#latest" className="btn btn-ghost">{waiting ? "Jump to decision" : "Latest activity"} ↓</Link>
-            {!inBatch && itemFinished && item.state !== "merged" && item.state !== "released" && item.state !== "partial" && (
+            <Link to={showRelease ? "#release" : "#decision"} className="btn btn-ghost">
+              {showRelease ? "Jump to release" : waiting ? "Jump to decision" : "Latest activity"} ↓
+            </Link>
+            {!withPi && !inBatch && itemFinished && item.latestWork.mode !== "release" && item.state !== "merged" && item.state !== "released" && item.state !== "partial" && (
               <button
                 type="button"
                 className="btn btn-ghost"
@@ -181,6 +229,106 @@ function RunPage({ runId }: { runId: number }) {
           </>
         }
       />
+
+      {showReviewSummary && (
+        <section
+          aria-label="Review summary"
+          className="grid gap-3 rounded-[12px] border border-steel/45 bg-inkwell/55 px-4 py-3.5 text-[13px]"
+        >
+          <div className="grid gap-2.5 sm:grid-cols-3">
+            <div className="grid content-start gap-0.5">
+              <span className="section-label">Executed check</span>
+              <span
+                className={
+                  checkRun.checkStatus === "passed"
+                    ? "font-semibold text-green"
+                    : checkRun.checkStatus === "failed"
+                      ? "font-semibold text-red"
+                      : "font-semibold text-amber"
+                }
+              >
+                {checkRun.checkStatus === "passed"
+                  ? "Passed (run by pi-jobs)"
+                  : checkRun.checkStatus === "failed"
+                    ? "Failed (run by pi-jobs)"
+                    : job?.checkCommand
+                      ? "Did not run (agent report only)"
+                      : "None configured (agent report only)"}
+              </span>
+            </div>
+            <div className="grid content-start gap-0.5">
+              <span className="section-label">Changed files</span>
+              <span className="text-bone">
+                {changedFiles.length > 0 ? (
+                  <>
+                    {changedFiles.length} file{changedFiles.length === 1 ? "" : "s"} (
+                    <span className="text-green">+{diffTotals.additions}</span>{" "}
+                    <span className="text-red">−{diffTotals.deletions}</span>)
+                  </>
+                ) : item.withChanges ? (
+                  `${item.withChanges.commits ?? 0} commit${(item.withChanges.commits ?? 0) === 1 ? "" : "s"} on branch`
+                ) : (
+                  "No repository diff"
+                )}
+              </span>
+            </div>
+            <div className="grid content-start gap-0.5">
+              <span className="section-label">Release scope</span>
+              <span className="text-bone">
+                {showRelease
+                  ? `Manual release onto ${releasePreview?.base ?? job?.baseRef ?? "base branch"}`
+                  : item.state === "released"
+                    ? "Released"
+                    : item.state === "partial"
+                      ? "Partly released"
+                      : waiting
+                        ? "Waiting for start approval"
+                        : job?.releaseInstructions
+                          ? job.autoRelease
+                            ? "Auto-release on passing check"
+                            : `Manual release onto ${job.baseRef}`
+                          : "Branch only (no release step)"}
+              </span>
+            </div>
+          </div>
+          {touchedHooks.length > 0 && (
+            <p className="flex items-center gap-1.5 text-[12.5px] font-semibold text-amber">
+              <AlertTriangle aria-hidden className="size-3.5 shrink-0" />
+              Touches check/hook files ({touchedHooks.join(", ")}). Review those diffs before releasing.
+            </p>
+          )}
+          <nav aria-label="Jump to review sections" className="flex flex-wrap items-center gap-1.5 border-t border-steel/35 pt-2.5">
+            {timeline.length > 0 && (
+              <a href="#report" className="btn btn-ghost btn-sm">
+                Agent report ↓
+              </a>
+            )}
+            {showChanges && (
+              <>
+                <a href="#checks" className="btn btn-ghost btn-sm">
+                  Executed checks ↓
+                </a>
+                <a href="#changes" className="btn btn-ghost btn-sm">
+                  Changed files{changedFiles.length > 0 ? ` (${changedFiles.length})` : ""} ↓
+                </a>
+              </>
+            )}
+            {showRelease && (
+              <a href="#release" className="btn btn-primary btn-sm">
+                Release decision ↓
+              </a>
+            )}
+            {!showRelease && !held && !withPi && thread && (
+              <a href="#decision" className="btn btn-primary btn-sm">
+                Decision ↓
+              </a>
+            )}
+            <a href="#log" className="btn btn-ghost btn-sm">
+              Details &amp; log ↓
+            </a>
+          </nav>
+        </section>
+      )}
 
       {panel.chatId !== undefined && (
         <SideChat key={panel.chatId ?? "new"} scope={{ runId }} suggestedDir={job?.repoPath} chatId={panel.chatId}
@@ -434,21 +582,34 @@ function RunPage({ runId }: { runId: number }) {
         />
       )}
 
-      {!withPi && !poll.error && item.canRelease && job && <ReleaseBox key={`release-${item.latest.id}`} item={item} job={job} onReleased={() => void poll.refresh()} />}
-
-      {item.withChanges && itemFinished && (
+      {showChanges && item.withChanges && (
         <Changes
           key={`changes-${item.withChanges.id}`}
           run={item.withChanges}
           job={job}
           wholeBranch
           shipped={item.state === "released" || item.state === "partial" || item.state === "merged"}
+          touchedHooks={touchedHooks}
+          focusFile={focusFile}
+          onFilesLoaded={handleFilesLoaded}
+        />
+      )}
+
+      {showRelease && job && (
+        <ReleaseBox
+          key={`release-${item.latest.id}`}
+          item={item}
+          job={job}
+          onReleased={() => void poll.refresh()}
+          onPreviewLoaded={handlePreviewLoaded}
         />
       )}
 
       {!held && !withPi && thread && (
-        <Composer key={item.id} item={item} job={job} thread={thread} busy={activeRun} stale={!!poll.error}
-          onStarted={poll.refresh} onDismiss={waiting ? () => void act(() => api.cancelRun(waiting.id)) : undefined} />
+        <div id="decision" tabIndex={-1} className="scroll-mt-6">
+          <Composer key={item.id} item={item} job={job} thread={thread} busy={activeRun} stale={!!poll.error}
+            onStarted={poll.refresh} onDismiss={waiting ? () => void act(() => api.cancelRun(waiting.id)) : undefined} />
+        </div>
       )}
       {item.root.payload && <Link to="#submission" className="justify-self-start text-[13px] text-fog hover:text-bone">↑ Original submission</Link>}
 

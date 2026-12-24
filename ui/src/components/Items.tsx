@@ -1,16 +1,17 @@
-import { Check, ChevronDown, ChevronRight, CornerDownRight, ExternalLink, LoaderCircle, Sparkles } from "lucide-react";
+import { ArrowUpRight, Check, ChevronDown, ChevronRight, CornerDownRight, ExternalLink, LoaderCircle, Sparkles, Terminal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { HandoffChip, ReturnToJobs } from "@/components/Handoff";
+import { HandoffChip, ResumeInPi, ReturnToJobs } from "@/components/Handoff";
+import { Markdown } from "@/components/Markdown";
 import { Submission } from "@/components/Submission";
 import { ErrorNote, ReleasePill } from "@/components/ui";
-import { agentLabel, api, isReleaseMode, type HandoffSummary, type Job } from "@/lib/api";
-import { relativeTime, repoName, runDelaySummary } from "@/lib/format";
-import { focusLabel, handoffStatus, openHandoffSession } from "@/lib/handoff";
+import { agentLabel, api, isReleaseMode, type HandoffSummary, type Job, type Run } from "@/lib/api";
+import { dateTime, relativeTime, repoName, runDelaySummary } from "@/lib/format";
+import { canResume, focusLabel, formatTmuxTarget, handoffStatus, openHandoffSession } from "@/lib/handoff";
 import { commonFailure, failureText, isGroup, withPi, type ItemGroup, type TriageGroup } from "@/lib/inbox";
-import { ITEM_STATE_LABELS, isPastFailure, isPendingRelease, itemFields, itemRun, itemTitle, latestProposal, type Item, type ItemState } from "@/lib/items";
+import { ITEM_STATE_LABELS, canClose, isPastFailure, isPendingRelease, itemFields, itemRun, itemTitle, latestProposal, type Item, type ItemState } from "@/lib/items";
 import { VERDICT_LABELS } from "@/lib/report";
-import { useNow } from "@/lib/usePoll";
+import { useNow, usePoll } from "@/lib/usePoll";
 
 const PILL_CLASSES: Record<Exclude<ItemState, "released" | "partial">, string> = {
   approval: "pill-amber",
@@ -56,16 +57,16 @@ export function ItemPill({ item, inTriage = false }: { item: Item; inTriage?: bo
   );
 }
 
-function ItemMeta({ item, job, now }: { item: Item; job: Job | undefined; now: number }) {
+function ItemMeta({ item, job, now, title }: { item: Item; job: Job | undefined; now: number; title?: string }) {
   const { reference } = itemFields(item.root);
   const changes = item.withChanges?.commits ?? 0;
   const delay = runDelaySummary(item.latest, now);
   return (
-    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-fog">
-      {reference && <span className="chip chip-mono">{reference}</span>}
-      <span className="truncate">{job?.name ?? "Deleted job"}</span>
+    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] text-fog">
+      {reference && <span className="chip chip-mono whitespace-normal wrap-anywhere">{reference}</span>}
+      <span className="wrap-anywhere">{title && title === job?.name ? `#${item.id}` : job?.name ?? "Deleted job"}</span>
       <span aria-hidden>·</span>
-      <span>{relativeTime(item.latest.createdAt, now)}</span>
+      <span className="whitespace-nowrap" title={dateTime(item.latest.createdAt)}>{relativeTime(item.latest.createdAt, now)}</span>
       {delay && (
         <>
           <span aria-hidden>·</span>
@@ -129,7 +130,7 @@ export function ItemRow({ item, job }: { item: Item; job: Job | undefined }) {
         <span className="grid min-w-0 gap-1">
           <span className="line-clamp-2 text-[14px] leading-snug font-semibold wrap-anywhere text-bone sm:truncate">{itemTitle(item, job?.name)}</span>
           {liveHeadline && <span className="truncate font-mono text-[12px] text-amber/90">{liveHeadline}</span>}
-          <ItemMeta item={item} job={job} now={now} />
+          <ItemMeta item={item} job={job} now={now} title={itemTitle(item, job?.name)} />
           {isPendingRelease(item) && (
             <>
               <span className="line-clamp-2 text-[13px] break-words text-bone">
@@ -164,6 +165,7 @@ export function ItemList({ items, jobs }: { items: (Item | ItemGroup)[]; jobs: M
 /** What the Inbox's selection needs from a card: which items are ticked, and which a chat card points at. */
 export interface Selection {
   selected: ReadonlySet<number>;
+  openPi?: (item: Item, title: string) => void;
   /** Ticks or unticks these items. */
   select: (items: Item[], on: boolean) => void;
   /** Items the chat card under the pointer names. */
@@ -171,7 +173,7 @@ export interface Selection {
 }
 
 /** A checkbox that can be half-ticked: some, not all, of what it stands for. */
-function Tick({ checked, partial = false, label, onChange }: { checked: boolean; partial?: boolean; label: string; onChange: (on: boolean) => void }) {
+export function Tick({ checked, partial = false, label, onChange }: { checked: boolean; partial?: boolean; label: string; onChange: (on: boolean) => void }) {
   const ref = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (ref.current) ref.current.indeterminate = partial && !checked;
@@ -184,13 +186,40 @@ function Tick({ checked, partial = false, label, onChange }: { checked: boolean;
   );
 }
 
+/** Lists carry only a headline. Fetch the full report only while someone is reading it. */
+function ReportBody({ run }: { run: Run }) {
+  const { data, error, refresh } = usePoll(() => api.run(run.id), null, [run.id]);
+  if (data?.summary) return <Markdown text={data.summary} />;
+  return (
+    <div className="text-[13px] text-fog" aria-busy={!data && !error}>
+      {run.summaryHeadline}
+      {error && <button type="button" className="btn btn-ghost btn-sm ml-2" onClick={() => void refresh()}>Retry loading report</button>}
+    </div>
+  );
+}
+
+function InboxReport({ run, detail }: { run: Run; detail: boolean }) {
+  const [open, setOpen] = useState(detail);
+  return (
+    <div className="grid min-w-0 grid-cols-1 gap-1 text-[13px]">
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
+        className="flex min-h-8 cursor-pointer items-center gap-1 font-semibold text-fog hover:text-bone">
+        <ChevronRight aria-hidden className={`size-3.5 ${open ? "rotate-90" : ""}`} />
+        {run.mode === "propose" ? "Agent proposal" : "Agent report"} · #{run.id}
+      </button>
+      {open ? <ReportBody run={run} /> : <p className="line-clamp-2 text-fog">{run.summaryHeadline}</p>}
+    </div>
+  );
+}
+
 /** A card for an item waiting on the owner, with the decision's buttons on it. */
-export function WaitingCard({ item, job, onChanged, selection, inTriage = false }: {
+export function WaitingCard({ item, job, onChanged, selection, inTriage = false, detail = false }: {
   item: Item;
   job: Job | undefined;
   onChanged: () => void;
   selection?: Selection;
   inTriage?: boolean;
+  detail?: boolean;
 }) {
   const now = useNow(30_000);
   const [busy, setBusy] = useState<"approve" | "dismiss" | "close" | "propose" | null>(null);
@@ -203,7 +232,7 @@ export function WaitingCard({ item, job, onChanged, selection, inTriage = false 
     setError(null);
     try {
       await action();
-      onChanged();
+      await onChanged();
     } catch (err) {
       setError(err instanceof Error ? err : new Error(String(err)));
     } finally {
@@ -218,19 +247,23 @@ export function WaitingCard({ item, job, onChanged, selection, inTriage = false 
   const proposalHeadline = proposal?.status === "succeeded" ? proposal.summaryHeadline : null;
   const proposalFailed = proposal && (proposal.status === "failed" || proposal.status === "timed_out");
   const canPropose = !handedOff && item.state === "approval" && run.mode !== "command" && job?.kind !== "command" && !proposalHeadline;
-  const detail = failed ? failureText(item) : item.state === "approval" ? null : run.summaryHeadline;
+  const report = item.state === "approval" ? proposal : run;
+  const failure = failed && failureText(item);
+  const checks = item.withChanges?.checkStatus;
+  const release = item.canRelease && !handedOff && !failedRelease && job;
   const title = itemTitle(item, job?.name);
+  const heldByBatch = item.batch && (item.batch.id === item.id ? item.batch.outcome !== "active" : item.batch.outcome !== "split");
   return (
     <li
       aria-busy={busy !== null}
-      className={`grid min-w-0 gap-x-5 gap-y-2 px-4 py-3 @3xl:grid-cols-[minmax(0,1fr)_auto] ${inTriage ? "border-t" : "rounded-[10px] border"} ${selected ? "border-amber/70 bg-amber/5" : failed ? "border-red/50 bg-red/5" : "border-steel/30 bg-inkwell/40"} ${selection?.pointed.has(item.id) ? "pointed" : ""}`}
+      className={`grid min-w-0 grid-cols-1 gap-2 wrap-anywhere ${detail ? "px-5 py-4" : "px-3.5 py-3"} ${inTriage ? "border-t" : "rounded-[10px] border"} ${selected ? "border-amber/70 bg-amber/5" : "border-steel/45 bg-inkwell/40"} ${selection?.pointed.has(item.id) ? "pointed" : ""}`}
     >
       <div className="flex flex-wrap items-center gap-2">
-        {selection && (
+        {selection && !detail && (
           <Tick checked={selection.selected.has(item.id)} label={`Select: ${title}`} onChange={(on) => selection.select([item], on)} />
         )}
         <ItemPill item={item} inTriage={inTriage} />
-        {kind && <span className="chip capitalize">{kind}</span>}
+        {kind && <span className="chip whitespace-normal capitalize">{kind}</span>}
         <span className="text-[12px] text-bone/70">
           {item.state === "approval"
             ? paused
@@ -244,35 +277,50 @@ export function WaitingCard({ item, job, onChanged, selection, inTriage = false 
         </span>
       </div>
       <Link to={`/runs/${item.id}`} className="group col-start-1 grid min-w-0 gap-1">
-        <span className="line-clamp-2 text-[15px] leading-snug font-semibold wrap-anywhere text-bone group-hover:text-amber">{title}</span>
-        <ItemMeta item={item} job={job} now={now} />
+        <span className={`leading-snug font-semibold wrap-anywhere text-bone group-hover:text-amber ${detail ? "text-[18px]" : "line-clamp-2 text-[15px]"}`}>
+          {title}{detail && <ArrowUpRight aria-hidden className="ml-1 inline size-4 text-fog" />}
+        </span>
+        <ItemMeta item={item} job={job} now={now} title={title} />
       </Link>
-      <Submission payload={item.root.payload} inboxItem={item.id} className="col-span-full -my-1" />
-      {proposalHeadline && (
-        <Link
-          to={`/runs/${item.id}#latest`}
-          className="col-span-full grid gap-1 border-l-2 border-amber/40 pl-3 text-[13px] leading-relaxed text-bone hover:border-amber"
-        >
-          <span className="text-[11px] font-bold tracking-wider text-amber uppercase">Agent proposal</span>
-          <span className="line-clamp-3">{proposalHeadline}</span>
-        </Link>
+      {failure && <p className={`text-[13px] leading-relaxed text-red ${detail ? "" : "line-clamp-2"}`}>{failure}</p>}
+      {isPendingRelease(item) && <ReleaseChecks item={item} job={job} now={now} />}
+      {item.withChanges && (
+        <p className={`font-mono text-[12px] ${checks === "passed" ? "text-green" : checks === "failed" ? "text-red" : "text-fog"}`}>
+          {item.withChanges.headCommit?.slice(0, 10)} {checks ? `Checks ${checks}` : "No check result"}
+        </p>
+      )}
+      {item.latestWork.autoReleaseNote && <p className="text-[13px] text-amber">{item.latestWork.autoReleaseNote}</p>}
+      <Submission payload={item.root.payload} inboxItem={detail ? undefined : item.id} className="-my-1" />
+      {report?.summaryHeadline && report.mode !== "command" && (
+        <InboxReport key={report.id} run={report} detail={detail} />
       )}
       {proposalFailed && !handedOff && (
         <p className="text-[12.5px] text-fog">
           Couldn't prepare a proposal ({proposal.error ?? "failed"}). Open to retry or start anyway.
         </p>
       )}
-      {detail && <p className={`col-span-full line-clamp-2 text-[13px] leading-relaxed ${failed ? "text-red" : "text-fog"}`}>{detail}</p>}
-      <ErrorNote error={error} />
-      <div hidden={Boolean(selection?.selected.size)} className="@3xl:col-start-2 @3xl:row-start-1 @3xl:row-span-2 @3xl:self-center">
-        <div className="flex w-full flex-wrap justify-end gap-2 sm:w-auto">
+      {!handedOff && item.state === "approval" && run.mode === "command" && job?.command && (
+        <code className="block text-[12px]">{job.command}</code>
+      )}
+      <div hidden={Boolean(selection?.selected.size)} className={detail ? "sticky bottom-0 -mx-5 -mb-4 border-t border-steel/40 bg-inkwell px-5 py-3" : ""}>
+        <ErrorNote error={error} />
+        {!handedOff && item.state === "approval" && job?.autoRelease && (
+          <p className="mb-2 text-[13px] text-amber">This job can release automatically after checks pass.</p>
+        )}
+        <div className="flex flex-wrap justify-end gap-2">
+          {!handedOff && !inTriage && !heldByBatch && selection?.openPi && !selection.selected.size && (
+            <button className="btn btn-pi btn-sm mr-auto" type="button" disabled={busy !== null}
+              aria-label={`Open ${title} in Pi`} onClick={() => selection.openPi?.(item, title)}>
+              <Terminal aria-hidden className="size-3.5" /> Open in Pi
+            </button>
+          )}
           {handedOff && <ReturnToJobs ids={[item.latestHandoff.id]} onReturned={onChanged} />}
           {handedOff && !inTriage && <OpenSession handoff={item.latestHandoff} disabled={busy !== null} />}
           {item.state === "approval" ? (
             <>
-              <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => void act("dismiss", () => api.cancelRun(run.id))}>
+              {!handedOff && <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => void act("dismiss", () => api.cancelRun(run.id))}>
                 {busy === "dismiss" ? "Dismissing…" : "Dismiss"}
-              </button>
+              </button>}
               {canPropose && (
                 <button
                   type="button"
@@ -299,22 +347,22 @@ export function WaitingCard({ item, job, onChanged, selection, inTriage = false 
             </>
           ) : (
             <>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                disabled={busy !== null}
-                onClick={() => void act("close", () => api.markClosed(item.latestWork.id, true))}
-              >
-                {busy === "close" ? "Closing…" : "Close"}
-              </button>
+              {canClose(item) && (
+                <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null}
+                  onClick={() => void act("close", () => api.markClosed(item.latestWork.id, true))}>
+                  {busy === "close" ? "Closing…" : "Close"}
+                </button>
+              )}
+              {failed && <Link to={`/runs/${item.latestWork.id}#log`} className="btn btn-ghost btn-sm">View log</Link>}
+              {release && <Link to={`/runs/${item.id}#release`} className="btn btn-ghost btn-sm">Review release</Link>}
               {!handedOff && item.state === "decision" ? (
                 <Link to={`/runs/${item.id}#latest`} className="btn btn-primary btn-sm">
                   <CornerDownRight aria-hidden className="size-3.5" />
                   Continue
                 </Link>
               ) : (
-                <Link to={`/runs/${item.id}`} className="btn btn-primary btn-sm">
-                  {failed ? "See what failed" : "Review"}
+                <Link to={`/runs/${item.id}${!failed && item.withChanges ? "#changes" : ""}`} className="btn btn-primary btn-sm">
+                  {failedRelease ? "Check release" : failed ? "See what failed" : item.withChanges ? "Review changes" : "Review"}
                 </Link>
               )}
             </>
@@ -328,6 +376,7 @@ export function WaitingCard({ item, job, onChanged, selection, inTriage = false 
 function OpenSession({ handoff, disabled }: { handoff: HandoffSummary; disabled?: boolean }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error | null>(null);
+  if (canResume(handoff)) return <ResumeInPi handoff={handoff} />;
   if (!handoff.alive) return null;
   const open = async () => {
     setBusy(true);
@@ -351,7 +400,8 @@ function OpenSession({ handoff, disabled }: { handoff: HandoffSummary; disabled?
   );
 }
 
-export function TriageCard({ group, jobs, selection, onChanged }: {
+export function TriageCard({ group, jobs, selection, onChanged, detail = false }: {
+  detail?: boolean;
   group: TriageGroup;
   jobs: Map<number, Job>;
   selection: Selection;
@@ -368,21 +418,24 @@ export function TriageCard({ group, jobs, selection, onChanged }: {
   return (
     <li className={`min-w-0 rounded-[10px] border ${ticked ? "border-amber/70 bg-amber/5" : "border-steel/30 bg-inkwell/40"} ${!open && items.some((item) => selection.pointed.has(item.id)) ? "pointed" : ""}`}>
       <div className="flex flex-wrap items-center gap-2 px-4 py-3">
-        <Tick
+        {!detail && <Tick
           checked={ticked === items.length}
           partial={ticked > 0}
           label={`Select all ${items.length} items in Pi session ${handoff.tmuxTarget}`}
           onChange={(on) => selection.select(items, on)}
-        />
+        />}
         <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
-          className="grid min-w-0 flex-1 basis-48 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2 gap-y-1 text-left hover:text-amber">
-          <ChevronRight aria-hidden className={`row-span-2 size-4 transition-transform motion-reduce:transition-none ${open ? "rotate-90" : ""}`} />
+          className="grid min-w-0 flex-1 basis-48 grid-cols-[auto_minmax(0,1fr)] items-start gap-x-2 gap-y-1 text-left hover:text-amber">
+          <ChevronRight aria-hidden className={`mt-1 row-span-3 size-4 transition-transform motion-reduce:transition-none ${open ? "rotate-90" : ""}`} />
           <span className="flex flex-wrap items-center gap-2 text-[15px] font-semibold">
-            With Pi · {items.length} items
-            {failures.length > 0 && <span className="text-[12px] text-red">{failures.length} failed{failures.some((item) => isReleaseMode(item.latestWork.mode)) && " · Check release"}</span>}
+            Held by interactive Pi · {items.length} items
+            {failures.length > 0 && <span className="text-[12.5px] text-red">{failures.length} failed{failures.some((item) => isReleaseMode(item.latestWork.mode)) && " · Check release"}</span>}
           </span>
-          <span className="text-[12px] break-words text-fog">
-            {repo ? repoName(repo) : repos.size > 1 ? `${repos.size} repos` : "Deleted job"} · {handoffStatus(handoff)} · {handoff.tmuxTarget} · Started {relativeTime(handoff.createdAt, now)}
+          <span className="text-[12.5px] break-words text-fog">
+            {repo ? repoName(repo) : repos.size > 1 ? `${repos.size} repos` : "Deleted job"} · {handoffStatus(handoff)} · {formatTmuxTarget(handoff.tmuxTarget)} · Started {relativeTime(handoff.createdAt, now)}
+          </span>
+          <span className="text-[12.5px] leading-snug break-words text-bone/85">
+            Owned by your Pi terminal. Return to the Inbox to start or combine.
           </span>
         </button>
         {!selection.selected.size && (
@@ -412,7 +465,9 @@ export function FailingCard({
   job,
   selection,
   onClose,
+  detail = false,
 }: {
+  detail?: boolean;
   group: ItemGroup;
   job: Job | undefined;
   selection: Selection;
@@ -430,15 +485,15 @@ export function FailingCard({
   return (
     <li
       aria-busy={closing}
-      className={`grid gap-3 rounded-[10px] border p-4 ${ticked ? "border-amber/70 bg-amber/5" : "border-red/50 bg-red/5"} ${items.some((item) => selection.pointed.has(item.id)) ? "pointed" : ""}`}
+      className={`grid min-w-0 grid-cols-1 gap-2 rounded-[10px] border p-3.5 ${ticked ? "border-amber/70 bg-amber/5" : "border-steel/45 bg-inkwell/40"} ${items.some((item) => selection.pointed.has(item.id)) ? "pointed" : ""}`}
     >
       <div className="flex flex-wrap items-center gap-2">
-        <Tick
+        {!detail && <Tick
           checked={ticked === items.length}
           partial={ticked > 0}
           label={`Select all ${items.length} failures of ${name}`}
           onChange={(on) => selection.select(items, on)}
-        />
+        />}
         <span className="pill pill-red">
           <span aria-hidden className="size-1.5 rounded-full bg-current" />
           Failed {items.length} times
@@ -457,14 +512,14 @@ export function FailingCard({
         </p>
       )}
       <div className="flex flex-wrap items-center justify-end gap-2">
-        <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto">
-          <button type="button" className="btn btn-ghost col-span-2" aria-expanded={open} onClick={() => setOpen(!open)}>
-            <ChevronDown aria-hidden className={`size-3.5 transition-transform duration-150 ${open ? "rotate-180" : ""}`} />
-            {open ? "Hide them" : `Show all ${items.length}`}
-          </button>
+        <button type="button" className="btn btn-ghost btn-sm" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <ChevronDown aria-hidden className={`size-3.5 transition-transform duration-150 ${open ? "rotate-180" : ""}`} />
+          {open ? "Hide them" : `Show all ${items.length}`}
+        </button>
+        {items.every(canClose) && (
           <button
             type="button"
-            className="btn btn-ghost"
+            className="btn btn-ghost btn-sm"
             disabled={closing}
             onClick={() => {
               setClosing(true);
@@ -473,10 +528,10 @@ export function FailingCard({
           >
             {closing ? "Closing…" : `Close all ${items.length}`}
           </button>
-          <Link to={`/runs/${itemRun(newest).id}`} className="btn btn-primary">
-            See the latest
-          </Link>
-        </div>
+        )}
+        <Link to={`/runs/${itemRun(newest).id}`} className={`btn btn-sm ${selection.selected.size ? "btn-ghost" : "btn-primary"}`}>
+          See the latest
+        </Link>
       </div>
       {open && (
         <ul className="divide-y divide-steel/30 overflow-hidden rounded-[10px] border border-steel/30 bg-midnight/40">

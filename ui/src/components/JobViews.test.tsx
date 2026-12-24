@@ -66,6 +66,9 @@ test("keeps task history and hides absent report views; only explicitly saved ow
   const { writes, confirm } = serve({ reports: [] });
   openJob("overview");
   await screen.findByText("Task history");
+  fireEvent.click(screen.getByText("History"));
+  expect(screen.getByText("History").getAttribute("aria-current")).toBe("page");
+  expect(screen.queryByLabelText("Job overview")).toBeNull();
   fireEvent.click(screen.getByText("Workspace"));
   fireEvent.click(await screen.findByLabelText("Use job memory"));
   expect(screen.queryByText("Reports")).toBeNull();

@@ -47,7 +47,7 @@ export function workspaceRoutes(ctx: AppContext): Route[] {
       const job = findJob(id);
       const view = checkRevision(store, stateDir, job, revision);
       if (!view.configured || view.archived) throw new HttpError(409, "No active workspace to archive");
-      if (store.countRuns(job.id, ACTIVE_STATUSES)) throw new HttpError(409, "Finish or dismiss active runs before archiving");
+      if (runner.jobBusy(job.id) || store.countRuns(job.id, ACTIVE_STATUSES)) throw new HttpError(409, "Finish or dismiss active runs and checks before archiving");
       store.transaction(() => {
         store.updateJob(job.id, { ...job, enabled: false }, null);
         store.db.prepare("UPDATE workspaces SET archived=1 WHERE job_id=?").run(job.id);

@@ -8,6 +8,7 @@ import { JobsPage } from "./pages/JobsPage";
 import { NotFound } from "./pages/NotFound";
 import { ItemPage } from "./pages/item/ItemPage";
 import { RunsPage } from "./pages/RunsPage";
+import { SessionsPage } from "./pages/SessionsPage";
 import { SettingsPage } from "./pages/SettingsPage";
 
 // The server sets <base href> to the proxy prefix ("/pi-jobs/" behind Caddy, "/" directly).
@@ -22,6 +23,7 @@ export const router = createBrowserRouter([
     ),
     children: [
       { path: "/", element: <InboxPage /> },
+      { path: "/sessions", element: <SessionsPage /> },
       { path: "/chats", element: <ChatsPage /> },
       { path: "/chats/:id", element: <ChatPage /> },
       { path: "/jobs", element: <JobsPage /> },

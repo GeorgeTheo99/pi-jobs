@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.41.0",
+  "version": "0.42.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Report job, behavior or UI issues from Feedback. Send a report to your Inbox for read-only triage or open it directly in a Pi handoff. You approve any changes."
+    "releaseNotes": "Select jobs across folders, review bulk changes, and import JSON or YAML. New imports start paused. Open selected work in Pi, resume saved sessions, and review Inbox reports alongside the queue. Activity, job history and Quick find make it easier to trace a run."
   },
   "private": true,
   "license": "Apache-2.0",
@@ -21,7 +21,8 @@
     "check": "npm run typecheck && npm test && npm --prefix ui run lint && npm --prefix ui test && npm run build"
   },
   "dependencies": {
-    "croner": "^11.0.0"
+    "croner": "^11.0.0",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@types/node": "^24.10.1",

@@ -490,6 +490,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
   setWaitingAgent(runId: number, explicitAgent: string | null): Run | null {
     const run = this.store.getRun(runId);
     if (run?.status !== "awaiting_approval") return null;
+    this.store.assertCanStart(run.itemId);
     this.store.assertIndependent(run.itemId);
     const job = this.store.getJob(run.jobId);
     if (!job || job.kind === "command" || run.mode === "command") {
@@ -873,6 +874,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     const run = this.store.getRun(runId);
     if (!run) return null;
     if (run.status === "awaiting_approval") {
+      this.store.assertCanStart(run.itemId);
       this.store.assertIndependent(run.itemId);
       for (const sibling of this.store.itemRuns(run.itemId)) {
         if (sibling.mode === "propose" && (sibling.status === "queued" || sibling.status === "running")) {
@@ -896,6 +898,13 @@ export class Runner extends EventEmitter<RunnerEvents> {
   busyForUpdate(): boolean {
     return this.sweepingReleases || this.active.size + this.executions.size + this.watching.size + this.awaitingWake.size > 0 ||
       this.store.queuedRuns().length > 0;
+  }
+
+  /** Re-verification keeps the original finished run status while using its files. */
+  jobBusy(jobId: number): boolean {
+    // Normal runs are covered by ACTIVE_STATUSES. Their post-finish branch pruning
+    // can outlive the finished event, but no longer uses the job checkout.
+    return this.watching.has(jobId) || [...this.reverifying.keys()].some((id) => this.active.get(id)?.jobId === jobId);
   }
 
   isActive(runId: number): boolean {

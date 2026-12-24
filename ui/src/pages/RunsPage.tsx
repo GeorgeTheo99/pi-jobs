@@ -1,15 +1,16 @@
 import { History } from "lucide-react";
 import { useMemo } from "react";
 import { useSearchParams } from "react-router-dom";
+import { OpenInPi } from "@/components/OpenInPi";
 import { RunList } from "@/components/RunList";
 import { ErrorNote, PageHeader, Skeleton } from "@/components/ui";
-import { api, isActive, type Run } from "@/lib/api";
+import { api, type Run } from "@/lib/api";
 import { usePoll } from "@/lib/usePoll";
 
 const FILTERS: { id: string; label: string; match: (run: Run) => boolean }[] = [
   { id: "all", label: "All", match: () => true },
   { id: "approval", label: "Needs approval", match: (run) => run.status === "awaiting_approval" },
-  { id: "active", label: "Active", match: (run) => isActive(run.status) },
+  { id: "active", label: "Active", match: (run) => run.status === "queued" || run.status === "running" },
   { id: "changes", label: "With changes", match: (run) => (run.commits ?? 0) > 0 },
   { id: "failed", label: "Failed", match: (run) => run.status === "failed" || run.status === "timed_out" },
 ];
@@ -27,20 +28,20 @@ export function RunsPage() {
   return (
     <>
       <PageHeader
-        title="Runs"
-        meta="Every run, newest first, including retries and follow-ups. The Inbox groups them by item."
-        actions={
-          <div role="radiogroup" aria-label="Filter runs" className="segmented max-w-full flex-nowrap overflow-x-auto">
+        title="Activity"
+        actions={(filter === "all" || !!visible?.length) && <OpenInPi scope="activity"
+          runIds={visible?.length && filter !== "all" ? visible.map(({ id }) => id) : undefined}
+          title={visible?.length && filter !== "all" ? `${visible.length} ${visible.length === 1 ? "run" : "runs"} · ${FILTERS.find((f) => f.id === filter)?.label}` : "Activity"} />}
+      />
+      <div className="grid min-w-0 gap-4">
+          <div role="group" aria-label="Filter runs" className="segmented max-w-full flex-wrap justify-self-start">
             {FILTERS.map((f) => (
-              <button key={f.id} type="button" role="radio" aria-checked={filter === f.id} onClick={() => setFilter(f.id)}>
-                {f.label}
+              <button key={f.id} type="button" aria-pressed={filter === f.id} onClick={() => setFilter(f.id)}>
+                {f.label}{runs.data && <span className="ml-1 tabular-nums opacity-80">{runs.data.filter(f.match).length}</span>}
               </button>
             ))}
           </div>
-        }
-      />
-      <div className="grid gap-3">
-        <ErrorNote error={runs.error} />
+        <ErrorNote error={runs.error ?? jobs.error} />
         {visible === null ? (
           <Skeleton rows={5} />
         ) : visible.length === 0 ? (

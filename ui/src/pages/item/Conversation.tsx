@@ -2,7 +2,7 @@ import { MessageSquare, Rocket } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { LiveActivity } from "@/components/LiveActivity";
-import { Markdown } from "@/components/Markdown";
+import { Markdown, type MarkdownFileNav } from "@/components/Markdown";
 import { StatusPill } from "@/components/ui";
 import { isActive, isReleaseMode, type Run, type Verdict } from "@/lib/api";
 import { dateTime, queuedBehind, relativeTime, runDelaySummary, runDuration } from "@/lib/format";
@@ -62,7 +62,17 @@ function queuedMessage(run: Run, now: number): string {
   return queuedBehind(run) ?? "Queued for an available runner slot.";
 }
 
-export function Turn({ run, selected, latest }: { run: Run; selected: boolean; latest: boolean }) {
+export function Turn({
+  run,
+  selected,
+  latest,
+  fileNav,
+}: {
+  run: Run;
+  selected: boolean;
+  latest: boolean;
+  fileNav?: MarkdownFileNav;
+}) {
   const now = useNow(1000);
   const active = isActive(run.status);
   const { report } = splitReply(run.summary ?? "");
@@ -99,7 +109,9 @@ export function Turn({ run, selected, latest }: { run: Run; selected: boolean; l
             Run #{run.id}
           </Link>
           <RunPill run={run} />
-          <span>Agent</span>
+          <span className="chip" title="Written by the agent; compare with Executed checks and Changed files below">
+            Agent-reported
+          </span>
           {run.startedAt && <span className={dur.slept ? "text-amber" : undefined}>{dur.text}</span>}
           {(run.commits ?? 0) > 0 && (
             <span className="text-bone">
@@ -120,7 +132,7 @@ export function Turn({ run, selected, latest }: { run: Run; selected: boolean; l
             {report && (
               <div className="grid gap-1.5 border-t border-steel/30 pt-3">
                 <span className="section-label">Agent report</span>
-                <Markdown text={report} />
+                <Markdown text={report} fileNav={fileNav} />
               </div>
             )}
             {!selected && (
@@ -135,7 +147,7 @@ export function Turn({ run, selected, latest }: { run: Run; selected: boolean; l
               <p className="text-[14px] text-red">{run.failureSummary ?? run.error}</p>
             )}
             <div className={expanded ? "" : "turn-collapsed"}>
-              <Markdown text={report} />
+              <Markdown text={report} fileNav={fileNav} />
             </div>
           </>
         ) : run.failureSummary ?? run.error ? (

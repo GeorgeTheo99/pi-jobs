@@ -1,5 +1,5 @@
 import { HttpError, intParam, readJson } from "../http.ts";
-import { HandoffError } from "../handoff.ts";
+import { HandoffError, MANAGE_PAGES } from "../handoff.ts";
 import type { AppContext, Route } from "./context.ts";
 
 function parseHandoffBody(body: Record<string, unknown>) {
@@ -22,7 +22,8 @@ function parseHandoffBody(body: Record<string, unknown>) {
   return { prompt, note, agent, tmuxSession };
 }
 
-function selectionIds(value: unknown): number[] {
+function selectionIds(value: unknown, optional = false): number[] {
+  if (optional && value === undefined) return [];
   if (!Array.isArray(value) || !value.length || value.length > 500 ||
       !value.every((id) => Number.isSafeInteger(id) && id > 0) || new Set(value).size !== value.length) {
     throw new HttpError(400, "Select 1 to 500 distinct items");
@@ -64,6 +65,23 @@ export function handoffRoutes(ctx: AppContext): Route[] {
         const options = parseHandoffBody(body);
         if (preview) return handoffs.previewTriage(ids, options).catch(mapHandoffError);
         return handoffs.handoffTriage(ids, { ...options, requestedBy: ctx.sessions.get(req)?.name ?? null }).catch(mapHandoffError);
+      },
+    ],
+    [
+      "POST",
+      /^\/api\/handoffs\/manage(-prompt)?$/,
+      async (req, [preview]) => {
+        if (ctx.chatSessions.has(req) || !ctx.sessions.has(req)) throw new HttpError(403, "Open Pi directly outside Chat");
+        const body = await readJson(req);
+        if (typeof body.scope !== "string" || !Object.hasOwn(MANAGE_PAGES, body.scope)) {
+          throw new HttpError(400, "Choose Inbox, Jobs, Activity, Settings or Pi sessions");
+        }
+        const options = {
+          ...parseHandoffBody(body), scope: body.scope as keyof typeof MANAGE_PAGES,
+          jobIds: selectionIds(body.jobIds, true), runIds: selectionIds(body.runIds, true),
+          requestedBy: ctx.sessions.get(req)!.name,
+        };
+        return (preview ? handoffs.previewManage(options) : handoffs.handoffManage(options)).catch(mapHandoffError);
       },
     ],
     [
@@ -126,11 +144,12 @@ export function handoffRoutes(ctx: AppContext): Route[] {
     ],
     [
       "POST",
-      /^\/api\/handoffs\/(\d+)\/focus$/,
-      async (_req, [id]) => {
+      /^\/api\/handoffs\/(\d+)\/(focus|resume)$/,
+      async (req, [id, action]) => {
+        if (action === "resume" && (ctx.chatSessions.has(req) || !ctx.sessions.has(req))) throw new HttpError(403, "Resume Pi directly outside Chat");
         const handoff = store.getHandoff(Number(id));
         if (!handoff) throw new HttpError(404, "Handoff not found");
-        return handoffs.focus(handoff).catch(mapHandoffError);
+        return (action === "resume" ? handoffs.resume(handoff) : handoffs.focus(handoff)).catch(mapHandoffError);
       },
     ],
   ];

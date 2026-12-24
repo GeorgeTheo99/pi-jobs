@@ -8,6 +8,20 @@ export function handoffStatus(handoff: Session): string {
   return handoff.sessionId ? "Live" : "Window open";
 }
 
+/** Turns raw tmux coordinates like "0:4" into a readable label ("tmux session 0, window 4"). */
+export function formatTmuxTarget(target: string | null | undefined): string {
+  const trimmed = target?.trim();
+  if (!trimmed) return "tmux session";
+  const match = /^([^:]+):([^.]+)(?:\.(.+))?$/.exec(trimmed);
+  if (!match) return `tmux ${trimmed}`;
+  const [, session, win, pane] = match;
+  return pane ? `tmux session ${session}, window ${win}, pane ${pane}` : `tmux session ${session}, window ${win}`;
+}
+
+export function canResume(handoff: Session & Pick<HandoffRecord, "returnedAt" | "resumeBlocked">): boolean {
+  return !!handoff.sessionId && !handoff.resumeBlocked && !handoff.returnedAt && (!handoff.alive || handoff.exitCode != null);
+}
+
 export function focusLabel(handoff: Session & Pick<HandoffRecord, "terminalUrl">): string {
   if (!handoff.terminalUrl) return "Focus in tmux";
   return handoff.exitCode == null && handoff.sessionId ? "Open Pi session" : "Open terminal";
@@ -19,6 +33,7 @@ export function focusLabel(handoff: Session & Pick<HandoffRecord, "terminalUrl">
  */
 export async function openHandoffSession(
   handoff: Pick<HandoffRecord, "id" | "terminalUrl" | "tmuxTarget" | "tmuxWindowName">,
+  resume = false,
 ): Promise<{ message: string | null }> {
   const url = handoff.terminalUrl;
   let popup: Window | null = null;
@@ -27,7 +42,8 @@ export async function openHandoffSession(
     if (popup) popup.opener = null;
   }
   try {
-    const focused = await api.focusHandoff(handoff.id);
+    const target = resume ? await api.resumeHandoff(handoff.id) : handoff;
+    const focused = await api.focusHandoff(target.id);
     const targetUrl = focused.terminalUrl ?? url;
     if (targetUrl) {
       if (popup) popup.location.href = targetUrl;

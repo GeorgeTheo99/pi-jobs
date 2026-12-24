@@ -12,7 +12,7 @@ export async function submitFeedback(ctx: AppContext, body: Record<string, unkno
   const message = typeof body.message === "string" ? body.message.trim() : "";
   if (!message || message.length > 4000) throw new HttpError(400, "Describe the issue in 1 to 4,000 characters");
   const { page, route } = body;
-  if (typeof page !== "string" || !/^\/(?:settings|jobs(?:\/(?:new|\d{1,16}))?|(?:runs|chats)(?:\/\d{1,16})?)?$/.test(page)) {
+  if (typeof page !== "string" || !/^\/(?:settings|sessions|jobs(?:\/(?:new|\d{1,16}))?|(?:runs|chats)(?:\/\d{1,16})?)?$/.test(page)) {
     throw new HttpError(400, "Choose a pi-jobs page without query parameters");
   }
   if (route !== "triage" && route !== "pi") throw new HttpError(400, "Choose triage or Pi");

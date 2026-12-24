@@ -80,13 +80,13 @@ export function AgentSelect({
     models.some((m) => `pi:${m.alias}` === selected);
 
   return (
-    <div className="grid gap-1">
+    <div className="grid min-w-0 max-w-full gap-1">
       <select
         id={id}
         aria-label={ariaLabel}
         aria-invalid={Boolean(error)}
         disabled={disabled}
-        className={className}
+        className={`min-w-0 max-w-full ${className}`}
         value={selected}
         onChange={(e) => onChange(e.target.value || null)}
       >

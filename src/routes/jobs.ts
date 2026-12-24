@@ -2,7 +2,8 @@ import { readFile, rm } from "node:fs/promises";
 import { privateDir, workspacePolicy } from "../workspace.ts";
 import { HttpError, bearerToken, newToken, prettyPayload, readBody, readJson, safeEqual } from "../http.ts";
 import { ACTIVE_STATUSES, type Job, type Run } from "../store.ts";
-import { agentError, normalizeFolder, validateJob } from "../validate.ts";
+import { agentError, checkJobUpdate, normalizeFolder, validateJob } from "../validate.ts";
+import { bulkJobRoutes, removeJobLogs } from "./bulk-jobs.ts";
 import type { AppContext, Route } from "./context.ts";
 
 const MAX_ORGANIZE_MOVES = 200;
@@ -12,20 +13,12 @@ export function jobRoutes(ctx: AppContext): Route[] {
   const update: Route[2] = async (req, [id]) => {
     const existing = findJob(id);
     const body = await readJson(req);
+    if (body.expectedUpdatedAt !== undefined && body.expectedUpdatedAt !== existing.updatedAt) {
+      throw new HttpError(409, "This job changed elsewhere. Reload its settings before saving.");
+    }
     const input = await validateJob(body, store.getSettings(), existing, runner.piModels);
     if (store.getJob(existing.id)?.updatedAt !== existing.updatedAt) throw new HttpError(409, "The job changed; reload it and retry");
-    const policy = workspacePolicy(store, existing.id);
-    if (policy.archived) throw new HttpError(409, "Clone this archived job to resume work");
-    if (policy.configured && input.repoPath !== existing.repoPath) {
-      throw new HttpError(409, "Clone without private history before moving this job to a different repository");
-    }
-    if (input.autoRelease && !existing.autoRelease && store.db.prepare(
-      "SELECT 1 FROM workspace_findings f JOIN runs r ON f.item_id=r.id WHERE r.job_id=?"
-    ).get(existing.id)) throw new HttpError(409, "Jobs linked to findings must keep manual release");
-    if (policy.enabled && (input.command !== existing.command || input.prompt !== existing.prompt) &&
-      (ctx.chatSessions.has(req) || body.reviewWorkspace !== true)) {
-      throw new HttpError(409, "Review this workspace before changing the task. Confirm with reviewWorkspace: true or clone the job.");
-    }
+    checkJobUpdate(store, existing, input, !ctx.chatSessions.has(req) && body.reviewWorkspace === true);
     const token =
       body.webhookEnabled === undefined
         ? existing.webhookToken
@@ -37,6 +30,7 @@ export function jobRoutes(ctx: AppContext): Route[] {
     return jobView(job);
   };
   return [
+    ...bulkJobRoutes(ctx),
     [
       "GET",
       /^\/api\/jobs$/,
@@ -101,6 +95,7 @@ export function jobRoutes(ctx: AppContext): Route[] {
           if (!store.getJob(jobId)) {
             throw new HttpError(404, `Job #${jobId} not found`);
           }
+          if (workspacePolicy(store, jobId).archived) throw new HttpError(409, "Archived jobs are read-only");
           const { folder, error: folderError } = normalizeFolder(rawFolder);
           if (folderError) {
             throw new HttpError(400, "Fix the highlighted fields", { [`moves.${i}.folder`]: folderError });
@@ -128,6 +123,12 @@ export function jobRoutes(ctx: AppContext): Route[] {
         const from = fromResult.folder!;
         const to = toResult.folder;
         if (from === to) return { changed: 0, jobs: [] };
+        if (body.expectedJobIds !== undefined) {
+          const actual = store.folderJobIds(from);
+          const expected = body.expectedJobIds;
+          if (!Array.isArray(expected) || expected.length !== actual.length || new Set(expected).size !== actual.length ||
+              actual.some((id) => !expected.includes(id))) throw new HttpError(409, "Folder contents changed. Review the jobs and try again.");
+        }
         const updated = store.renameFolder(from, to);
         if (updated.length === 0) throw new HttpError(404, `No jobs are in folder "${from}"`);
         const latest = store.latestRuns();
@@ -186,20 +187,19 @@ export function jobRoutes(ctx: AppContext): Route[] {
         if (hasWorkspace && (url.searchParams.get("workspace") !== "delete" || !ctx.sessions.get(req)?.id)) {
           throw new HttpError(409, "Confirm deletion of this job, its private workspace, reports and evidence in Jobs");
         }
-        if (store.countRuns(job.id, ACTIVE_STATUSES) > 0) {
+        if (runner.jobBusy(job.id) || store.countRuns(job.id, ACTIVE_STATUSES) > 0) {
           throw new HttpError(409, "Cancel or dismiss this job's waiting, queued and running runs before deleting it");
         }
         const runIds = store.runIdsForJob(job.id);
-        scheduler.remove(job.id);
-        await runner.cleanupJobWorktrees(job);
-        if (store.countRuns(job.id, ACTIVE_STATUSES)) throw new HttpError(409, "The job started a new run");
+        for (const item of store.db.prepare("SELECT DISTINCT item_id FROM runs WHERE job_id=?").iterate(job.id)) store.assertCanStart(Number(item.item_id));
         const dirs = hasWorkspace ? ["workspaces", "workspace-reports"].map((root) =>
           privateDir(ctx.config.stateDir, [root, String(job.id)], false)) : [];
         store.deleteJob(job.id);
+        scheduler.remove(job.id);
         await Promise.all([
+          runner.cleanupJobWorktrees(job),
           ...dirs.map((dir) => rm(dir, { recursive: true, force: true })),
-          rm(runner.watchLogPath(job.id), { force: true }),
-          ...runIds.flatMap((runId) => [rm(runner.logPath(runId), { force: true }), rm(runner.logPath(runId).replace(/\.log$/, ".payload"), { force: true })]),
+          removeJobLogs(runner, job.id, runIds),
         ]);
         return { ok: true };
       },

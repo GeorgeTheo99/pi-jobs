@@ -4,6 +4,7 @@ import { Layout } from "@/components/Layout";
 import { ApiError, api, type ChatWithTurns } from "@/lib/api";
 import { resetChatStateForTests, setChatScroll } from "@/lib/chatState";
 import { ChatPage, ChatsPage } from "./ChatPage";
+import { SessionsPage } from "./SessionsPage";
 
 const sampleChat = (overrides: Partial<ChatWithTurns> = {}): ChatWithTurns => ({
   id: 7,
@@ -43,6 +44,7 @@ function renderApp(initialEntries: string[]) {
         element: <Layout />,
         children: [
           { path: "/", element: <div>Inbox view</div> },
+          { path: "/sessions", element: <SessionsPage /> },
           { path: "/chats", element: <ChatsPage /> },
           { path: "/chats/:id", element: <ChatPage /> },
           { path: "/jobs", element: <div>Jobs view</div> },
@@ -68,6 +70,7 @@ beforeEach(() => {
   });
   vi.spyOn(api, "items").mockResolvedValue([]);
   vi.spyOn(api, "chats").mockResolvedValue([]);
+  vi.spyOn(api, "handoffs").mockResolvedValue([]);
   vi.spyOn(api, "settings").mockResolvedValue({
     defaultAgent: "pi",
     agents: { pi: { command: "pi -p {prompt}" } },
@@ -86,7 +89,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-test("leaving a chat to another tab and clicking Chat returns to the same chat, scroll position, and draft without a skeleton flash", async () => {
+test("Sessions resumes the last chat with its scroll position and draft without a skeleton flash", async () => {
   const scrollTo = vi.fn();
   Object.defineProperty(window, "scrollTo", { value: scrollTo, writable: true });
 
@@ -106,7 +109,7 @@ test("leaving a chat to another tab and clicking Chat returns to the same chat, 
   await screen.findByText("Inbox view");
   expect(router.state.location.pathname).toBe("/");
 
-  // Return via the Chat nav link: should land straight back on /chats/7, immediately from cache.
+  // The Sessions page offers an explicit shortcut to the last chat.
   scrollTo.mockClear();
   let resolveSlowFetch!: (chat: ChatWithTurns) => void;
   vi.spyOn(api, "chat").mockImplementationOnce(
@@ -116,7 +119,8 @@ test("leaving a chat to another tab and clicking Chat returns to the same chat, 
       }),
   );
 
-  fireEvent.click(screen.getAllByRole("link", { name: /^Chat$/ })[0]!);
+  fireEvent.click(screen.getAllByRole("link", { name: "Sessions" })[0]!);
+  fireEvent.click(await screen.findByRole("link", { name: "Resume chat" }));
   expect(router.state.location.pathname).toBe("/chats/7");
   // Cached content is visible immediately (no skeleton flash) and draft is preserved.
   expect(screen.getByText("Job 12 only removes the old route.")).toBeTruthy();
@@ -127,7 +131,7 @@ test("leaving a chat to another tab and clicking Chat returns to the same chat, 
   await waitFor(() => expect(api.chat).toHaveBeenCalled());
 });
 
-test("clicking All chats clears the remembered chat so returning to Chat opens the list", async () => {
+test("clicking All chats clears the remembered chat in Sessions", async () => {
   const { router } = renderApp(["/chats/7"]);
   await screen.findByText("Job 12 only removes the old route.");
 
@@ -137,7 +141,10 @@ test("clicking All chats clears the remembered chat so returning to Chat opens t
   fireEvent.click(screen.getAllByRole("link", { name: /Inbox/ })[0]!);
   await screen.findByText("Inbox view");
 
-  fireEvent.click(screen.getAllByRole("link", { name: /^Chat$/ })[0]!);
+  fireEvent.click(screen.getAllByRole("link", { name: "Sessions" })[0]!);
+  await screen.findByRole("link", { name: "New chat" });
+  expect(screen.queryByRole("link", { name: "Resume chat" })).toBeNull();
+  fireEvent.click(screen.getByRole("link", { name: "New chat" }));
   await waitFor(() => expect(router.state.location.pathname).toBe("/chats"));
 });
 

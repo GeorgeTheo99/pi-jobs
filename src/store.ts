@@ -264,10 +264,10 @@ export interface RelatedChat {
 
 export type HandoffKind = "item" | "job";
 
-/** A bespoke interactive Pi session launched in tmux from a pi-jobs item or job. */
+/** An interactive Pi session link. Global management sessions have no job. */
 export interface Handoff {
   id: number;
-  jobId: number;
+  jobId: number | null;
   itemId: number | null;
   runId: number | null;
   kind: HandoffKind;
@@ -277,6 +277,7 @@ export interface Handoff {
   worktree: string | null;
   handoffFile: string;
   returnedAt: string | null;
+  resumeBlocked?: boolean;
   sessionId: string | null;
   tmuxSession: string;
   tmuxWindowId: string;
@@ -466,7 +467,7 @@ CREATE TABLE IF NOT EXISTS watch_runs (
 CREATE INDEX IF NOT EXISTS watch_runs_by_job ON watch_runs(job_id, id DESC);
 CREATE TABLE IF NOT EXISTS handoffs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+  job_id INTEGER REFERENCES jobs(id) ON DELETE CASCADE,
   item_id INTEGER,
   run_id INTEGER REFERENCES runs(id) ON DELETE SET NULL,
   kind TEXT NOT NULL,
@@ -519,6 +520,7 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ["runs", "session_id", "TEXT"],
   ["handoffs", "session_id", "TEXT"],
   ["handoffs", "returned_at", "TEXT"],
+  ["handoffs", "resume_blocked", "INTEGER NOT NULL DEFAULT 0"],
   ["jobs", "ship_command", "TEXT"],
   ["jobs", "release_instructions", "TEXT"],
   ["jobs", "auto_release", "INTEGER NOT NULL DEFAULT 0"],
@@ -717,7 +719,7 @@ function toHandoff(row: Row): Handoff {
   const num = (v: SQLInputValue | undefined) => (v == null ? null : Number(v));
   return {
     id: Number(row.id),
-    jobId: Number(row.job_id),
+    jobId: num(row.job_id),
     itemId: num(row.item_id),
     runId: num(row.run_id),
     kind: row.kind === "job" ? "job" : "item",
@@ -727,6 +729,7 @@ function toHandoff(row: Row): Handoff {
     worktree: (row.worktree as string | null) ?? null,
     handoffFile: String(row.handoff_file),
     returnedAt: (row.returned_at as string | null) ?? null,
+    ...(row.resume_blocked ? { resumeBlocked: true } : {}),
     sessionId: (row.session_id as string | null) ?? null,
     tmuxSession: String(row.tmux_session),
     tmuxWindowId: String(row.tmux_window_id),
@@ -841,6 +844,17 @@ export class Store {
           if (table === "chat_turns" && column === "session_id") addedTurnSessionId = true;
         }
       }
+      // Replace only the column: rebuilding handoffs would cascade-delete its reports.
+      if (this.db.prepare(`SELECT 1 FROM pragma_table_info('handoffs') WHERE name = 'job_id' AND "notnull"`).get()) {
+        this.db.exec(`
+          ALTER TABLE handoffs ADD COLUMN linked_job INTEGER REFERENCES jobs(id) ON DELETE CASCADE;
+          UPDATE handoffs SET linked_job = job_id;
+          DROP INDEX handoffs_by_job;
+          ALTER TABLE handoffs DROP COLUMN job_id;
+          ALTER TABLE handoffs RENAME COLUMN linked_job TO job_id;
+          CREATE INDEX handoffs_by_job ON handoffs(job_id, id DESC);
+        `);
+      }
       this.backfillItems();
       if (addedTurnSessionId) this.backfillChatTurnSessions();
       this.db.exec(`
@@ -853,6 +867,26 @@ export class Store {
     });
     // After the columns exist: databases from before items get item_id from ALTER TABLE above.
     this.db.exec("CREATE INDEX IF NOT EXISTS runs_by_item ON runs(item_id, id)");
+    // A shared transcript covers every original item. Losing or returning one link
+    // invalidates resume for the conversation, not ownership of other open items.
+    this.db.exec(`
+      CREATE INDEX IF NOT EXISTS handoffs_by_session ON handoffs(session_id);
+      CREATE TRIGGER IF NOT EXISTS handoff_link_deleted AFTER DELETE ON handoffs
+        WHEN OLD.session_id IS NOT NULL BEGIN
+        UPDATE handoffs SET resume_blocked=1 WHERE session_id=OLD.session_id;
+      END;
+      CREATE TRIGGER IF NOT EXISTS handoff_link_returned AFTER UPDATE OF returned_at ON handoffs
+        WHEN NEW.returned_at IS NOT NULL AND NEW.session_id IS NOT NULL BEGIN
+        UPDATE handoffs SET resume_blocked=1 WHERE session_id=NEW.session_id;
+      END;
+      UPDATE handoffs AS old SET returned_at=(
+        SELECT newer.created_at FROM handoffs newer WHERE newer.item_id=old.item_id AND newer.id>old.id ORDER BY newer.id LIMIT 1
+      ) WHERE old.returned_at IS NULL AND old.item_id IS NOT NULL AND EXISTS (
+        SELECT 1 FROM handoffs newer WHERE newer.item_id=old.item_id AND newer.id>old.id
+      );
+      UPDATE handoffs SET resume_blocked=1 WHERE resume_blocked=0 AND session_id IN
+        (SELECT session_id FROM handoffs WHERE returned_at IS NOT NULL);
+    `);
     this.db.exec("CREATE INDEX IF NOT EXISTS release_candidates ON runs(id) WHERE mode = 'release' AND closed_at IS NULL AND (status = 'failed' OR still_to_ship IS NOT NULL)");
   }
 
@@ -1040,29 +1074,24 @@ export class Store {
     const ts = now();
     const changedIds: number[] = [];
     this.transaction(() => {
-      const update = this.db.prepare("UPDATE jobs SET folder = ?, updated_at = ? WHERE id = ?");
+      const update = this.db.prepare("UPDATE jobs SET folder = ?, updated_at = ? WHERE id = ? AND NOT EXISTS (SELECT 1 FROM workspaces WHERE job_id = jobs.id AND archived = 1)");
       for (const { jobId, folder } of moves) {
         const job = this.getJob(jobId);
         if (!job || job.folder === folder) continue;
-        update.run(folder, ts, jobId);
-        changedIds.push(jobId);
+        if (update.run(folder, ts, jobId).changes) changedIds.push(jobId);
       }
     });
     return changedIds.map((id) => this.getJob(id)!);
   }
 
-  /** Renames, merges, or removes (`to = null`) a folder across all its jobs in one transaction. */
+  folderJobIds(from: string): number[] {
+    return this.db.prepare(`SELECT id FROM jobs WHERE folder=? AND NOT EXISTS (
+      SELECT 1 FROM workspaces WHERE job_id=jobs.id AND archived=1
+    ) ORDER BY name COLLATE NOCASE, id`).all(from).map((row) => Number(row.id));
+  }
+
   renameFolder(from: string, to: string | null): Job[] {
-    const ts = now();
-    const ids = this.db
-      .prepare("SELECT id FROM jobs WHERE folder = ? ORDER BY name COLLATE NOCASE, id")
-      .all(from)
-      .map((r) => Number((r as { id: number }).id));
-    if (ids.length === 0 || from === to) return [];
-    this.transaction(() => {
-      this.db.prepare("UPDATE jobs SET folder = ?, updated_at = ? WHERE folder = ?").run(to, ts, from);
-    });
-    return ids.map((id) => this.getJob(id)!);
+    return this.organizeJobs(this.folderJobIds(from).map((jobId) => ({ jobId, folder: to })));
   }
 
   getJob(id: number): Job | null {
@@ -1783,8 +1812,12 @@ export class Store {
     }
   }
 
+  itemHeldByPi(itemId: number): boolean {
+    return this.launchingHandoffs.has(itemId) || this.handoffsForItem(itemId, 1)[0]?.returnedAt === null;
+  }
+
   assertCanStart(itemId: number): void {
-    if (this.launchingHandoffs.has(itemId) || this.handoffsForItem(itemId, 1)[0]?.returnedAt === null) {
+    if (this.itemHeldByPi(itemId)) {
       throw new ItemHandedOffError(`Item #${itemId} is with Pi. Return it to pi-jobs before starting work.`);
     }
   }
@@ -1847,6 +1880,8 @@ export class Store {
   }
 
   createHandoff(input: HandoffInput): Handoff {
+    // Supersede prior owners only once a new window has opened.
+    if (input.itemId !== null) this.returnItem(input.itemId, now());
     const result = this.db
       .prepare(
         `INSERT INTO handoffs (
@@ -1897,6 +1932,16 @@ export class Store {
       .prepare(`SELECT * FROM handoffs ${where} ORDER BY id DESC LIMIT ?`)
       .all(...values, limit)
       .map((r) => toHandoff(r as Row));
+  }
+
+  handoffsForSession(sessionId: string): Handoff[] {
+    return this.db.prepare("SELECT * FROM handoffs WHERE session_id = ?").all(sessionId).map((r) => toHandoff(r as Row));
+  }
+
+  /** A resume moves every link to the same new window, never creating or renewing ownership. */
+  moveHandoffWindow(sessionId: string, window: Pick<Handoff, "tmuxSession" | "tmuxWindowId" | "tmuxTarget" | "tmuxWindowName">): void {
+    this.db.prepare(`UPDATE handoffs SET tmux_session = ?, tmux_window_id = ?, tmux_target = ?, tmux_window_name = ?
+      WHERE session_id = ?`).run(window.tmuxSession, window.tmuxWindowId, window.tmuxTarget, window.tmuxWindowName, sessionId);
   }
 
   handoffsForItem(itemId: number, limit = 10): Handoff[] {

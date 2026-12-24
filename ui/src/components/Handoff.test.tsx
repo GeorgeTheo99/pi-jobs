@@ -94,6 +94,24 @@ test("HandoffDialog explains approval before launching an editable item handoff"
   expect(screen.getByRole("button", { name: "Open Pi session" })).toBeTruthy();
 });
 
+test("an edited management briefing keeps its original selection across polling and never reserves an item", async () => {
+  mockAgents();
+  const preview = vi.spyOn(api, "managePrompt").mockResolvedValue({ ...samplePreview, kind: "manage" });
+  const start = vi.spyOn(api, "manageHandoff").mockResolvedValue({ ...sampleHandoff, kind: "job", runId: null, itemId: null });
+  const renderDialog = (ids: number[]) => <MemoryRouter><HandoffDialog
+    target={{ kind: "manage", title: "Jobs", context: { scope: "jobs", jobIds: ids } }} onClose={() => {}} />
+  </MemoryRouter>;
+  const { rerender } = render(renderDialog([3, 5]));
+  fireEvent.change(await screen.findByLabelText("What should Pi look into?"), { target: { value: "Check schedules" } });
+  fireEvent.change(screen.getByLabelText("Prompt for agent"), { target: { value: "Only these jobs." } });
+  rerender(renderDialog([4]));
+  expect(preview).toHaveBeenCalledTimes(1);
+  expect(start).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Open Pi session" }));
+  await waitFor(() => expect(start).toHaveBeenCalledWith({ scope: "jobs", jobIds: [3, 5] },
+    { prompt: "Only these jobs.\n\nOwner request:\nCheck schedules" }));
+});
+
 test("a selection shares a Pi session but keeps approval and return per item", async () => {
   mockAgents();
   vi.spyOn(api, "triageHandoffPrompt").mockResolvedValue({ ...samplePreview, kind: "triage" });
@@ -116,7 +134,7 @@ test("return warns that work must stop first and cancel leaves ownership with Pi
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
   const giveBack = vi.spyOn(api, "returnHandoffs");
   render(<HandoffBanner handoffs={[sampleHandoff]} onReturned={() => {}} />);
-  fireEvent.click(screen.getByRole("button", { name: "Return to pi-jobs" }));
+  fireEvent.click(screen.getByRole("button", { name: "Return item to Inbox" }));
   expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Save the outcome and stop Pi work"));
   expect(giveBack).not.toHaveBeenCalled();
 });
@@ -132,7 +150,8 @@ test("HandoffBanner marks an item as handed to Pi session and focuses the tmux w
     </MemoryRouter>,
   );
 
-  expect(screen.getByRole("region", { name: "With Pi" })).toBeTruthy();
+  expect(screen.getByRole("region", { name: "Held by interactive Pi" })).toBeTruthy();
+  expect(screen.getByText(/tmux session 0, window 5/)).toBeTruthy();
   expect(screen.getByText("pj-51-triage")).toBeTruthy();
   expect(screen.getByText("Live")).toBeTruthy();
   fireEvent.click(screen.getByText("Session details"));
@@ -151,6 +170,7 @@ test("a shell after Pi exits is not a live session and the conversation can be r
   const exited = { ...sampleHandoff, exitCode: 7 };
   render(<HandoffBanner handoffs={[exited]} />);
   expect(screen.getByText("Pi exited (7)")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Resume in Pi" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Open terminal" })).toBeTruthy();
   fireEvent.click(screen.getByText("Session details"));
   expect(screen.getByText(exited.resumeCommand!)).toBeTruthy();

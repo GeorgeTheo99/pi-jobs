@@ -70,11 +70,11 @@ export function RunDetails({ run, job, handoff = null }: { run: Run; job: Job | 
     ]);
   }
   return (
-    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-5 gap-y-1.5 text-[12.5px]">
+    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-5 gap-y-2 text-[13px]">
       {rows.map(([label, value]) => (
         <div key={label} className="contents">
           <dt className="text-fog">{label}</dt>
-          <dd className="min-w-0 truncate text-bone">{value}</dd>
+          <dd className="min-w-0 break-words text-bone">{value}</dd>
         </div>
       ))}
     </dl>

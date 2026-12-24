@@ -1,10 +1,10 @@
 import { isActive, type Job } from "@/lib/api";
 
-export type JobStatusFilter = "all" | "enabled" | "paused" | "attention" | "active";
+export type JobStatusFilter = "all" | "enabled" | "paused" | "attention" | "active" | "archived";
 export type JobKindFilter = "all" | "agent" | "command";
 export type JobSortOrder = "name" | "name_desc" | "attention" | "last_run" | "next_run" | "updated";
 
-export const VALID_STATUS_FILTERS: readonly JobStatusFilter[] = ["all", "enabled", "paused", "attention", "active"];
+export const VALID_STATUS_FILTERS: readonly JobStatusFilter[] = ["all", "enabled", "paused", "attention", "active", "archived"];
 export const VALID_KIND_FILTERS: readonly JobKindFilter[] = ["all", "agent", "command"];
 export const VALID_SORT_ORDERS: readonly JobSortOrder[] = ["name", "name_desc", "attention", "last_run", "next_run", "updated"];
 
@@ -88,6 +88,7 @@ export function filterJobs(jobs: Job[], filters: JobFilters): Job[] {
     .filter(Boolean);
 
   return jobs.filter((job) => {
+    if (Boolean(job.archived) !== (filters.status === "archived")) return false;
     if (filters.status === "enabled" && !job.enabled) return false;
     if (filters.status === "paused" && job.enabled) return false;
     if (filters.status === "attention" && !needsAttention(job)) return false;

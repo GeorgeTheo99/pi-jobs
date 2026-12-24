@@ -9,7 +9,7 @@ export function Feedback({ onClose }: { onClose: () => void }) {
   const { pathname } = useLocation();
   // Never attach the URL, query string, hash, page contents or arbitrary unmatched paths.
   const path = pathname.replace(/\/+$/, "") || "/";
-  const page = /^\/(?:settings|jobs(?:\/(?:new|\d+))?|(?:runs|chats)(?:\/\d+)?)?$/.test(path) ? path : "/";
+  const page = /^\/(?:settings|sessions|jobs(?:\/(?:new|\d+))?|(?:runs|chats)(?:\/\d+)?)?$/.test(path) ? path : "/";
   const dialog = useRef<HTMLDialogElement>(null);
   const [message, setMessage] = useState("");
   const [sending, setSending] = useState<"triage" | "pi" | null>(null);

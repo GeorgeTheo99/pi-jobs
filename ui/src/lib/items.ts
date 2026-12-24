@@ -123,6 +123,7 @@ export function latestProposal(item: Item): Run | null {
 
 /** Close does something for this item: it has finished, and didn't end with a release (whose outcome closing wouldn't settle). */
 export function canClose(item: Item): boolean {
+  if (item.latestHandoff && !item.latestHandoff.returnedAt) return false;
   if (item.batch && (item.batch.id === item.id || item.batch.outcome !== "split")) return false;
   return item.state !== "approval" && item.state !== "running" && !isReleaseMode(item.latestWork.mode);
 }

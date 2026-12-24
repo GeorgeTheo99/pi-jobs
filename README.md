@@ -170,13 +170,71 @@ Existing jobs keep their current execution behaviour until reviewed. See
 [Workspace operation and producer contract](docs/workspaces.md) before enabling
 this on a job, especially one with automatic releases.
 
+## Managing jobs
+
+**Inbox** is for decisions. On a wide screen, use the arrow keys to move between reports,
+Enter to focus the detail and Escape to return to the list. Use the checkboxes to act on a group.
+**Activity** shows individual runs, including retries. **Sessions** lists Pi windows alongside
+in-app chats and shows which items Pi owns. Use **Quick find** (⌘K or Ctrl+K) to open a job or page.
+
+On **Jobs**, select a row, a folder or all matching jobs. A filter doesn't silently clear your
+selection: **Exclude N hidden** drops the jobs outside the current results. Select **Run**,
+**Pause**, **Resume**, **Edit**, **Move**, **Export**, or **More → Archive / Delete**. Changes
+are previewed per job before applying. Check commands, triggers and release policy: manual
+runs can bypass start approval and a job with automatic release can deploy. Payload and watch
+jobs must be run individually. Archiving stops triggers and keeps history; use the Archived
+filter and clone a job from Workspace to resume it. Deletion removes history; jobs with Pi
+session history or private workspaces cannot be deleted in bulk.
+
+### Import and export
+
+**Export all** downloads versioned JSON. **Import** accepts a dropped file or pasted JSON/YAML,
+either an array of definitions or a document like this (use paths on the server):
+
+```yaml
+schemaVersion: 1
+jobs:
+  - name: Check working tree
+    kind: command
+    repoPath: /path/to/checkout
+    command: git status --short
+    schedule: "0 8 * * *"
+```
+
+New jobs start paused. By default, existing jobs with the same name and repository are
+skipped. Opt in to updating them to review differences; existing enabled states and webhooks
+are retained. Duplicate or ambiguous matches block the batch. Exports contain definitions,
+not stored webhook tokens, private workspaces, run history or chats. Commands and instructions
+are included verbatim: keep files private, don't put credentials in definitions, and review
+any imported code before enabling it. Limits: 200 jobs, 8 MiB per request, 256 KiB per job.
+
+The CLI, web app and interactive Pi tools use the same server endpoints. For example:
+
+```sh
+pi-jobs jobs export --file jobs.json            # creates a new, private file
+pi-jobs jobs bulk --file jobs.json              # preview, no writes
+pi-jobs jobs bulk --file jobs.json --update-existing
+# After reviewing that last preview, repeat with its revision:
+pi-jobs jobs bulk --file jobs.json --update-existing --revision <revision>
+```
+
+Use `pi-jobs jobs export 3 4 --file selected.json` for a subset. For an edit, supply a file
+such as `{"action":"edit","jobIds":[3,4],"changes":{"enabled":false}}`. Other actions are
+`run`, `archive` and `delete` with explicit IDs. The API accepts `POST /api/jobs/export` with
+optional `jobIds`, or `POST /api/jobs/bulk` with one of those requests or
+`{action:"import",jobs:[...],updateExisting:false}`. Review all rows and warnings, then
+submit the same body with the returned `revision` using the same API client. A changed
+request or stale preview returns 409; preview again. Validation errors prevent writes.
+Check individual results for cleanup or scheduler errors after a successful database commit.
+In interactive Pi, use `jobs_export`, `jobs_bulk` to preview and `jobs_apply` to confirm.
+
 ## Job descriptions and history
 
 Use **Description** when creating or editing a job to explain what it does and why. This
 optional, searchable text (up to 1,000 characters) is separate from the agent instructions
 or command. Update it with `pi-jobs job update <id> --description "…"` or the API's
 `description` field. Open a job to see its saved schedule, approval and release behavior,
-read its configuration and browse past tasks without entering **Edit job**.
+read its configuration and see recent tasks. **History** shows prior tasks and Pi sessions without entering **Edit job**.
 
 ## Triggers
 
@@ -329,7 +387,7 @@ deployment or verification didn't finish.
 
 ### Chat
 
-**Chat** manages pi-jobs by asking, from any browser: "set up a nightly job that checks
+**Sessions → New chat** manages pi-jobs by asking, from any browser: "set up a nightly job that checks
 model-gateway for new models", "why did run #41 fail?", "pause the triage jobs", "approve what's
 waiting", "switch Claude Code's command to my config directory". **New chat** on a job or run opens a conversation about that job or item.
 **Related chats** reopens existing conversations beside the page, or over it on small screens.
@@ -340,7 +398,7 @@ proposal, retry, follow-up or release came from. A session started by an applied
 card links back to its parent chat. A linked chat can describe a repository fix without changing
 the run's status or counting as a verified release.
 
-- **Full `pi-jobs` CLI access + action cards.** Turn 1 sends a compact index of pi-jobs (settings, non-focused jobs without their full prompt text, recent runs, the focused job, item or selected Inbox items in full, and for an Inbox chat up to 100 waiting items), and resumed Pi turns send only the delta of changes since the previous turn. Every chat session has `pi-jobs` on `PATH` (and `$PI_JOBS_CLI`) authenticated with an ephemeral per-turn credential — never exposing permanent API tokens or webhook secrets — so the agent can run `pi-jobs doctor`, `pi-jobs job preflight <id>`, `pi-jobs job get/update/run/watch`, `pi-jobs items`, `pi-jobs item batch/close`, `pi-jobs run get/follow-up/approve/propose/reverify`, and can also propose changes at the end of its reply as cards for you to **Apply** (`batch_items`, `approve_run`, `propose_run`, `follow_up`, `close_items`, etc.). Read-only **Triage** turns enforce read-only CLI queries and propose action cards; unattended job runs keep `pi-jobs` CLI strictly read-only.
+- **Scoped `pi-jobs` CLI access + action cards.** Turn 1 sends a compact index of pi-jobs (settings, non-focused jobs without their full prompt text, recent runs, the focused job, item or selected Inbox items in full, and for an Inbox chat up to 100 waiting items), and resumed Pi turns send only the delta of changes since the previous turn. Every chat session has `pi-jobs` on `PATH` (and `$PI_JOBS_CLI`) authenticated with an ephemeral per-turn credential — never exposing permanent API tokens or webhook secrets — so the agent can run `pi-jobs doctor`, `pi-jobs job preflight <id>`, `pi-jobs job get/update/run/watch`, `pi-jobs items`, `pi-jobs item batch/close`, `pi-jobs run get/follow-up/approve/propose/reverify`, and can also propose changes at the end of its reply as cards for you to **Apply** (`batch_items`, `approve_run`, `propose_run`, `follow_up`, `close_items`, etc.). Read-only **Triage** turns enforce read-only CLI queries and propose action cards; unattended job runs keep `pi-jobs` CLI strictly read-only.
 - **Cards are API calls.** Applying a card makes the same request as the matching button, with the
   same validation (field limits and rules are checked when the card is planned too): create, change, organize into folders (`organize_jobs`, `rename_folder`), pause or delete a job, Run now, check a watch, send a
   message on an item, approve, dismiss, cancel, release, re-verify a partial release, close (one item, or many with one card that lists them) or mark replied, change Settings
@@ -389,7 +447,28 @@ The authenticated endpoint is `POST /api/feedback` with `message` (up to 4,000 c
 
 ### Prompt for agent & Pi session handoff
 
-**Continue in Pi** on an item or the job handoff button generates a self-contained
+**Open in Pi** on the Inbox, Jobs, Activity, Sessions or Settings page opens a management
+briefing. You can provide instructions, review the generated context and select the Pi model.
+A job selection or filtered activity list scopes the briefing, not the shell's permissions.
+Management sessions do not reserve work or approve any action. **Open in Pi** on a specific
+item (or selected Inbox items) instead hands ownership to Pi. A single job page opens the
+job's directory, without taking ownership of its items.
+
+**Sessions** groups linked items by conversation. Focus a live window, or **Resume in Pi**
+to continue the same saved conversation in its original directory. Resume needs the same
+launcher profile and saved transcript; it never replays the original instructions or renews
+ownership. A shared session cannot be resumed after an item was returned, superseded, or
+removed. Finish or return any remaining items separately. A closed window is not a return.
+The CLI equivalents are `pi-jobs sessions`, `pi-jobs sessions focus|resume <handoffId>`
+and `pi-jobs sessions return <handoffId...>`. Use the numeric handoff ID, not a session UUID.
+`pi-jobs settings` shows the available agents and defaults without their launch commands.
+The interactive Pi tools cover job definitions, bulk operations, settings defaults, item
+decisions, run actions and handoffs. For workspaces, use `pi-jobs workspace get <jobId>`
+and pass the revision back to `workspace update` or `workspace clone`. See `pi-jobs --help`
+for reports, findings, pinning and one-off runs without memory. Private notepads and raw
+memory are not included in CLI workspace views. Use Settings for tokens and launcher commands.
+
+The item and job buttons generate a self-contained
 prompt with full context (job instructions, trigger payload fenced as data, run history, failure
 summary, branch/commits, log paths and `$PI_JOBS_CLI` commands):
 
@@ -430,6 +509,9 @@ summary, branch/commits, log paths and `$PI_JOBS_CLI` commands):
     Unfinished work stays open. Use pi-jobs review for batches and existing release attempts.
     Both commands use `POST /api/items/<itemId>/report` or `/resolve` with `sessionId` and `message`.
 
+For management, POST `scope` (inbox, jobs, activity, sessions or settings) and optional
+`jobIds` or `runIds` to `/api/handoffs/manage-prompt` for a preview, then
+`/api/handoffs/manage` to launch. `POST /api/handoffs/<id>/resume` reopens a session.
 The API: `GET /api/runs/<id>/handoff-prompt`, `POST /api/runs/<id>/handoff`,
 `GET /api/jobs/<id>/handoff-prompt`, `POST /api/jobs/<id>/handoff`, `GET /api/handoffs`, and
 `POST /api/handoffs/<id>/focus`. For selections, POST `runIds` (latest run per item) to
@@ -456,7 +538,7 @@ When a lot is waiting:
   all** lists them. Failed releases never join these failure groups: each may be half out.
   Items handed to Pi stay separate from failure groups until returned.
 - **Work on selected items.** Every waiting card (failures, failed groups, failed releases, approvals, proposals and reviews) has a tick, **Select all** ticks them all, and per-repository quick-select pills (e.g. `my-ai · 3`, plus `+N more in <repo>` once an item is ticked) select a repository's waiting items in one click. Type an optional natural-language note, choose an agent/model (`Pi · agy …`, `pi-claude`, Claude Code, Codex), and pick how to proceed:
-  - **Continue in Pi** (or Enter in the note for a group) previews a single editable briefing for all selected items with your note
+  - **Open in Pi** (or Enter in the note for a group) previews a single editable briefing for all selected items with your note
     and Pi model. It opens one interactive tmux session linked to each item, without combining
     their branches or starting any job. One repo opens there; mixed repos use a separate directory.
     Pi is instructed to inspect and recommend first, but this is an interactive shell, not a sandbox.

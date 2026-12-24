@@ -7,7 +7,8 @@ import { isGitRepo, resolvesToCommit } from "./git.ts";
 import { HttpError } from "./http.ts";
 import { cronError } from "./scheduler.ts";
 import { jobBody } from "./actions.ts";
-import { DEFAULT_HANDOFF_TMUX_SESSION, DEFAULT_RETRIES, MAX_CONCURRENT, MAX_RETRIES, type Job, type JobInput, type Settings } from "./store.ts";
+import { DEFAULT_HANDOFF_TMUX_SESSION, DEFAULT_RETRIES, MAX_CONCURRENT, MAX_RETRIES, type Job, type JobInput, type Settings, type Store } from "./store.ts";
+import { workspacePolicy } from "./workspace.ts";
 
 /**
  * Why an agent can't be chosen, or null: it must be in Settings, or Pi on a model alias its launcher
@@ -39,6 +40,25 @@ export function normalizeFolder(value: unknown): { folder: string | null; error:
   return { folder: cleaned, error: null };
 }
 
+export function jobRepoPath(value: string): string {
+  return value.trim().replace(/^~(?=$|\/)/, os.homedir());
+}
+
+/** Check live workspace and linked finding restrictions immediately before updating a job. */
+export function checkJobUpdate(store: Store, existing: Job, input: JobInput, reviewedWorkspace = false): void {
+  const policy = workspacePolicy(store, existing.id);
+  if (policy.archived) throw new HttpError(409, "Clone this archived job to resume work");
+  if (policy.configured && input.repoPath !== existing.repoPath) {
+    throw new HttpError(409, "Clone without private history before moving this job to a different repository");
+  }
+  if (input.autoRelease && !existing.autoRelease && store.db.prepare(
+    "SELECT 1 FROM workspace_findings f JOIN runs r ON f.item_id=r.id WHERE r.job_id=?"
+  ).get(existing.id)) throw new HttpError(409, "Jobs linked to findings must keep manual release");
+  if (policy.enabled && (input.command !== existing.command || input.prompt !== existing.prompt) && !reviewedWorkspace) {
+    throw new HttpError(409, "Review this workspace before changing the task. Confirm with reviewWorkspace: true or clone the job.");
+  }
+}
+
 /**
  * Builds a job from a request body. For an update, every field the body leaves out keeps the job's
  * value, so PUT and PATCH both change only what they send.
@@ -66,7 +86,7 @@ export async function validateJob(request: Record<string, unknown>, settings: Se
   else if (existing && sent.kind !== undefined && sent.kind !== existing.kind) fields.kind = "A job's kind can't be changed; create a new job";
   const isCommand = kind === "command";
 
-  const repoPath = text("repoPath").replace(/^~(?=$|\/)/, os.homedir());
+  const repoPath = jobRepoPath(text("repoPath"));
   if (isCommand) {
     if (!path.isAbsolute(repoPath)) fields.repoPath = "Use an absolute path to the directory to run in";
     else if (!(await stat(repoPath).then((s) => s.isDirectory(), () => false))) fields.repoPath = "Not a directory";

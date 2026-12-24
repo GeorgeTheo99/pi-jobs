@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer, request } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -13,7 +13,9 @@ import { createApp } from "../src/app.ts";
 import { ChatRunner } from "../src/chat.ts";
 import { loadConfig } from "../src/config.ts";
 import { createTmuxExecutor, HandoffService, type TmuxExecutor, type TmuxWindow } from "../src/handoff.ts";
+import { Runner } from "../src/runner.ts";
 import { Scheduler } from "../src/scheduler.ts";
+import { Store, type Run } from "../src/store.ts";
 import { git, makeRepo, setup, waitForFinish } from "./helpers.ts";
 
 const execFileP = promisify(execFile);
@@ -50,6 +52,10 @@ class FakeTmux implements TmuxExecutor {
 
 async function startHandoffApp(t: TestContext) {
   const ctx = setup();
+  return { ...ctx, ...await startServer(t, ctx) };
+}
+
+async function startServer(t: TestContext, ctx: Pick<ReturnType<typeof setup>, "root" | "store" | "runner" | "cleanup">) {
   const stateDir = path.join(ctx.root, "state");
   const handoffDir = path.join(ctx.root, "handoffs");
   const config = { ...loadConfig({}), stateDir, uiDir: path.join(ctx.root, "no-ui"), repoRoots: [ctx.root] };
@@ -103,8 +109,209 @@ async function startHandoffApp(t: TestContext) {
   const cli = (...args: string[]) => execFileP(process.execPath, [path.resolve("src/cli.ts"), ...args, "--json"], {
     env: { ...process.env, PI_JOBS_STATE_DIR: stateDir, PI_JOBS_PORT: String(port), PI_JOBS_URL: `http://127.0.0.1:${port}`, PI_JOBS_TOKEN: secret },
   });
-  return { ...ctx, call, tmux, handoffDir, handoffs, cli };
+  return { ...ctx, call, tmux, handoffDir, handoffs, cli, chats };
 }
+
+// Management and command jobs need neither a checkout nor a running Pi installation.
+async function managementApp(t: TestContext) {
+  const root = mkdtempSync(path.join(os.tmpdir(), "pi-jobs-manage-"));
+  const store = new Store(":memory:");
+  const runner = new Runner({ store, stateDir: path.join(root, "state") });
+  const app = await startServer(t, { root, store, runner, cleanup: async () => {
+    await runner.shutdown();
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  } });
+  const job = (name: string) => store.createJob({
+    name, repoPath: root, kind: "command", command: "private-command", prompt: "", baseRef: "main", agent: null,
+    schedule: null, timeoutMinutes: 5, checkCommand: null, pushBranch: false, catchUp: false, retries: 0,
+    watchCommand: null, approveRuns: true, proposeBeforeApproval: false, releaseInstructions: null,
+    verifyCommand: null, autoRelease: false, enabled: true,
+  }, "private-webhook");
+  const post = (route: string, body: unknown = {}) => app.call("POST", `/api/handoffs/${route}`, body);
+  return { ...app, job, post };
+}
+
+test("management previews and global sessions work before the first job", async (t) => {
+  const { post, store, tmux, chats } = await managementApp(t);
+  store.saveSettings({ ...store.getSettings(), publicUrl: "https://example.test/pi-jobs/" });
+  for (const [scope, page] of Object.entries({ inbox: "/", jobs: "/jobs", activity: "/runs", settings: "/settings", sessions: "/sessions" })) {
+    const preview = await post("manage-prompt", { scope });
+    assert.equal(preview.status, 200);
+    assert.equal(preview.json.kind, "manage");
+    assert.ok(preview.json.prompt.includes(`https://example.test/pi-jobs${page}`));
+    for (const command of ["jobs export", "jobs bulk --file PATH [--revision VALUE]", "sessions", "settings", "jobs", "items", "runs"]) {
+      assert.ok(preview.json.prompt.includes(`pi-jobs ${command}`));
+    }
+    assert.match(preview.json.prompt, /Ask me before any writes/);
+    assert.equal(existsSync(preview.json.cwd), false);
+  }
+  for (const body of [{}, { scope: "jobs", jobIds: [] }, { scope: "activity", runIds: [] }, { scope: "constructor" }, { scope: "jobs", jobIds: [1, 1] }, { scope: "activity", runIds: ["1"] }, { scope: "jobs", agent: "codex" }]) {
+    assert.equal((await post("manage", body)).status, 400);
+  }
+  assert.equal((await post("manage", { scope: "jobs", jobIds: [1] })).status, 404);
+  assert.equal((await post("manage-prompt", { scope: "inbox", runIds: [2] })).status, 404);
+  assert.equal(tmux.opened.length, 0);
+  const result = await post("manage", { scope: "settings", prompt: "Check the defaults" });
+  assert.equal(result.status, 200);
+  assert.equal(result.json.kind, "job");
+  assert.equal(result.json.jobId, null);
+  assert.equal(result.json.requestedBy, "owner");
+  assert.equal(readFileSync(result.json.handoffFile, "utf8"), "Check the defaults\n");
+  assert.match(tmux.opened[0]!.argv.at(-1)!, /Ask me before any writes/);
+  assert.equal(store.listJobs().length, 0);
+  assert.equal(store.listHandoffs().length, 1);
+  // Even an otherwise writable Chat credential cannot start or resume interactive Pi.
+  store.deleteToken(store.listTokens()[0]!.id);
+  chats.authenticateTurn = () => ({ chatId: 1, turnId: 1, readOnly: false });
+  for (const path of ["manage", "manage-prompt", `${result.json.id}/resume`]) {
+    assert.equal((await post(path, { scope: "settings" })).status, 403);
+  }
+});
+
+test("management selections link jobs once without reserving runs or disclosing private fields", async (t) => {
+  const { post, store, job, tmux } = await managementApp(t);
+  const a = job("First");
+  const b = job("Second");
+  const run = store.createRun(b.id, "manual", "command", "private-submission", "awaiting_approval", "command");
+  const settings = store.getSettings();
+  settings.publicUrl = "https://example.test/pi-jobs";
+  settings.agents.custom = { command: "env PRIVATE=private-value pi-custom --mode json -p {prompt}" };
+  store.saveSettings(settings);
+  const body = { scope: "activity", jobIds: [a.id, b.id], runIds: [run.id], note: "Compare", agent: "custom" };
+  const preview = await post("manage-prompt", body);
+  assert.equal(preview.status, 200);
+  for (const text of ["First", "Second", "Compare", `https://example.test/pi-jobs/jobs/${a.id}`, `https://example.test/pi-jobs/runs/${run.id}`]) {
+    assert.ok(preview.json.prompt.includes(text));
+  }
+  assert.doesNotMatch(preview.json.prompt, /private-/);
+  const opened = await post("manage", body);
+  assert.equal(opened.status, 200);
+  const first = store.handoffsForJob(a.id)[0]!;
+  const second = store.handoffsForJob(b.id)[0]!;
+  assert.equal(first.id, opened.json.id);
+  assert.equal(first.sessionId, second.sessionId);
+  assert.equal(first.runId, null);
+  assert.equal(store.listHandoffs().length, 2);
+  assert.deepEqual(store.handoffsForItem(run.id), []);
+  store.assertCanStart(run.id);
+  assert.throws(() => store.reportHandoff(run.id, first.sessionId!, "not mine"), /no longer owns/);
+  assert.equal((await post(`${first.id}/resume`)).status, 409);
+  assert.equal((await post(`${second.id}/focus`)).status, 200);
+  tmux.windows[0]!.exitCode = 0;
+  const open = tmux.openWindow.bind(tmux);
+  tmux.openWindow = async (options) => {
+    assert.equal((await post(`${first.id}/resume`)).status, 409);
+    return open(options);
+  };
+  const resumed = await post(`${second.id}/resume`, { agent: "pi", cwd: "/", prompt: "ignored" });
+  assert.equal(resumed.status, 200);
+  assert.equal(resumed.json.sessionId, first.sessionId);
+  assert.equal(resumed.json.id, second.id);
+  assert.notEqual(resumed.json.tmuxWindowId, first.tmuxWindowId);
+  assert.equal(resumed.json.tmuxWindowId, store.getHandoff(first.id)!.tmuxWindowId);
+  assert.equal(resumed.json.exitCode, null);
+  assert.equal(tmux.opened[1]!.cwd, first.cwd);
+  assert.deepEqual(tmux.opened[1]!.argv, ["env", "PRIVATE=private-value", "pi-custom", "--session", first.sessionId]);
+  assert.doesNotMatch(JSON.stringify(resumed.json), /private-value/);
+  assert.equal(tmux.opened.length, 2);
+});
+
+test("resume guards all item links, including returned and superseded siblings", async (t) => {
+  const { call, post, store, job, tmux } = await managementApp(t);
+  const a = job("First");
+  const runIds = [1, 2].map(() => store.createRun(a.id, "watch", "command", null, "awaiting_approval", "command").id);
+  const launch = () => call("POST", "/api/items/handoff", { runIds });
+  const first = await launch();
+  assert.equal(first.status, 200);
+  const [one, two] = store.listHandoffs();
+  tmux.windows = [];
+  const open = tmux.openWindow.bind(tmux);
+  tmux.openWindow = async (opts) => {
+    assert.equal((await post(`${two!.id}/resume`)).status, 409);
+    assert.equal((await post("return", { handoffIds: [one!.id] })).status, 409);
+    return open(opts);
+  };
+  assert.equal((await post(`${one!.id}/resume`)).status, 200);
+  tmux.openWindow = open;
+  assert.equal(store.listHandoffs().length, 2);
+  assert.equal(tmux.opened.length, 2);
+  for (const id of runIds) assert.throws(() => store.assertCanStart(id), /with Pi/);
+  assert.equal((await launch()).status, 409);
+  tmux.windows[0]!.sessionId = null;
+  assert.equal((await launch()).status, 409);
+  tmux.windows = [];
+  const next = await call("POST", `/api/runs/${one!.runId}/handoff`, {});
+  assert.equal(next.status, 200);
+  assert.equal((await post(`${two!.id}/resume`)).status, 409);
+  tmux.windows = [];
+  const fresh = await launch();
+  assert.equal(fresh.status, 200);
+  tmux.windows = [];
+  assert.equal((await post("return", { handoffIds: [fresh.json.id] })).status, 200);
+  for (const row of store.handoffsForSession(fresh.json.sessionId)) assert.equal((await post(`${row.id}/resume`)).status, 409);
+  assert.equal(tmux.opened.length, 4);
+});
+
+test("removing a sibling job never reactivates a shared briefing; replaced holds are retired", async (t) => {
+  const { call, post, store, job, tmux } = await managementApp(t);
+  const [a, b] = ["One", "Two"].map((name) => {
+    const created = job(name);
+    const run = store.createRun(created.id, "manual", "command", null, "queued", "command");
+    return store.updateRun(run.id, { status: "failed" });
+  }) as [Run, Run];
+  assert.equal((await call("POST", "/api/items/handoff", { runIds: [a.id, b.id] })).status, 200);
+  const one = store.handoffsForItem(a.id)[0]!;
+  const two = store.handoffsForItem(b.id)[0]!;
+  tmux.windows = [];
+  assert.equal((await post("return", { handoffIds: [two.id] })).status, 200);
+  assert.equal((await call("DELETE", `/api/jobs/${b.jobId}`, {})).status, 200);
+  assert.equal(store.handoffsForSession(one.sessionId!).length, 1);
+  assert.equal((await post(`${one.id}/resume`)).status, 409);
+  assert.equal(store.getHandoff(one.id)?.resumeBlocked, true);
+  assert.equal(store.getHandoff(one.id)?.returnedAt, null, "surviving work is still held");
+  assert.equal((await call("POST", "/api/items/closed", { runIds: [a.id], value: true })).json.changed.length, 0);
+  assert.equal((await call("POST", `/api/runs/${a.id}/closed`, { value: true })).status, 409);
+  assert.equal((await call("DELETE", `/api/jobs/${a.jobId}`, {})).status, 409);
+  assert.equal((await call("POST", `/api/runs/${a.id}/handoff`, {})).status, 200);
+  const links = store.handoffsForItem(a.id);
+  assert.ok(links[1]?.returnedAt);
+  assert.equal(links[0]?.returnedAt, null);
+  assert.equal(store.getRun(a.id)?.closedAt, null);
+});
+
+test("resume rejects missing or unsafe sessions and keeps failed launch errors private", async (t) => {
+  const { post, tmux, store } = await managementApp(t);
+  assert.equal((await post("99/resume")).status, 404);
+  const { json: saved } = await post("manage", { scope: "inbox" });
+  const resume = () => post(`${saved.id}/resume`);
+  tmux.windows[0]!.sessionId = null; // window started, but the wrapper may not have tagged it yet
+  assert.equal((await resume()).status, 409);
+  tmux.windows = [{ ...tmux.windows[0]!, id: "@200", sessionId: saved.sessionId }];
+  assert.equal((await resume()).status, 409);
+  tmux.windows = [];
+  for (const sessionId of [null, "--unsafe"]) {
+    store.db.prepare("UPDATE handoffs SET session_id = ?").run(sessionId);
+    assert.equal((await resume()).status, 409);
+  }
+  store.db.prepare("UPDATE handoffs SET session_id = ?").run(saved.sessionId);
+  const settings = store.getSettings();
+  for (const command of ["claude -p {prompt}", "pi --continue -p {prompt}"]) {
+    settings.agents.pi!.command = command;
+    store.saveSettings(settings);
+    assert.equal((await resume()).status, 409);
+  }
+  settings.agents.pi!.command = "pi -p {prompt}";
+  store.saveSettings(settings);
+  tmux.openWindow = async () => { throw new Error("private-value"); };
+  const failed = await resume();
+  assert.equal(failed.status, 500);
+  assert.doesNotMatch(failed.json.error, /private-value/);
+  assert.equal(store.getHandoff(saved.id)?.tmuxWindowId, saved.tmuxWindowId);
+  rmSync(saved.cwd, { recursive: true });
+  assert.equal((await resume()).status, 409);
+  assert.equal(tmux.opened.length, 1);
+});
 
 test("interactivePiArgv strips headless print flags and keeps env, launchers, and aliases", () => {
   assert.deepEqual(interactivePiArgv("pi -p {prompt}", { name: "Item #1", handoffFile: "/tmp/h.md", message: "Go" }), [
@@ -435,7 +642,7 @@ test("Inbox triage links one session to every item; returns are explicit, per-it
   assert.equal(app.tmux.opened.length, 1);
   app.tmux.windows = [];
   for (const id of runIds) {
-    for (const action of ["approve", "propose"]) {
+    for (const action of ["approve", "propose", "cancel"]) {
       const blocked = await app.call("POST", `/api/runs/${id}/${action}`, {});
       assert.equal(blocked.status, 409);
       assert.match(blocked.json.error, /Return it to pi-jobs/);

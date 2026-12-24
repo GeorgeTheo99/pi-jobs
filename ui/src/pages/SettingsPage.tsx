@@ -3,6 +3,7 @@ import { useState, type FormEvent } from "react";
 import { PiModelSelect } from "@/components/PiModelSelect";
 import { TokensSection } from "@/components/TokensSection";
 import { Updates } from "@/components/Updates";
+import { OpenInPi } from "@/components/OpenInPi";
 import { ErrorNote, Field, PageHeader, Skeleton } from "@/components/ui";
 import { ApiError, agentLabel, api, piModelOf, settingsAgentOf, type Settings } from "@/lib/api";
 import { usePoll } from "@/lib/usePoll";
@@ -83,7 +84,7 @@ function SettingsForm({ initial }: { initial: Settings }) {
 
   return (
     <>
-      <PageHeader title="Settings" meta="Which agent runs jobs, and how it is started." />
+      <PageHeader title="Settings" actions={<OpenInPi scope="settings" />} />
       <form onSubmit={(e) => void submit(e)} className="grid max-w-[760px] gap-8" noValidate>
         <fieldset className="grid gap-3">
           <legend className="section-label mb-3">Default agent</legend>

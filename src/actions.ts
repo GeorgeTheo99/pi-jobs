@@ -660,7 +660,7 @@ const DEFINITIONS: Record<string, Definition> = {
       const to = toRes.folder;
       if (from === to) throw new ActionError(`Folder is already named "${from}"`);
       const allJobs = store.listJobs();
-      const jobs = allJobs.filter((j) => j.folder === from);
+      const jobs = allJobs.filter((j) => j.folder === from && !workspacePolicy(store, j.id).archived);
       if (jobs.length === 0) throw new ActionError(`No jobs are in folder "${from}"`);
       const merging = to !== null && allJobs.some((j) => j.folder === to);
       const title =
@@ -681,11 +681,12 @@ const DEFINITIONS: Record<string, Definition> = {
           .digest("hex"),
       };
     },
-    request(args) {
+    request(args, store) {
+      const from = normalizeFolder(args.from).folder!;
       return {
         method: "POST",
         path: "/api/jobs/folders/rename",
-        body: { from: normalizeFolder(args.from).folder, to: normalizeFolder(args.to).folder },
+        body: { from, to: normalizeFolder(args.to).folder, expectedJobIds: store.folderJobIds(from) },
       };
     },
     outcome(response, args) {
@@ -1002,7 +1003,9 @@ const DEFINITIONS: Record<string, Definition> = {
     plan(args, store) {
       const run = findRun(args, store);
       const closed = boolArg(args, "closed", true);
-      return { title: `${closed ? "Close" : "Reopen"} ${runLabel(run, store)}'s item`, changes: [], risky: false, basis: null };
+      const target = closableWork(store.itemRuns(run.itemId));
+      if ("reason" in target) throw new ActionError(target.reason);
+      return { title: `${closed ? "Close" : "Reopen"} ${runLabel(target.work, store)}'s item`, changes: [], risky: false, basis: `${target.work.id}:${target.work.closedAt}` };
     },
     request(args, store) {
       // Closing acts on the item's newest work, as in the UI.
@@ -1043,7 +1046,7 @@ const DEFINITIONS: Record<string, Definition> = {
     },
     request(args, store) {
       const { closed, targets } = bulkCloseTargets(args, store);
-      return { method: "POST", path: "/api/items/closed", body: { runIds: targets.map((target) => target.runId), value: closed } };
+      return { method: "POST", path: "/api/items/closed", body: { runIds: targets.map((target) => target.work.id), value: closed } };
     },
     outcome(response, args) {
       const { changed, skipped } = response as { changed: number[]; skipped: { runId: number; reason: string }[] };

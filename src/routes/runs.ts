@@ -230,7 +230,13 @@ export function runRoutes(ctx: AppContext): Route[] {
         const body = await readJson(req);
         if (typeof body.value !== "boolean") throw new HttpError(400, "Send {\"value\": true} or {\"value\": false}");
         const at = body.value ? new Date().toISOString() : null;
-        if (mark === "closed") store.assertIndependent(run.itemId, false);
+        if (mark === "closed") {
+          store.assertIndependent(run.itemId, false);
+          store.assertCanStart(run.itemId);
+          const target = closableWork(store.itemRuns(run.itemId));
+          if ("reason" in target) throw new HttpError(409, target.reason);
+          if (target.work.id !== run.id) throw new HttpError(409, "Review the latest work before closing or reopening.");
+        }
         return store.updateRun(run.id, mark === "replied" ? { repliedAt: at } : { closedAt: at });
       },
     ],
@@ -297,6 +303,14 @@ export function runRoutes(ctx: AppContext): Route[] {
           const target = closableWork(store.itemRuns(run.itemId));
           if ("reason" in target) {
             skipped.push({ runId: id, reason: target.reason });
+            continue;
+          }
+          if (target.work.id !== id) {
+            skipped.push({ runId: id, reason: "The work changed; review the latest run" });
+            continue;
+          }
+          if (store.itemHeldByPi(run.itemId)) {
+            skipped.push({ runId: id, reason: "Return this item from Pi first" });
             continue;
           }
           if ((target.work.closedAt !== null) === body.value) continue;

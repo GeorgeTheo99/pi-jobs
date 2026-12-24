@@ -165,7 +165,8 @@ export function adminRoutes(ctx: AppContext): Route[] {
       async (_req, _params, url) => {
         const expression = url.searchParams.get("expression")?.trim() ?? "";
         const error = expression ? cronError(expression) : "Enter a cron expression";
-        return error ? { valid: false, error, next: [] } : { valid: true, error: null, next: nextRuns(expression, 3) };
+        const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        return error ? { valid: false, error, next: [], timeZone } : { valid: true, error: null, next: nextRuns(expression, 3), timeZone };
       },
     ],
   ];

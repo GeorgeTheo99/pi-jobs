@@ -1,16 +1,17 @@
-import { CalendarClock, Inbox, MessageSquarePlus, MessagesSquare, Settings } from "lucide-react";
+import { Activity, CalendarClock, Inbox, MessageSquarePlus, Search, Settings, Terminal } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { api } from "@/lib/api";
 import { Feedback } from "./Feedback";
-import { setLastChatId, useLastChatId } from "@/lib/chatState";
+import { CommandPalette } from "./CommandPalette";
 import { DockContext, useDockBeside, type Dock } from "@/lib/dock";
 import { usePoll, useRefreshOnChange } from "@/lib/usePoll";
 
 const NAV = [
   { to: "/", label: "Inbox", icon: Inbox, end: true, badge: true },
-  { to: "/chats", label: "Chat", icon: MessagesSquare, end: false, badge: false },
   { to: "/jobs", label: "Jobs", icon: CalendarClock, end: false, badge: false },
+  { to: "/runs", label: "Activity", icon: Activity, end: false, badge: false },
+  { to: "/sessions", label: "Sessions", icon: Terminal, end: false, badge: false },
   { to: "/settings", label: "Settings", icon: Settings, end: false, badge: false },
 ];
 
@@ -49,16 +50,9 @@ function Badge({ count }: { count: number }) {
 export function Layout() {
   const { count: waiting, findings } = useWaiting();
   const [feedback, setFeedback] = useState(false);
-  const lastChatId = useLastChatId();
+  const [searchOpen, setSearchOpen] = useState(false);
   const { pathname } = useLocation();
   const inChats = pathname === "/chats" || pathname.startsWith("/chats/");
-
-  const navProps = (to: string, end: boolean) => {
-    if (to !== "/chats") return { target: to, end, onClick: undefined };
-    // Leaving Chat and coming back returns to the chat you were in; tapping Chat again while in one opens the list.
-    if (!inChats && lastChatId !== null) return { target: `/chats/${lastChatId}`, end: false, onClick: undefined };
-    return { target: "/chats", end: false, onClick: () => setLastChatId(null) };
-  };
 
   const [node, setNode] = useState<HTMLElement | null>(null);
   // How to close the panel in the dock; null while the dock is empty.
@@ -66,6 +60,16 @@ export function Layout() {
   const beside = useDockBeside();
   // Over the page, the panel is a dialog: the rest of the app is out of reach until it closes.
   const over = dismiss !== null && !beside;
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || !(event.metaKey || event.ctrlKey) ||
+          event.key.toLowerCase() !== "k" || over || feedback || document.querySelector('dialog[open], [role="dialog"]')) return;
+      event.preventDefault();
+      setSearchOpen(true);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [over, feedback]);
   const dock = useMemo<Dock>(
     () => ({
       node,
@@ -92,24 +96,27 @@ export function Layout() {
     };
   }, [over, node, dismiss]);
   return (
-    <div className="min-h-dvh md:grid md:grid-cols-[220px_1fr] dock:grid-cols-[220px_minmax(0,1fr)_auto]">
+    <div className="min-h-dvh md:grid md:grid-cols-[210px_minmax(0,1fr)] dock:grid-cols-[210px_minmax(0,1fr)_auto]">
       <aside inert={over} className="sticky top-0 hidden h-dvh self-start border-r border-steel/30 bg-inkwell/70 md:block">
-        <div className="flex flex-col gap-6 px-3 py-5">
+        <div className="flex h-full flex-col gap-6 overflow-y-auto px-3 py-5">
           <div className="px-2">
             <Brand />
           </div>
-          <nav aria-label="Main" className="flex flex-col gap-1">
+          <nav aria-label="Main" className="flex flex-1 flex-col gap-1">
+            <button type="button" aria-keyshortcuts="Meta+k Control+k" onClick={() => setSearchOpen(true)}
+              className="mb-3 flex min-h-10 cursor-pointer items-center gap-2 rounded-lg border border-steel/50 px-3 text-[13px] text-fog hover:bg-channel">
+              <Search aria-hidden className="size-4" /> Quick find <kbd className="ml-auto text-xs">⌘ K</kbd>
+            </button>
             {NAV.map(({ to, label, icon: Icon, end, badge }) => {
-              const { target, end: linkEnd, onClick } = navProps(to, end);
               return (
                 <NavLink
                   key={to}
-                  to={target}
-                  end={linkEnd}
-                  onClick={onClick}
+                  to={to}
+                  end={end}
+                  aria-current={to === "/sessions" && inChats ? "page" : undefined}
                   className={({ isActive }) => {
-                    const active = to === "/chats" ? inChats : isActive;
-                    return `flex min-h-10 items-center gap-2.5 rounded-[10px] px-3 text-[13px] font-semibold transition-colors duration-150 ${
+                    const active = isActive || (to === "/sessions" && inChats);
+                    return `${to === "/settings" ? "mt-auto" : ""} flex min-h-10 items-center gap-2.5 rounded-[10px] px-3 text-[13px] font-semibold transition-colors duration-150 ${
                       active ? "bg-channel text-bone" : "text-fog hover:bg-channel/60 hover:text-bone"
                     }`;
                   }}
@@ -130,16 +137,20 @@ export function Layout() {
 
       <header inert={over} className="flex items-center px-4 pt-[calc(12px+var(--safe-top))] pb-1 md:hidden">
         <Brand />
-        <button type="button" className="btn ml-auto text-bone hover:bg-channel" onClick={() => setFeedback(true)}>
+        <button type="button" aria-label="Quick find" className="icon-btn ml-auto" onClick={() => setSearchOpen(true)}>
+          <Search aria-hidden className="size-4" />
+        </button>
+        <button type="button" className="btn text-bone hover:bg-channel" onClick={() => setFeedback(true)}>
           <MessageSquarePlus aria-hidden className="size-4" />
           Feedback
         </button>
       </header>
+      {searchOpen && <CommandPalette onClose={() => setSearchOpen(false)} />}
       {feedback && <Feedback onClose={() => setFeedback(false)} />}
 
       {/* The page's side panel portals into the dock, so the page itself can be inert under a dialog. */}
       <DockContext value={dock}>
-        <main inert={over} className="mx-auto w-full max-w-[1040px] px-4 pt-5 pb-[calc(88px+var(--safe-bottom))] sm:px-8 md:pt-9 md:pb-12">
+        <main inert={over} className="mx-auto min-w-0 w-full max-w-[1216px] px-4 pt-5 pb-[calc(88px+var(--safe-bottom))] sm:px-8 md:pt-9 md:pb-12">
           <Outlet context={findings} />
         </main>
       </DockContext>
@@ -158,18 +169,16 @@ export function Layout() {
       <nav
         inert={over}
         aria-label="Main"
-        className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-4 border-t border-steel/40 bg-abyss/95 pb-[var(--safe-bottom)] backdrop-blur md:hidden"
+        className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-5 border-t border-steel/40 bg-abyss/95 pb-[var(--safe-bottom)] backdrop-blur md:hidden"
       >
         {NAV.map(({ to, label, icon: Icon, end, badge }) => {
-          const { target, end: linkEnd, onClick } = navProps(to, end);
           return (
             <NavLink
               key={to}
-              to={target}
-              end={linkEnd}
-              onClick={onClick}
+              to={to}
+              end={end}
               className={({ isActive }) => {
-                const active = to === "/chats" ? inChats : isActive;
+                const active = isActive || (to === "/sessions" && inChats);
                 return `relative flex h-14 flex-col items-center justify-center gap-0.5 text-[11px] font-semibold ${active ? "text-amber" : "text-fog"}`;
               }}
             >

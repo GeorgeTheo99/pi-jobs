@@ -1,5 +1,28 @@
+import type { JobDefinition, JobOperation } from "../../../src/job-file";
+
 /** A built-in agent (pi, claude, codex) or one added in Settings by name, such as "pi-claude". */
 export type AgentId = string;
+
+export type ManagementContext = {
+  scope: "jobs" | "inbox" | "activity" | "sessions" | "settings";
+  jobIds?: number[];
+  runIds?: number[];
+};
+
+export type BulkResult = {
+  revision: string;
+  applied?: boolean;
+  rows: {
+    index: number;
+    id: number | null;
+    name: string;
+    status: "create" | "update" | "run" | "archive" | "delete" | "skip" | "error";
+    changes: Record<string, { before: unknown; after: unknown }>;
+    warning?: string;
+    error?: string;
+    runId?: number;
+  }[];
+};
 
 export type Verdict = "implemented" | "fixed" | "needs_decision" | "cant_reproduce" | "duplicate" | "not_actionable" | "unknown";
 export type ItemState = "approval" | "running" | "decision" | "review" | "failed" | "released" | "partial" | "merged" | "closed";
@@ -46,7 +69,7 @@ export type HandoffCwdKind = "kept_worktree" | "branch_worktree" | "repo" | "tri
 
 /** Read-only preview of a generated agent prompt and where a bespoke Pi session will open. */
 export interface HandoffPromptPreview {
-  kind: HandoffKind | "triage";
+  kind: HandoffKind | "triage" | "manage";
   prompt: string;
   cwd: string;
   cwdKind: HandoffCwdKind;
@@ -60,12 +83,13 @@ export interface HandoffPromptPreview {
 
 /** A bespoke interactive Pi session launched in tmux from a pi-jobs item or job. */
 export interface HandoffRecord {
+  resumeBlocked?: boolean;
   returnedAt: string | null;
   sessionId: string | null;
   exitCode: number | null;
   resumeCommand: string | null;
   id: number;
-  jobId: number;
+  jobId: number | null;
   itemId: number | null;
   runId: number | null;
   kind: HandoffKind;
@@ -89,6 +113,7 @@ export interface HandoffRecord {
 
 /** Compact summary of an item's newest bespoke Pi handoff, included on item lists. */
 export interface HandoffSummary {
+  resumeBlocked?: boolean;
   returnedAt: string | null;
   sessionId: string | null;
   exitCode: number | null;
@@ -333,6 +358,7 @@ export interface Run {
 
 export interface Job {
   id: number;
+  archived?: boolean;
   feedback?: boolean;
   description?: string | null;
   name: string;
@@ -649,6 +675,7 @@ export interface SchedulePreview {
   valid: boolean;
   error: string | null;
   next: string[];
+  timeZone?: string;
 }
 
 export interface RepoOption {
@@ -755,17 +782,19 @@ export const api = {
   feedback: (report: { message: string; page: string; route: "triage" | "pi" }) =>
     request<{ runId: number }>("POST", "/api/feedback", report),
   jobs: () => request<Job[]>("GET", "/api/jobs"),
+  exportJobs: (jobIds?: number[]) => request<{ schemaVersion: 1; jobs: JobDefinition[] }>("POST", "/api/jobs/export", { jobIds }),
+  bulkJobs: (operation: JobOperation, revision?: string) => request<BulkResult>("POST", "/api/jobs/bulk", { ...operation, revision }),
   job: (id: number) => request<Job>("GET", `/api/jobs/${id}`),
   createJob: (draft: JobDraft) => request<Job>("POST", "/api/jobs", draft),
   updateJob: (id: number, draft: JobDraft) => request<Job>("PUT", `/api/jobs/${id}`, draft),
   /** Changes only the given fields. */
-  patchJob: (id: number, changes: Partial<Omit<JobDraft, "folder">> & { folder?: string | null; reviewWorkspace?: boolean }) => request<Job>("PATCH", `/api/jobs/${id}`, changes),
+  patchJob: (id: number, changes: Partial<Omit<JobDraft, "folder">> & { folder?: string | null; reviewWorkspace?: boolean; expectedUpdatedAt?: string }) => request<Job>("PATCH", `/api/jobs/${id}`, changes),
   /** Moves one or more jobs to folders (or null to unfile) in one atomic update. */
   organizeJobs: (moves: { jobId: number; folder: string | null }[]) =>
     request<{ changed: number; jobs: Job[] }>("POST", "/api/jobs/organize", { moves }),
   /** Renames, merges, or removes (`to: null`) a job folder across all jobs in it. */
-  renameFolder: (from: string, to: string | null) =>
-    request<{ changed: number; jobs: Job[] }>("POST", "/api/jobs/folders/rename", { from, to }),
+  renameFolder: (from: string, to: string | null, expectedJobIds: number[]) =>
+    request<{ changed: number; jobs: Job[] }>("POST", "/api/jobs/folders/rename", { from, to, expectedJobIds }),
   deleteJob: (id: number, workspace?: "delete") => request<{ ok: true }>("DELETE", `/api/jobs/${id}${workspace ? "?workspace=delete" : ""}`),
   workspace: (id: number) => request<Workspace>("GET", `/api/jobs/${id}/workspace`),
   saveWorkspace: (id: number, revision: string, changes: Partial<WorkspaceSettings>) =>
@@ -864,6 +893,11 @@ export const api = {
   /** Launches a bespoke interactive Pi session in tmux for this job. */
   handoffJob: (jobId: number, options: { prompt?: string; note?: string; agent?: AgentId; tmuxSession?: string } = {}) =>
     request<HandoffRecord>("POST", `/api/jobs/${jobId}/handoff`, options),
+  handoffs: () => request<HandoffRecord[]>("GET", "/api/handoffs?limit=200"),
+  managePrompt: (context: ManagementContext) => request<HandoffPromptPreview>("POST", "/api/handoffs/manage-prompt", context),
+  manageHandoff: (context: ManagementContext, options: { prompt: string; agent?: AgentId }) =>
+    request<HandoffRecord>("POST", "/api/handoffs/manage", { ...context, ...options }),
+  resumeHandoff: (id: number) => request<HandoffRecord>("POST", `/api/handoffs/${id}/resume`),
   /** Selects the handoff's tmux window so opening the terminal lands directly on that Pi session. */
   focusHandoff: (id: number) => request<HandoffRecord>("POST", `/api/handoffs/${id}/focus`),
   changes: (id: number, sinceBase = false) => request<RunChanges>("GET", `/api/runs/${id}/changes${sinceBase ? "?since=base" : ""}`),

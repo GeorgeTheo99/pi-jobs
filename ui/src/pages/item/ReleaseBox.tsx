@@ -5,10 +5,10 @@ import { agentLabel, api, isReleaseMode, type Job, type ReleasePreview } from "@
 import type { Item } from "@/lib/items";
 
 function checkSummary(preview: ReleasePreview): { text: string; tone: string } {
-  if (preview.checkStatus === "passed") return { text: "Check passed", tone: "text-green" };
-  if (preview.checkStatus === "failed") return { text: "Check failed", tone: "text-red" };
+  if (preview.checkStatus === "passed") return { text: "Executed check passed", tone: "text-green" };
+  if (preview.checkStatus === "failed") return { text: "Executed check failed", tone: "text-red" };
   return {
-    text: preview.checkCommand ? "Check didn't run" : "No check configured",
+    text: preview.checkCommand ? "Executed check didn't run" : "No check configured (agent report only)",
     tone: "text-amber",
   };
 }
@@ -20,10 +20,20 @@ function baseSummary(preview: ReleasePreview): string {
 }
 
 /**
- * Compact inline release bar on the item page; clicking Approve & release opens the full consequence
- * table and instructions in a confirmation modal pinned to the reviewed commit.
+ * Release decision bar placed after the diff; explains release scope and executed check status,
+ * and opens a confirmation modal pinned to the reviewed commit.
  */
-export function ReleaseBox({ item, job, onReleased }: { item: Item; job: Job; onReleased: () => void }) {
+export function ReleaseBox({
+  item,
+  job,
+  onReleased,
+  onPreviewLoaded,
+}: {
+  item: Item;
+  job: Job;
+  onReleased: () => void;
+  onPreviewLoaded?: (preview: ReleasePreview | null) => void;
+}) {
   const [preview, setPreview] = useState<ReleasePreview | null>(null);
   const [error, setError] = useState<Error | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -33,16 +43,25 @@ export function ReleaseBox({ item, job, onReleased }: { item: Item; job: Job; on
   useEffect(() => {
     let stale = false;
     api.releasePreview(item.latest.id).then(
-      (loaded) => !stale && setPreview(loaded),
-      (err: unknown) => !stale && setError(err instanceof Error ? err : new Error(String(err))),
+      (loaded) => {
+        if (stale) return;
+        setPreview(loaded);
+        onPreviewLoaded?.(loaded);
+      },
+      (err: unknown) => {
+        if (stale) return;
+        setError(err instanceof Error ? err : new Error(String(err)));
+        onPreviewLoaded?.(null);
+      },
     );
     return () => {
       stale = true;
     };
-  }, [item.latest.id]);
+  }, [item.latest.id, onPreviewLoaded]);
 
   const check = preview ? checkSummary(preview) : null;
   const base = preview ? baseSummary(preview) : null;
+  const releaseAgent = agentLabel(preview?.agent ?? job.effectiveAgent);
   const touchedWarning =
     preview?.touchedHooks && preview.touchedHooks.length > 0
       ? `Modifies check or hook files (${preview.touchedHooks.join(", ")}); review those diffs before releasing.`
@@ -61,39 +80,62 @@ export function ReleaseBox({ item, job, onReleased }: { item: Item; job: Job; on
     : null;
 
   return (
-    <section id="release" aria-label="Release" className="grid scroll-mt-6 gap-2">
+    <section id="release" tabIndex={-1} aria-label="Release" className="grid scroll-mt-6 gap-2">
       <ErrorNote error={error} />
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-steel/35 bg-inkwell/40 px-4 py-3">
-        {preview && check && base ? (
-          <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-[13px]">
-            <span className="font-mono text-bone">{preview.head.slice(0, 10)}</span>
-            <span className="text-fog">
-              {preview.ahead} commit{preview.ahead === 1 ? "" : "s"}, {preview.files} file{preview.files === 1 ? "" : "s"} (
-              <span className="text-green">+{preview.additions}</span> <span className="text-red">−{preview.deletions}</span>)
-            </span>
-            <span aria-hidden className="text-fog">·</span>
-            <span className={preview.conflicts ? "text-red" : "text-fog"}>{base}</span>
-            <span aria-hidden className="text-fog">·</span>
-            <span className={check.tone}>{check.text}</span>
-            {touchedWarning && (
-              <span className="inline-flex items-center gap-1 font-semibold text-amber">
-                <AlertTriangle aria-hidden className="size-3.5" />
-                Touches check/hook files
-              </span>
+      <div className="grid gap-3 rounded-[12px] border border-steel/45 bg-inkwell/45 px-4 py-3.5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          {preview && check && base ? (
+            <div className="grid min-w-0 flex-1 gap-1.5 text-[13px]">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                <strong className="text-bone">Release decision</strong>
+                <span className="font-mono text-bone">{preview.head.slice(0, 10)}</span>
+                <span className="text-fog">
+                  {preview.ahead} commit{preview.ahead === 1 ? "" : "s"}, {preview.files} file{preview.files === 1 ? "" : "s"} (
+                  <span className="text-green">+{preview.additions}</span> <span className="text-red">−{preview.deletions}</span>)
+                </span>
+                <span aria-hidden className="text-fog">·</span>
+                <span className={preview.conflicts ? "text-red" : "text-fog"}>{base}</span>
+                <span aria-hidden className="text-fog">·</span>
+                <span className={check.tone}>{check.text}</span>
+                {touchedWarning && (
+                  <span className="inline-flex items-center gap-1 font-semibold text-amber" title={touchedWarning}>
+                    <AlertTriangle aria-hidden className="size-3.5" />
+                    Touches check/hook files
+                  </span>
+                )}
+              </div>
+              <p className="text-[12.5px] leading-snug text-fog">
+                <strong className="font-semibold text-bone">Release scope:</strong> Starts a release run with {releaseAgent} targeting{" "}
+                <code className="font-mono text-bone">{preview.base}</code> using this job&apos;s release instructions (can merge, push, and deploy).{" "}
+                {preview.verifyCommand ? (
+                  <>
+                    Followed by verify command <code className="font-mono text-bone">{preview.verifyCommand}</code>.
+                  </>
+                ) : (
+                  "No post-release verify command is configured."
+                )}
+              </p>
+            </div>
+          ) : (
+            <span className="text-[13px] text-fog">Checking release status against {job.baseRef}…</span>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {item.withChanges && (
+              <a href="#changes" className="btn btn-ghost btn-sm">
+                ↑ Review diff
+              </a>
             )}
+            <button
+              type="button"
+              className={`btn ${primary ? "btn-primary" : "btn-ghost"}`}
+              disabled={!preview}
+              onClick={() => setConfirming(true)}
+            >
+              <Rocket aria-hidden className="size-3.5" />
+              {again ? "Release again…" : "Approve & release…"}
+            </button>
           </div>
-        ) : (
-          <span className="text-[13px] text-fog">Checking release status against {job.baseRef}…</span>
-        )}
-        <button
-          type="button"
-          className={`btn ml-auto ${primary ? "btn-primary" : "btn-ghost"}`}
-          disabled={!preview}
-          onClick={() => setConfirming(true)}
-        >
-          <Rocket aria-hidden className="size-3.5" />
-          {again ? "Release again…" : "Approve & release…"}
-        </button>
+        </div>
       </div>
 
       {confirming && preview && (
@@ -104,7 +146,7 @@ export function ReleaseBox({ item, job, onReleased }: { item: Item; job: Job; on
             </>
           }
           warning={modalWarning}
-          instructionsTitle={`Release instructions (${agentLabel(preview.agent ?? job.effectiveAgent)})`}
+          instructionsTitle={`Release instructions (${releaseAgent})`}
           instructions={preview.instructions}
           confirmLabel="Release"
           onCancel={() => setConfirming(false)}
@@ -114,14 +156,14 @@ export function ReleaseBox({ item, job, onReleased }: { item: Item; job: Job; on
             onReleased();
           }}
         >
-          <PreviewFacts preview={preview} />
+          <PreviewFacts preview={preview} releaseAgent={releaseAgent} />
         </ConfirmDialog>
       )}
     </section>
   );
 }
 
-function PreviewFacts({ preview }: { preview: ReleasePreview }) {
+function PreviewFacts({ preview, releaseAgent }: { preview: ReleasePreview; releaseAgent: string }) {
   const check = checkSummary(preview);
   const base = baseSummary(preview);
   return (
@@ -131,14 +173,18 @@ function PreviewFacts({ preview }: { preview: ReleasePreview }) {
         <span className="font-mono">{preview.head.slice(0, 12)}</span> ({preview.headLabel}) · {preview.ahead} commit{preview.ahead === 1 ? "" : "s"}, {preview.files}{" "}
         file{preview.files === 1 ? "" : "s"}, <span className="text-green">+{preview.additions}</span> <span className="text-red">−{preview.deletions}</span>
       </dd>
+      <dt className="text-fog">Scope</dt>
+      <dd className="min-w-0 break-words text-bone">
+        Runs {releaseAgent} against <span className="font-mono">{preview.base}</span> with your credentials (may merge, push, and deploy per release instructions).
+      </dd>
       <dt className="text-fog">Base</dt>
       <dd className={`min-w-0 ${preview.conflicts ? "text-red" : "text-bone"}`}>{base}</dd>
-      <dt className="text-fog">Check</dt>
+      <dt className="text-fog">Executed check</dt>
       <dd className={`min-w-0 ${check.tone}`}>{check.text}</dd>
       {preview.verifyCommand && (
         <>
           <dt className="text-fog">Verify</dt>
-          <dd className="min-w-0 truncate font-mono text-[12px] text-bone">{preview.verifyCommand}</dd>
+          <dd className="min-w-0 break-all font-mono text-[12px] text-bone">{preview.verifyCommand}</dd>
         </>
       )}
     </dl>

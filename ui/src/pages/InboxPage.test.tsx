@@ -1,7 +1,7 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { Layout } from "@/components/Layout";
-import type { Finding, ItemData, ItemState, Run } from "@/lib/api";
+import { CHANGED_EVENT, type Finding, type ItemData, type ItemState, type Run } from "@/lib/api";
 import { InboxPage } from "./InboxPage";
 
 const run = (overrides: Partial<Run>): Run => ({
@@ -74,6 +74,13 @@ function serve(wide: boolean, stored: Record<string, string> = {}) {
     setItem: (key: string, value: string) => void state.storage.set(key, value),
     removeItem: (key: string) => void state.storage.delete(key),
   });
+  vi.stubGlobal("ResizeObserver", class {
+    callback: ResizeObserverCallback;
+    constructor(callback: ResizeObserverCallback) { this.callback = callback; }
+    observe() { this.callback([{ contentRect: { width: wide ? 960 : 360 } } as ResizeObserverEntry], this as ResizeObserver); }
+    unobserve() {}
+    disconnect() {}
+  });
   vi.stubGlobal("matchMedia", () => ({ matches: wide, addEventListener: () => {}, removeEventListener: () => {} }));
   vi.stubGlobal(
     "fetch",
@@ -90,6 +97,14 @@ function serve(wide: boolean, stored: Record<string, string> = {}) {
         return json({ ok: true });
       }
       if (pathname === "/api/items") return json(searchParams.get("waiting") ? state.items.filter((i) => i.state !== "closed") : state.items);
+      if (/^\/api\/runs\/\d+$/.test(pathname)) {
+        const id = Number(pathname.split("/")[3]);
+        const report = state.items.flatMap((i) => i.runs).find((r) => r.id === id);
+        return json({ ...report, summary: `${report?.summaryHeadline}\n\n**Details for #${id}**` });
+      }
+      if (pathname === "/api/handoffs/manage-prompt") {
+        return json({ kind: "manage", cwd: "/repo", cwdKind: "repo", prompt: "Review the Inbox", defaultAgent: "pi", tmuxAvailable: true });
+      }
       if (pathname === "/api/items/handoff-prompt") {
         return json({ kind: "triage", cwd: "/repo", cwdKind: "repo", prompt: "Read-only triage", defaultAgent: body.agent || "pi", tmuxAvailable: true, tmuxSession: "0", windowName: "triage" });
       }
@@ -138,7 +153,11 @@ function serve(wide: boolean, stored: Record<string, string> = {}) {
         return json(state.latestChat);
       }
       if (pathname === "/api/chats/9") return json(state.latestChat ?? chat);
-      if (/^\/api\/runs\/\d+\/approve$/.test(pathname) && init.method === "POST") return json(run({ id: Number(pathname.split("/")[3]), status: "queued" }));
+      if (/^\/api\/runs\/\d+\/approve$/.test(pathname) && init.method === "POST") {
+        const id = Number(pathname.split("/")[3]);
+        state.items = state.items.map((i) => i.id === id ? { ...i, state: "running" } : i);
+        return json(run({ id, status: "queued" }));
+      }
       if (/^\/api\/runs\/\d+\/cancel$/.test(pathname) && init.method === "POST") return json(run({ id: Number(pathname.split("/")[3]), status: "canceled" }));
       if (pathname === "/api/items/batch" && init.method === "POST") {
         const ids = body.runIds as number[];
@@ -299,6 +318,79 @@ test("on a narrow screen the chat is a dialog over the Inbox: it starts closed, 
   expect(document.activeElement).toBe(toggle);
 });
 
+test("desktop preview follows the keyboard and polling without changing selection or starting work", async () => {
+  const server = serve(true);
+  server.items.push(item(12, "approval", {
+    mode: "change", status: "awaiting_approval", error: null,
+    payload: JSON.stringify({ title: "Keep the original", description: "Keep all photos in full resolution." }),
+  }));
+  renderInbox();
+  const list = within(await screen.findByRole("list", { name: "Waiting items" }));
+  const detail = screen.getByRole("list", { name: "Item details" });
+  const first = list.getByRole("button", { current: true });
+  fireEvent.keyDown(first, { key: "ArrowDown" });
+  const approval = list.getByRole("button", { current: true });
+  expect(document.activeElement).toBe(approval);
+  expect(within(detail).getByText("Keep all photos in full resolution.")).toBeTruthy();
+  fireEvent.click(approval);
+  expect(document.activeElement).toBe(detail);
+  fireEvent.keyDown(detail, { key: "Escape" });
+  expect(document.activeElement).toBe(approval);
+  fireEvent.keyDown(approval, { key: "End" });
+  expect(await within(detail).findByText("Details for #8")).toBeTruthy();
+  expect(list.queryByRole("checkbox", { checked: true })).toBeNull();
+  fireEvent.click(list.getByRole("checkbox", { name: /Keep the original/ }));
+  expect(within(detail).queryByRole("button", { name: "Close" })).toBeNull();
+  server.items.unshift(item(15, "failed", { mode: "release" }));
+  await act(async () => { window.dispatchEvent(new Event(CHANGED_EVENT)); });
+  expect(list.getByRole("button", { current: true }).textContent).toContain("Gateway models");
+  fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+  fireEvent.click(list.getByRole("button", { name: /Release failed/ }));
+  expect(within(detail).getByRole("link", { name: "View log" }).getAttribute("href")).toBe("/runs/15#log");
+  expect(within(detail).queryByRole("button", { name: "Close" })).toBeNull();
+  expect(server.posts).toEqual([]);
+});
+
+test("starting work from the preview advances to the next item without leaving the queue", async () => {
+  const server = serve(true);
+  server.items = [1, 2, 3].map((id) => item(id, "approval", {
+    mode: "change", status: "awaiting_approval", error: null, payload: JSON.stringify({ title: `Upload ${id}` }),
+  }));
+  renderInbox();
+  const list = within(await screen.findByRole("list", { name: "Waiting items" }));
+  fireEvent.click(list.getByRole("button", { name: /Upload 2/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Start" }));
+  await waitFor(() => expect(list.getByRole("button", { current: true }).textContent).toContain("Upload 3"));
+  expect(list.getByRole("button", { name: /Upload 1/ })).toBeTruthy();
+  expect(server.posts.map((p) => p.path)).toEqual(["/api/runs/2/approve"]);
+});
+
+test("mobile reports open inline and release decisions stay on the full review page", async () => {
+  const server = serve(false);
+  server.items = [{ ...item(11, "review", {
+    mode: "change", status: "succeeded", error: null, summaryHeadline: "Restored photos", checkStatus: "passed", commits: 2,
+  }), canRelease: true, withChangesId: 11 }];
+  renderInbox();
+  const toggle = await screen.findByRole("button", { name: /Agent report/, expanded: false });
+  expect(screen.queryByRole("list", { name: "Waiting items" })).toBeNull();
+  fireEvent.click(toggle);
+  expect(await screen.findByText("Details for #11")).toBeTruthy();
+  expect(screen.getByText("Checks passed")).toBeTruthy();
+  expect(screen.getByRole("link", { name: "Review changes" }).getAttribute("href")).toBe("/runs/11#changes");
+  expect(screen.getByRole("link", { name: "Review release" }).getAttribute("href")).toBe("/runs/11#release");
+  expect(server.posts).toEqual([]);
+});
+
+test("Open in Pi previews the whole Inbox without a selection; cancel leaves the queue untouched", async () => {
+  const server = serve(true);
+  renderInbox();
+  fireEvent.click(await screen.findByRole("button", { name: "Open in Pi" }));
+  await screen.findByLabelText("Prompt for agent");
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(server.posts).toEqual([{ path: "/api/handoffs/manage-prompt", body: { scope: "inbox" } }]);
+  expect(screen.queryByRole("checkbox", { checked: true })).toBeNull();
+});
+
 test("Select all sends one Pi triage prompt, including grouped failures, the note and model", async () => {
   const server = serve(true);
   renderInbox();
@@ -308,7 +400,7 @@ test("Select all sends one Pi triage prompt, including grouped failures, the not
   await waitFor(() => expect(select.textContent).toContain("Pi · agy carbon"));
   fireEvent.change(select, { target: { value: "pi:agy carbon" } });
   fireEvent.change(screen.getByLabelText("Note for selected items"), { target: { value: "Check duplicates" } });
-  fireEvent.click(screen.getByRole("button", { name: "Continue in Pi" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open in Pi" }));
   const prompt = await screen.findByLabelText("Prompt for agent");
   expect(server.posts).toHaveLength(1);
   expect(server.posts[0].path).toBe("/api/items/handoff-prompt");
@@ -322,13 +414,13 @@ test("Select all sends one Pi triage prompt, including grouped failures, the not
   expect(server.posts).toHaveLength(2);
 });
 
-test("a single selection still leads with the item, with Pi available separately", async () => {
+test("a single selection prioritizes Pi and retains the item composer", async () => {
   const server = serve(true);
   server.items = [server.items.at(-1)!];
   renderInbox();
   fireEvent.click(await screen.findByRole("checkbox", { name: /^Select:/ }));
-  expect(screen.getByRole("button", { name: "Continue in item" }).classList.contains("btn-primary")).toBe(true);
-  expect(screen.getByRole("button", { name: "Continue in Pi" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Continue in item" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Open in Pi" }).classList.contains("btn-primary")).toBe(true);
   expect(screen.queryByRole("button", { name: "Get suggestions" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Actions" }));
   expect(screen.queryByRole("button", { name: "Run instructions now" })).toBeNull();
@@ -338,7 +430,7 @@ test("Enter previews the group in Pi; chat execution needs explicit instructions
   const server = serve(false);
   renderInbox();
   fireEvent.click(await screen.findByRole("button", { name: "Select all" }));
-  expect(screen.getByRole("button", { name: "Continue in Pi" }).classList.contains("btn-primary")).toBe(true);
+  expect(screen.getByRole("button", { name: "Open in Pi" }).classList.contains("btn-primary")).toBe(true);
   expect(screen.getByRole("button", { name: "Get suggestions" }).getAttribute("aria-describedby")).toBe("suggestions-hint");
   expect(screen.queryByRole("button", { name: "Run instructions now" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Actions" }));
@@ -364,8 +456,10 @@ test("one session card can focus Pi, select its members and return one or all wi
     } as NonNullable<ItemData["latestHandoff"]>;
   }
   renderInbox();
-  const toggle = await screen.findByRole("button", { name: /With Pi · 3 items/ });
+  const toggle = await screen.findByRole("button", { name: /Held by interactive Pi · 3 items/ });
   expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(toggle.textContent).toContain("tmux session 0, window 3");
+  expect(toggle.textContent).toContain("Owned by your Pi terminal");
   expect(screen.queryByText("See what failed")).toBeNull();
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Focus in tmux" })));
   expect(server.posts[0].path).toBe("/api/handoffs/12/focus");
@@ -375,16 +469,17 @@ test("one session card can focus Pi, select its members and return one or all wi
   const select = screen.getByRole("checkbox", { name: /Select all 3 items in Pi session/ });
   fireEvent.click(select);
   expect(screen.getByText("3 selected")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Open in Pi" }).hasAttribute("disabled")).toBe(true);
   fireEvent.click(select);
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
   try {
-    await act(async () => fireEvent.click(screen.getAllByRole("button", { name: "Return to pi-jobs" })[1]!));
-    expect(await screen.findByRole("button", { name: /With Pi · 2 items/ })).toBeTruthy();
+    await act(async () => fireEvent.click(screen.getAllByRole("button", { name: "Return item to Inbox" })[1]!));
+    expect(await screen.findByRole("button", { name: /Held by interactive Pi · 2 items/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Start" })).toBeTruthy();
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Return 2 to pi-jobs" })));
-    await waitFor(() => expect(screen.queryByText(/With Pi ·/)).toBeNull());
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Return 2 items to Inbox" })));
+    await waitFor(() => expect(screen.queryByText(/Held by interactive Pi ·/)).toBeNull());
     expect(screen.getAllByRole("button", { name: "Start" })).toHaveLength(2);
-    expect(screen.getByRole("button", { name: "Return to pi-jobs" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Return item to Inbox" })).toBeTruthy();
     expect(server.posts.slice(1)).toEqual([
       { path: "/api/handoffs/return", body: { handoffIds: [14] } },
       { path: "/api/handoffs/return", body: { handoffIds: [12, 16] } },
@@ -401,7 +496,10 @@ test("handed-off items stay out of single, selected and all starts until explici
   handed.latestHandoff = { id: 15, alive: false, returnedAt: null } as NonNullable<ItemData["latestHandoff"]>;
   server.items = [handed, item(11, "approval", pending)];
   renderInbox();
-  await screen.findByText("Handed to Pi");
+  const queue = await screen.findByRole("list", { name: "Waiting items" });
+  expect(within(queue).getByText("Held by Pi")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
+  fireEvent.click(within(queue).getByRole("button", { name: /Needs approval.*#11/ }));
   expect(screen.getAllByRole("button", { name: "Start" })).toHaveLength(1);
   expect(screen.queryByRole("button", { name: "Start all 2" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Select all" }));
@@ -409,7 +507,7 @@ test("handed-off items stay out of single, selected and all starts until explici
   expect(screen.getByRole("button", { name: "Start 1" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Combine 2 into one run" })).toBeNull();
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Return 1 to pi-jobs" })));
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Return 1 item to Inbox" })));
   expect(server.posts).toEqual([{ path: "/api/handoffs/return", body: { handoffIds: [15] } }]);
   confirm.mockRestore();
 });

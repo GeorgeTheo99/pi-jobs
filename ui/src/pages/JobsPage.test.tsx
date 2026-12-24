@@ -1,8 +1,9 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
-import { api, type ChatWithTurns, type Job } from "@/lib/api";
+import { api, type ChatWithTurns, type Job, type Run } from "@/lib/api";
 import { DockContext } from "@/lib/dock";
-import { JobOverview } from "./JobPage";
+import { toItem } from "@/lib/items";
+import { JobOverview, JobPage, JobTaskHistory } from "./JobPage";
 import { JobsPage } from "./JobsPage";
 
 const makeJob = (overrides: Partial<Job>): Job => ({
@@ -127,6 +128,7 @@ test("groups jobs into collapsible folders, filters by folder tab, and moves a s
 
   // Back to All and move "Daily check" into Backups via its inline move drawer.
   fireEvent.click(screen.getByRole("tab", { name: /^All/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Actions for Daily check" }));
   fireEvent.click(screen.getByRole("button", { name: "Move Daily check to folder" }));
   const movePanel = screen.getByLabelText("New folder for Daily check").closest("div")!;
   fireEvent.click(movePanel.querySelector("button")!); // First folder pill: "Backups"
@@ -140,31 +142,100 @@ test("supports bulk organizing multiple jobs and renaming a folder", async () =>
     makeJob({ id: 2, name: "R2 backup", folder: null }),
   ];
   vi.spyOn(api, "jobs").mockResolvedValue(jobs);
-  const organizeSpy = vi.spyOn(api, "organizeJobs").mockResolvedValue({ changed: 2, jobs: jobs.map((j) => ({ ...j, folder: "Backups" })) });
+  const rows = jobs.map((job, index) => ({ index, id: job.id, name: job.name, status: "update" as const,
+    changes: { folder: { before: job.folder, after: "Backups" } } }));
+  const organizeSpy = vi.spyOn(api, "bulkJobs").mockResolvedValueOnce({ rows, revision: "move-v1" })
+    .mockResolvedValueOnce({ rows, revision: "move-v1", applied: true });
   const renameSpy = vi.spyOn(api, "renameFolder").mockResolvedValue({ changed: 1, jobs: [{ ...jobs[0]!, folder: "Storage" }] });
 
   renderJobs();
   await screen.findByText("DB backup");
 
-  // Enter Organize mode, select all, and move to Backups.
-  fireEvent.click(screen.getByRole("button", { name: "Organize" }));
+  // Selection and Move work without entering Organize.
   fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+  fireEvent.click(screen.getByRole("button", { name: "Move" }));
   fireEvent.change(screen.getByLabelText("Destination folder"), { target: { value: "Backups" } });
-  fireEvent.click(screen.getByRole("button", { name: "Move to folder" }));
-
-  await waitFor(() =>
-    expect(organizeSpy).toHaveBeenCalledWith([
-      { jobId: 1, folder: "Backups" },
-      { jobId: 2, folder: "Backups" },
-    ]),
-  );
+  fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  const request = { action: "edit", jobIds: [1, 2], changes: { folder: "Backups" } };
+  fireEvent.click(await screen.findByRole("button", { name: "Move 2 jobs" }));
+  expect(organizeSpy.mock.calls).toEqual([[request, undefined], [request, "move-v1"]]);
+  await screen.findByText("Moved 2 jobs.");
 
   // Rename folder Ops -> Storage.
   fireEvent.click(screen.getByRole("button", { name: "Rename folder Ops" }));
   fireEvent.change(screen.getByLabelText("Rename folder Ops"), { target: { value: "Storage" } });
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
-  await waitFor(() => expect(renameSpy).toHaveBeenCalledWith("Ops", "Storage"));
+  await waitFor(() => expect(renameSpy).toHaveBeenCalledWith("Ops", "Storage", [1]));
+});
+
+test("selection survives a filter without hiding the scope, and opens only the chosen jobs in Pi", async () => {
+  const jobs = [
+    makeJob({ id: 1, name: "Backup", folder: "Work" }),
+    makeJob({ id: 2, name: "Cleanup", folder: "Work", command: "scripts/cleanup.sh" }),
+    makeJob({ id: 3, name: "Archived", folder: "Work", archived: true, enabled: false }),
+  ];
+  vi.spyOn(api, "jobs").mockResolvedValue(jobs);
+  const preview = vi.spyOn(api, "managePrompt").mockRejectedValue(new Error("Preview unavailable"));
+  const open = vi.spyOn(api, "manageHandoff");
+  renderJobs();
+  fireEvent.click(await screen.findByLabelText("Select Work folder"));
+  expect(screen.getByText("2 selected")).toBeTruthy();
+  expect(screen.queryByLabelText("Select Archived")).toBeNull();
+  const input = screen.getByRole("searchbox");
+  fireEvent.change(input, { target: { value: "Backup" } });
+  fireEvent.click(screen.getByRole("button", { name: "Exclude 1 hidden" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open in Pi" }));
+  expect(await screen.findByText("Preview unavailable")).toBeTruthy();
+  expect(preview).toHaveBeenCalledWith({ scope: "jobs", jobIds: [1] });
+  expect(open).not.toHaveBeenCalled();
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect((screen.getByLabelText("Select Backup") as HTMLInputElement).checked).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Clear selection" }));
+  fireEvent.change(input, { target: { value: "Nothing" } });
+  expect(screen.queryByRole("button", { name: "Open in Pi" })).toBeNull();
+});
+
+test("import previews a pasted YAML list, refuses stale apply, and retains the source", async () => {
+  vi.spyOn(api, "jobs").mockResolvedValue([]);
+  const rows = [{ name: "Alpha", id: null, index: 0, status: "create" as const,
+    changes: { enabled: { before: null, after: false } }, warning: "New jobs start paused." }];
+  const bulk = vi.spyOn(api, "bulkJobs").mockResolvedValueOnce({ revision: "initial", rows })
+    .mockRejectedValueOnce(new Error("Preview again.")).mockResolvedValueOnce({ revision: "replacement", rows })
+    .mockResolvedValueOnce({ revision: "replacement", rows, applied: true });
+  renderJobs();
+  await screen.findByText("No jobs yet");
+  fireEvent.click(screen.getByRole("button", { name: "Import" }));
+  const yaml = "jobs:\n  - name: Alpha";
+  fireEvent.change(screen.getByLabelText("Job definitions"), { target: { value: yaml } });
+  fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Import 1 job" }));
+  expect(await screen.findByText("Preview again.")).toBeTruthy();
+  expect((screen.getByLabelText("Job definitions") as HTMLTextAreaElement).value).toBe(yaml);
+  fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Import 1 job" }));
+  expect(await screen.findByText("Imported 1 job.")).toBeTruthy();
+  expect(bulk.mock.calls.map(([, revision]) => revision)).toEqual([undefined, "initial", undefined, "replacement"]);
+  expect(bulk.mock.calls[3]?.[0]).toEqual({ action: "import", jobs: [{ name: "Alpha" }], updateExisting: false });
+});
+
+test("delete requires a review, acknowledgment and a separate confirmation", async () => {
+  vi.spyOn(api, "jobs").mockResolvedValue([makeJob({ id: 9 })]);
+  const rows = [{ name: "DB backup", id: 9, index: 0, status: "delete" as const, changes: {} }];
+  const bulk = vi.spyOn(api, "bulkJobs").mockResolvedValueOnce({ revision: "delete-preview", rows })
+    .mockResolvedValueOnce({ revision: "delete-preview", rows, applied: true });
+  renderJobs();
+  fireEvent.click(await screen.findByLabelText("Select DB backup"));
+  fireEvent.change(screen.getByLabelText("More selected job actions"), { target: { value: "delete" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  const button = await screen.findByRole("button", { name: "Delete 1 job" });
+  expect((button as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.submit(button.closest("form")!);
+  expect(bulk.mock.calls).toHaveLength(1);
+  fireEvent.click(screen.getByLabelText(/Permanently delete these jobs/));
+  fireEvent.click(button);
+  await screen.findByText("Deleted 1 job.");
+  expect(bulk).toHaveBeenLastCalledWith({ action: "delete", jobIds: [9] }, "delete-preview");
 });
 
 test("filters jobs by search, status, and kind, and orders jobs and folders", async () => {
@@ -380,5 +451,240 @@ test("header AI organize button opens the docked panel with starter suggestions"
     expect(screen.getByText(/Organize my unfiled jobs into folders/)).toBeTruthy();
   } finally {
     unmount();
+  }
+});
+
+test("P0: fast typing, paste, caret preservation, reload, back/forward, and clear work reliably in Jobs search", async () => {
+  const jobs = [
+    makeJob({ id: 1, name: "Postgres backup", folder: "Backups" }),
+    makeJob({ id: 2, name: "R2 backup", folder: "Backups" }),
+    makeJob({ id: 3, name: "Notes backup", folder: "Backups" }),
+    makeJob({ id: 4, name: "Photos backup", folder: "Backups" }),
+    makeJob({ id: 5, name: "Support triage", folder: "Support", kind: "agent", command: null, prompt: "Triage" }),
+  ];
+  vi.spyOn(api, "jobs").mockResolvedValue(jobs);
+
+  const { router, unmount } = renderJobs("/jobs");
+  try {
+    await screen.findByText("Postgres backup");
+    const input = screen.getByRole("searchbox", { name: "Filter jobs" }) as HTMLInputElement;
+    input.focus();
+
+    // Rapid key-by-key typing ("b", "ba", "bac", "back", "backu", "backup") without waiting for router transitions.
+    let typed = "";
+    for (const ch of "backup") {
+      typed += ch;
+      fireEvent.change(input, { target: { value: typed } });
+    }
+    expect(input.value).toBe("backup");
+    expect(screen.getByText("Showing 4 of 5 jobs")).toBeTruthy();
+
+    // Wait for debounced URL sync, then verify mid-string caret editing is preserved.
+    await waitFor(() => expect(router.state.location.search).toBe("?q=backup"));
+    expect(input.value).toBe("backup");
+    input.setSelectionRange(1, 1);
+    fireEvent.change(input, { target: { value: "bXackup", selectionStart: 2, selectionEnd: 2 } });
+    expect(input.value).toBe("bXackup");
+    await waitFor(() => expect(router.state.location.search).toBe("?q=bXackup"));
+
+    // Paste replacement ("backup").
+    fireEvent.change(input, { target: { value: "backup" } });
+    expect(input.value).toBe("backup");
+    expect(screen.getByText("Showing 4 of 5 jobs")).toBeTruthy();
+
+    // Clear button clears immediately and keeps focus on the search input.
+    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+    expect(input.value).toBe("");
+    expect(document.activeElement).toBe(input);
+    expect(screen.getByText("Support triage")).toBeTruthy();
+    await waitFor(() => expect(router.state.location.search).toBe(""));
+
+    // External navigation (simulating browser Back/Forward to a filtered URL) syncs input.
+    await act(async () => {
+      await router.navigate("/jobs?q=triage");
+    });
+    expect(input.value).toBe("triage");
+    expect(screen.getByText("Showing 1 of 5 jobs")).toBeTruthy();
+
+    // Escape clears search.
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(input.value).toBe("");
+    await waitFor(() => expect(router.state.location.search).toBe(""));
+  } finally {
+    unmount();
+  }
+
+  // Reloading directly at /jobs?q=backup initializes the search box and filters immediately.
+  const reloaded = renderJobs("/jobs?q=backup");
+  try {
+    await screen.findByText("Postgres backup");
+    expect((screen.getByRole("searchbox", { name: "Filter jobs" }) as HTMLInputElement).value).toBe("backup");
+    expect(screen.getByText("Showing 4 of 5 jobs")).toBeTruthy();
+  } finally {
+    reloaded.unmount();
+  }
+});
+
+test("P1: Jobs rows show Enabled/Paused text, label controls, separate payload navigation, and explain impact before running or pausing", async () => {
+  const jobs = [
+    makeJob({ id: 1, name: "DB backup", folder: "Ops", enabled: true }),
+    makeJob({ id: 2, name: "Webhook triage", folder: "Ops", kind: "agent", baseRef: "main", prompt: "Fix {{payload}}", enabled: false }),
+  ];
+  vi.spyOn(api, "jobs").mockResolvedValue(jobs);
+  const runSpy = vi.spyOn(api, "runJob").mockResolvedValue({ id: 99 } as Run);
+  const patchSpy = vi.spyOn(api, "patchJob").mockResolvedValue({ ...jobs[0]!, enabled: false });
+
+  const { unmount } = renderJobs();
+  try {
+    await screen.findByText("DB backup");
+
+    // Visible text labels for state and row/group controls.
+    expect(screen.getByText("Enabled", { selector: "span" })).toBeTruthy();
+    expect(screen.getAllByText("Paused").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByRole("link", { name: "New job in Ops" }).textContent).toContain("New job");
+    expect(screen.getByRole("button", { name: "Rename folder Ops" }).textContent).toContain("Rename");
+    expect(screen.getByRole("button", { name: "Remove folder Ops" }).textContent).toContain("Remove");
+    fireEvent.click(screen.getByRole("button", { name: "Actions for DB backup" }));
+    expect(screen.getByRole("button", { name: "Move DB backup to folder" }).textContent).toContain("Folder");
+
+    // Payload jobs expose a navigation link rather than an immediate state-changing Run button.
+    fireEvent.click(screen.getByRole("button", { name: "Actions for Webhook triage" }));
+    const openToRun = screen.getByRole("link", { name: /Open to run/ });
+    expect(openToRun.getAttribute("href")).toBe("/jobs/2");
+
+    // Run now shows impact confirmation first; Cancel does not trigger API.
+    fireEvent.click(screen.getByRole("button", { name: "Actions for DB backup" }));
+    fireEvent.click(screen.getByRole("button", { name: "Run now" }));
+    expect(screen.getByText(/Executes its shell command directly/)).toBeTruthy();
+    expect(runSpy).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByText(/Executes its shell command directly/)).toBeNull();
+
+    // Pause switch explains impact before pausing.
+    fireEvent.click(screen.getByRole("switch", { name: "Pause DB backup" }));
+    expect(screen.getByText(/Future schedules, webhooks, and watch checks will be ignored/)).toBeTruthy();
+    expect(patchSpy).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Pause job" }));
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledWith(1, { enabled: false }));
+  } finally {
+    unmount();
+  }
+});
+
+test("P1 & P2: New job clarifies trigger gate, timezone, approval modes, Preflight effects, and Task history leads with time/outcome/duration", async () => {
+  vi.spyOn(api, "settings").mockResolvedValue({
+    defaultAgent: "pi",
+    maxConcurrent: 2,
+    notifyCommand: null,
+    desktopNotifyCommand: null,
+    publicUrl: null,
+    chatScratchDir: "/tmp/chats",
+    agents: { pi: { command: "pi -p {prompt}" } },
+    agentInfo: [],
+  });
+  vi.spyOn(api, "jobs").mockResolvedValue([]);
+  vi.spyOn(api, "piModels").mockResolvedValue({ models: [], error: null });
+  vi.spyOn(api, "schedulePreview").mockResolvedValue({
+    valid: true,
+    error: null,
+    next: ["2026-12-21T11:00:00.000Z", "2026-12-22T11:00:00.000Z"],
+    timeZone: "America/New_York",
+  });
+
+  const router = createMemoryRouter([{ path: "/jobs/new", element: <JobPage /> }], { initialEntries: ["/jobs/new"] });
+  const { unmount } = render(<RouterProvider router={router} />);
+  try {
+    await screen.findByRole("heading", { name: "New job" });
+    // Trigger gate no longer says ambiguous "Run immediately".
+    expect(screen.queryByRole("radio", { name: "Run immediately" })).toBeNull();
+    expect(screen.getByRole("radio", { name: "Start when triggered" })).toBeTruthy();
+    expect(screen.getByText(/Creating or saving this job does not start a run right away/)).toBeTruthy();
+
+    // Switching approval mode explains the mode.
+    fireEvent.click(screen.getByRole("radio", { name: "Approve first" }));
+    expect(screen.getByText(/Holds each triggered run in the Inbox as Needs approval/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("radio", { name: "Propose, then approve" }));
+    expect(screen.getByText(/Runs a read-only investigation first/)).toBeTruthy();
+
+    // Schedule presets preserved and preview clarifies server timezone and first-run timing.
+    fireEvent.click(screen.getByRole("button", { name: "Daily 6:00" }));
+    await screen.findByText(/First run fires/);
+    expect(screen.getByText(/Evaluated in server timezone \(America\/New_York\)/)).toBeTruthy();
+    expect(screen.getByText(/saving does not run immediately/i)).toBeTruthy();
+
+    // Preflight effects explained clearly.
+    expect(screen.getByText(/Preflight checks repo access, base branch, agent binary, and syntax without saving the job or starting a run/)).toBeTruthy();
+  } finally {
+    unmount();
+  }
+
+  // Task history leads with time, outcome, and duration (including slept elapsed) without repeating the job title.
+  const job = makeJob({ id: 7, name: "Nightly backup" });
+  const run1: Run = {
+    id: 50,
+    jobId: 7,
+    trigger: "schedule",
+    status: "succeeded",
+    agent: "pi",
+    payload: null,
+    attempt: 1,
+    retryOf: null,
+    notBefore: null,
+    followUpOf: null,
+    instructions: null,
+    mode: "command",
+    itemId: 50,
+    sessionId: null,
+    repliedAt: null,
+    closedAt: null,
+    branch: null,
+    worktree: null,
+    baseCommit: null,
+    headCommit: null,
+    commits: 0,
+    exitCode: 0,
+    checkStatus: null,
+    pushedTo: null,
+    stillToShip: null,
+    error: null,
+    summaryHeadline: "Backed up 14 tables",
+    createdAt: "2026-12-20T03:00:00.000Z",
+    startedAt: "2026-12-20T03:00:00.000Z",
+    finishedAt: "2026-12-20T13:02:00.000Z",
+    awakeMs: 42_000,
+  };
+  const taskRouter = createMemoryRouter(
+    [
+      {
+        path: "/",
+        element: (
+          <JobTaskHistory
+            job={job}
+            items={[
+              toItem({
+                id: 50,
+                jobId: 7,
+                state: "closed",
+                verdict: "unknown",
+                runs: [run1],
+                latestWorkId: 50,
+                withChangesId: null,
+                replied: false,
+                canRelease: false,
+              }),
+            ]}
+          />
+        ),
+      },
+    ],
+    { initialEntries: ["/"] },
+  );
+  const history = render(<RouterProvider router={taskRouter} />);
+  try {
+    expect(screen.getByText("Backed up 14 tables")).toBeTruthy();
+    expect(screen.getByText("42s awake (10h 2m elapsed)")).toBeTruthy();
+    expect(screen.queryByText("Nightly backup")).toBeNull();
+  } finally {
+    history.unmount();
   }
 });

@@ -1,17 +1,33 @@
 import { Fragment, type ReactNode } from "react";
 
+export interface MarkdownFileNav {
+  /** Maps a decoded file path (absolute or relative) to a changed file path in the diff, or null. */
+  matchFile: (rawPath: string) => string | null;
+  /** Jumps to and expands the matched file in the diff navigator. */
+  onOpenFile: (matchedPath: string) => void;
+}
+
 /**
  * Renders the small Markdown subset agents write in reports: headings, paragraphs, bullet and
  * numbered lists (one level of nesting), quotes, fenced code, rules, tables, and inline bold,
- * italics, code and http(s) links. It builds React elements, never HTML, so report text can't inject markup.
+ * italics, code, http(s) links, and file:// references. It builds React elements, never HTML, so
+ * report text can't inject markup.
  */
-export function Markdown({ text, className = "" }: { text: string; className?: string }) {
-  return <div className={`prose-report ${className}`}>{blocks(text.replace(/\r\n?/g, "\n"))}</div>;
+export function Markdown({
+  text,
+  className = "",
+  fileNav,
+}: {
+  text: string;
+  className?: string;
+  fileNav?: MarkdownFileNav;
+}) {
+  return <div className={`prose-report ${className}`}>{blocks(text.replace(/\r\n?/g, "\n"), fileNav)}</div>;
 }
 
 type ListItem = { text: string; children: string[] };
 
-function blocks(text: string): ReactNode[] {
+function blocks(text: string, fileNav?: MarkdownFileNav): ReactNode[] {
   const lines = text.split("\n");
   const out: ReactNode[] = [];
   let i = 0;
@@ -34,7 +50,7 @@ function blocks(text: string): ReactNode[] {
     const heading = /^\s*(#{1,6})\s+(.*)$/.exec(line);
     if (heading) {
       const Tag = heading[1]!.length <= 2 ? "h3" : "h4";
-      out.push(<Tag key={key()}>{inline(heading[2]!)}</Tag>);
+      out.push(<Tag key={key()}>{inline(heading[2]!, fileNav)}</Tag>);
       i++;
       continue;
     }
@@ -54,7 +70,7 @@ function blocks(text: string): ReactNode[] {
             <thead>
               <tr>
                 {head.map((cell, n) => (
-                  <th key={n}>{inline(cell)}</th>
+                  <th key={n}>{inline(cell, fileNav)}</th>
                 ))}
               </tr>
             </thead>
@@ -62,7 +78,7 @@ function blocks(text: string): ReactNode[] {
               {rows.map((row, r) => (
                 <tr key={r}>
                   {head.map((_, n) => (
-                    <td key={n}>{inline(row[n] ?? "")}</td>
+                    <td key={n}>{inline(row[n] ?? "", fileNav)}</td>
                   ))}
                 </tr>
               ))}
@@ -75,7 +91,7 @@ function blocks(text: string): ReactNode[] {
     if (/^\s*>/.test(line)) {
       const body: string[] = [];
       while (i < lines.length && /^\s*>/.test(lines[i]!)) body.push(lines[i++]!.replace(/^\s*>\s?/, ""));
-      out.push(<blockquote key={key()}>{blocks(body.join("\n"))}</blockquote>);
+      out.push(<blockquote key={key()}>{blocks(body.join("\n"), fileNav)}</blockquote>);
       continue;
     }
     const marker = listMarker(line);
@@ -100,8 +116,8 @@ function blocks(text: string): ReactNode[] {
         <List key={key()}>
           {items.map((item, n) => (
             <li key={n}>
-              {inline(item.text)}
-              {item.children.length > 0 && blocks(item.children.join("\n"))}
+              {inline(item.text, fileNav)}
+              {item.children.length > 0 && blocks(item.children.join("\n"), fileNav)}
             </li>
           ))}
         </List>,
@@ -123,7 +139,7 @@ function blocks(text: string): ReactNode[] {
         {paragraph.map((part, n) => (
           <Fragment key={n}>
             {n > 0 && <br />}
-            {inline(part)}
+            {inline(part, fileNav)}
           </Fragment>
         ))}
       </p>,
@@ -150,23 +166,92 @@ function listMarker(line: string): { indent: number; ordered: boolean; text: str
   return { indent: m[1]!.length, ordered: /\d/.test(m[2]!), text: m[3]! };
 }
 
-const INLINE = /(`+)([^`]|[^`][\s\S]*?[^`])\1|\*\*([^*]+?)\*\*|__([^_]+?)__|\*([^*\s][^*]*?)\*|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
+function parseFileUrl(url: string): { path: string; lineRef: string | null; shortLabel: string } {
+  const withoutScheme = url.replace(/^file:\/\/(?:localhost)?/i, "");
+  const hashIdx = withoutScheme.indexOf("#");
+  const rawPath = hashIdx === -1 ? withoutScheme : withoutScheme.slice(0, hashIdx);
+  const rawHash = hashIdx === -1 ? "" : withoutScheme.slice(hashIdx + 1);
+  let decodedPath = rawPath;
+  try {
+    decodedPath = decodeURIComponent(rawPath);
+  } catch {
+    // Keep rawPath if percent-encoding is malformed.
+  }
+  // Support trailing :line or :line-line on path when no #L anchor exists.
+  let cleanPath = decodedPath;
+  let lineRef: string | null = rawHash ? `#${rawHash}` : null;
+  if (!lineRef) {
+    const colonLine = /:(\d+(?:[-:]\d+)?)$/.exec(decodedPath);
+    if (colonLine) {
+      cleanPath = decodedPath.slice(0, colonLine.index);
+      lineRef = `:${colonLine[1]}`;
+    }
+  }
+  const segments = cleanPath.split("/").filter(Boolean);
+  const tail = segments.length <= 2 ? cleanPath : segments.slice(-2).join("/");
+  return { path: cleanPath, lineRef, shortLabel: `${tail}${lineRef ?? ""}` };
+}
 
-function inline(text: string): ReactNode[] {
+function renderFileRef(
+  key: number,
+  url: string,
+  explicitLabel: string | null,
+  fileNav?: MarkdownFileNav,
+): ReactNode {
+  const { path, lineRef, shortLabel } = parseFileUrl(url);
+  const label = explicitLabel
+    ? lineRef && !explicitLabel.includes(lineRef) && !explicitLabel.includes(lineRef.slice(1))
+      ? `${explicitLabel}${lineRef}`
+      : explicitLabel
+    : shortLabel;
+  const matched = fileNav?.matchFile(path) ?? null;
+  const title = lineRef ? `${path}${lineRef}` : path;
+  if (matched && fileNav) {
+    return (
+      <button
+        key={key}
+        type="button"
+        onClick={() => fileNav.onOpenFile(matched)}
+        title={`Jump to diff: ${title}`}
+        className="inline-flex max-w-full cursor-pointer items-center rounded-[5px] border border-amber/40 bg-amber/10 px-1.5 py-0.5 font-mono text-[0.85em] leading-snug break-all text-amber hover:bg-amber/20"
+      >
+        {label}
+      </button>
+    );
+  }
+  return (
+    <code key={key} title={title}>
+      {label}
+    </code>
+  );
+}
+
+const INLINE =
+  /(`+)([^`]|[^`][\s\S]*?[^`])\1|\*\*([^*]+?)\*\*|__([^_]+?)__|\*([^*\s][^*]*?)\*|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|\[([^\]]+)\]\((file:\/\/[^\s)]+)\)|(file:\/\/[^\s<>)\]]+)/g;
+
+function inline(text: string, fileNav?: MarkdownFileNav): ReactNode[] {
   const out: ReactNode[] = [];
   let last = 0;
   for (const m of text.matchAll(INLINE)) {
     if (m.index > last) out.push(text.slice(last, m.index));
     const key = out.length;
     if (m[2] !== undefined) out.push(<code key={key}>{m[2].trim()}</code>);
-    else if (m[3] !== undefined || m[4] !== undefined) out.push(<strong key={key}>{inline(m[3] ?? m[4]!)}</strong>);
-    else if (m[5] !== undefined) out.push(<em key={key}>{inline(m[5])}</em>);
-    else
+    else if (m[3] !== undefined || m[4] !== undefined) out.push(<strong key={key}>{inline(m[3] ?? m[4]!, fileNav)}</strong>);
+    else if (m[5] !== undefined) out.push(<em key={key}>{inline(m[5], fileNav)}</em>);
+    else if (m[7] !== undefined)
       out.push(
         <a key={key} href={m[7]} target="_blank" rel="noreferrer noopener">
           {m[6]}
         </a>,
       );
+    else if (m[9] !== undefined) out.push(renderFileRef(key, m[9], m[8]!, fileNav));
+    else if (m[10] !== undefined) {
+      // Trim trailing sentence punctuation (period, comma, semicolon) off bare file:// URLs.
+      const cleaned = m[10].replace(/[.,;]+$/, "");
+      const trailing = m[10].slice(cleaned.length);
+      out.push(renderFileRef(key, cleaned, null, fileNav));
+      if (trailing) out.push(trailing);
+    }
     last = m.index + m[0].length;
   }
   if (last < text.length) out.push(text.slice(last));
