@@ -2,6 +2,7 @@ import { ChevronDown } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { api, type Finding, type FindingAction, type Job } from "@/lib/api";
+import { usePoll } from "@/lib/usePoll";
 import { Evidence } from "./Evidence";
 import { ErrorNote, Field } from "./ui";
 
@@ -9,6 +10,27 @@ const decisions: Record<FindingAction, string> = {
   prepare: "Prepare a task for approval", defer: "Defer", expected: "Mark as expected", physical: "Needs a physical check", dismiss: "Dismiss",
   merge: "Merge into another finding", link: "Link a work item", reopen: "Reopen",
 };
+
+/** The server caps a task description at this. */
+const MAX_TASK = 2000;
+
+/** Jobs that can take on a finding: work waits for approval, stays local, and is released by hand. */
+const canImplement = (job: Job, finding: Finding) =>
+  job.kind === "agent" && job.id !== finding.jobId && job.enabled && job.approveRuns && !job.autoRelease && !job.pushBranch;
+
+function JobSelect({ finding, value, onChange }: { finding: Finding; value: string; onChange: (value: string) => void }) {
+  const { data, error } = usePoll(api.jobs, null);
+  const jobs = data?.filter((job) => canImplement(job, finding));
+  return <>
+    <Field label="Job" hint={jobs?.length === 0 ? "No enabled agent job has approval, no branch push and manual release." : undefined}>
+      {(p) => <select {...p} className="field" value={value} onChange={(e) => onChange(e.target.value)}>
+        <option value="">Choose a job</option>
+        {jobs?.map((job) => <option key={job.id} value={job.id}>{job.name}</option>)}
+      </select>}
+    </Field>
+    <ErrorNote error={error} />
+  </>;
+}
 
 function Decision({ finding, findings, refresh }: { finding: Finding; findings: Finding[]; refresh: () => Promise<unknown> }) {
   const [action, setAction] = useState<FindingAction | "">("");
@@ -32,7 +54,7 @@ function Decision({ finding, findings, refresh }: { finding: Finding; findings: 
       }
       if (action === "prepare" && targetId) {
         const job = await api.job(targetId);
-        if (job.kind !== "agent" || job.id === finding.jobId || job.autoRelease || job.pushBranch || !job.approveRuns || !job.enabled) {
+        if (!canImplement(job, finding)) {
           throw new Error("Choose a separate enabled agent job with approval, no branch push and manual release.");
         }
         if (!window.confirm(`Send only finding #${finding.id} and your task description to “${job.name}” (${job.repoPath})? Work will wait for approval.`)) return;
@@ -52,7 +74,15 @@ function Decision({ finding, findings, refresh }: { finding: Finding; findings: 
   return (
     <fieldset disabled={saving} className="grid min-w-0 max-w-xl gap-3">
       <select className="field" aria-label={`Decision for finding #${finding.id}`} value={action}
-        onChange={(e) => { setAction(e.target.value as FindingAction | ""); setTarget(""); setError(null); }}>
+        onChange={(e) => {
+          const next = e.target.value as FindingAction | "";
+          // The finding is the draft of its own task; a reason for another decision isn't.
+          if (next === "prepare") setReason(`${finding.title}\n\n${finding.detail}`.trim().slice(0, MAX_TASK));
+          else if (action === "prepare") setReason("");
+          setAction(next);
+          setTarget("");
+          setError(null);
+        }}>
         <option value="">Choose a decision…</option>
         {Object.entries(decisions).map(([key, label]) => (key === "reopen" && finding.status === "open") || (key === "prepare" && (finding.status !== "open" || finding.itemId)) ? null : <option key={key} value={key}>{label}</option>)}
       </select>
@@ -63,14 +93,16 @@ function Decision({ finding, findings, refresh }: { finding: Finding; findings: 
             .map((f) => <option key={f.id} value={f.id}>#{f.id} · {f.title}</option>)}
         </select>}
       </Field>}
-      {action === "prepare" && <Field label="Implementation job number" hint="Use a separate agent job with approval and manual release. No evidence or private notes will be copied.">
-        {(p) => <input {...p} className="field" type="number" min={1} value={target} onChange={(e) => setTarget(e.target.value)} />}
-      </Field>}
+      {action === "prepare" && <JobSelect finding={finding} value={target} onChange={setTarget} />}
       {action === "link" && <Field label="Work item number" hint="Use an existing item with manual release. Linking does not start or approve work.">
         {(p) => <input {...p} className="field" type="number" min={1} value={target} onChange={(e) => setTarget(e.target.value)} />}
       </Field>}
       {action && <>
-        <Field label={action === "prepare" ? "Task description" : "Reason"}>{(p) => <input {...p} className="field" value={reason} onChange={(e) => setReason(e.target.value)} />}</Field>
+        {action === "prepare"
+          ? <Field label="Task description" hint="Only this text is sent, not the evidence.">
+              {(p) => <textarea {...p} className="field resize-y" rows={8} maxLength={MAX_TASK} value={reason} onChange={(e) => setReason(e.target.value)} />}
+            </Field>
+          : <Field label="Reason">{(p) => <input {...p} className="field" value={reason} onChange={(e) => setReason(e.target.value)} />}</Field>}
         <button type="button" className="btn btn-primary justify-self-start" disabled={!reason.trim() || (targeted && (!Number.isSafeInteger(Number(target)) || Number(target) < 1))}
           onClick={() => void save()}>{saving ? "Saving…" : decisions[action]}</button>
       </>}

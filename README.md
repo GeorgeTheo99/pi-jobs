@@ -173,6 +173,10 @@ Existing jobs keep their current execution behaviour until reviewed. See
 [Workspace operation and producer contract](docs/workspaces.md) before enabling
 this on a job, especially one with automatic releases.
 
+`pi-jobs digest` gathers what failed, what you said and what you turned down, so a job can
+propose lasting fixes for repeated problems. See
+[Improving jobs from their own history](docs/workspaces.md#improving-jobs-from-their-own-history).
+
 ## Managing jobs
 
 **Inbox** is for decisions. On a wide screen, use the arrow keys to move between reports,

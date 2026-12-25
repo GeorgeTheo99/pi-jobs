@@ -273,6 +273,10 @@ test("an opted-in command publishes a report, not a failed execution, and new ru
   const findings = (await call("GET","/api/workspace/findings")).json;
   assert.equal(findings.length,1);
   assert.equal(findings[0].count,2);
+  const briefing = async (body: object) => (await call("POST", "/api/handoffs/manage-prompt", body)).json.prompt as string;
+  const listed = `Finding #${findings[0].id} · job #${job.id} · last seen in run #${findings[0].lastRunId} · ${JSON.stringify(findings[0].title)}`;
+  assert.ok((await briefing({ scope: "inbox" })).includes(listed), "Open in Pi on the Inbox covers findings");
+  assert.ok(!(await briefing({ scope: "jobs" })).includes(listed));
   const decision = url + "/findings/" + findings[0].id;
   const target = store.createJob(jobInput({approveRuns:true}), null);
   const request = { action:"prepare", targetId:target.id, targetRevision:target.updatedAt,
@@ -282,7 +286,7 @@ test("an opted-in command publishes a report, not a failed execution, and new ru
   assert.equal(referral.status,200);
   const pending = store.getRun(referral.json.itemId);
   assert.equal(pending?.status,"awaiting_approval");
-  assert.deepEqual(JSON.parse(pending!.payload!),{finding:findings[0].id,ownerRequest:request.reason});
+  assert.deepEqual(JSON.parse(pending!.payload!),{title:request.reason,finding:findings[0].id,ownerRequest:request.reason});
   assert.equal((await call("POST", decision, request)).status,409);
   assert.equal((await call("POST", report+"/pin", {pinned:true})).json.pinned,true);
   assert.equal((await call("POST",url+"/findings/"+findings[0].id,{action:"defer",reason:"physical check"})).status,200);

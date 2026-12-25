@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.43.0",
+  "version": "0.44.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Checks where only tests timed out run once more on the same commit, and work that passed on the second try waits for your review. Failures show every alert a script reports. Expired tokens are no longer retried, and unrecognized errors are labeled unknown instead of transient."
+    "releaseNotes": "Jobs can improve from their own history: pi-jobs digest gathers repeated failures and what you said about them, and a paused template proposes one lasting fix a night. Findings draft their own task, let you pick the job, leave the Inbox while work is under way, and appear in Open in Pi."
   },
   "private": true,
   "license": "Apache-2.0",

@@ -104,3 +104,13 @@ test("client-config reads the token from stdin and refuses unsafe URLs", (t) => 
   assert.equal(box.run(["client-config", "http://100.64.0.1/pi-jobs"], token).status, 0, "tailnet HTTP is fine");
   assert.equal(box.run(["bogus"]).status, 2);
 });
+
+test("digest works inside a run, prints nothing to watch without evidence, and refuses bad options", (t) => {
+  const box = sandbox(t);
+  assert.equal(box.run(["token", "create", "admin"]).status, 0);
+  const digest = box.run(["digest"]);
+  assert.equal(digest.status, 0, digest.stderr);
+  assert.deepEqual(JSON.parse(digest.stdout).failures, []);
+  assert.deepEqual([box.run(["digest", "--watch"]).status, box.run(["digest", "--watch"]).stdout], [0, ""]);
+  for (const args of [["--days", "0"], ["--job", "x"], ["--nope"]]) assert.equal(box.run(["digest", ...args]).status, 1);
+});

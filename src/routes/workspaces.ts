@@ -125,7 +125,8 @@ export function workspaceRoutes(ctx: AppContext): Route[] {
         // Explicit, minimal referral. No report, private memory, raw evidence or session is copied.
         return store.transaction(() => {
           const item = store.createRun(target.id, "manual", target.agent ?? store.getSettings().defaultAgent,
-            JSON.stringify({ finding: Number(findingId), ownerRequest: reason.trim() }), "awaiting_approval");
+            // Lists name an item by its payload's title.
+            JSON.stringify({ title: reason.trim().split("\n")[0]!.slice(0, 160), finding: Number(findingId), ownerRequest: reason.trim() }), "awaiting_approval");
           store.db.prepare("UPDATE workspace_findings SET item_id=? WHERE job_id=? AND id=?")
             .run(item.id, job.id, Number(findingId));
           store.db.prepare("INSERT INTO workspace_finding_actions(finding_id,action,reason,target_id,through_run_id,created_at) VALUES (?,?,?,?,?,?)")

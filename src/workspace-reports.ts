@@ -167,13 +167,14 @@ export function readArtifact(store: Store, stateDir: string, jobId: number, runI
   return { data: readPublished(stateDir, jobId, file), type: file.type };
 }
 
+/** A job's findings, or for the Inbox every open one that needs a decision: once a work item takes a finding on, it is back only when a later run reports it again. */
 export function listFindings(store: Store, jobId?: number): Finding[] {
   const rows = store.db.prepare(`SELECT f.id, f.job_id AS jobId, f.key, h.title, h.detail, f.status,
     f.first_run_id AS firstRunId, f.last_run_id AS lastRunId, f.count, f.item_id AS itemId, f.reason,
     (SELECT json_group_array(e.value) FROM json_each(h.evidence) e
       WHERE EXISTS (SELECT 1 FROM workspace_report_files a WHERE a.run_id=h.run_id AND a.name=e.value)) AS evidence
     FROM workspace_findings f JOIN workspace_finding_history h ON h.job_id=f.job_id AND h.key=f.key AND h.run_id=f.last_run_id
-    WHERE ${jobId === undefined ? "f.status='open' AND NOT EXISTS (SELECT 1 FROM workspaces w WHERE w.job_id=f.job_id AND w.archived)" : "f.job_id=?"}
+    WHERE ${jobId === undefined ? "f.status='open' AND (f.item_id IS NULL OR f.last_run_id > f.item_id) AND NOT EXISTS (SELECT 1 FROM workspaces w WHERE w.job_id=f.job_id AND w.archived)" : "f.job_id=?"}
     ORDER BY f.status='open' DESC, f.last_run_id DESC, f.id`)
     .all(...(jobId === undefined ? [] : [jobId])) as unknown as (Omit<Finding, "evidence"> & { evidence: string })[];
   return rows.map((row) => ({ ...row, evidence: JSON.parse(row.evidence) }));

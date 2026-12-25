@@ -2,7 +2,9 @@
 
 One job id, one private working directory. Jobs that have never opted in are
 unchanged. Opening the page does not allocate storage. Use **Jobs → Workspace**
-to review and enable a job. Disabling a configured workspace turns off memory and publication; it does not\nrestore legacy unscoped access. A workspace-only producer may refuse to run.\nDo not enable on a Pi launcher until its profile
+to review and enable a job. Disabling a configured workspace turns off memory and publication; it does not
+restore legacy unscoped access. A workspace-only producer may refuse to run.
+Do not enable on a Pi launcher until its profile
 loads a version of pi-shared with job-scoped memory. The server cannot enforce
 the behaviour of another agent's tools. This is context separation, **not
 an OS sandbox**: as with any command or coding agent running as your account,
@@ -99,10 +101,13 @@ Write UTF-8 Markdown and any evidence first. Write `manifest.json` last:
 The Inbox displays open findings separately from run items, including after
 a successful run. Discuss in focused chat, merge same-job duplicates, defer,
 mark expected, request physical verification, dismiss or reopen with reasons.
-For implementation, choose **Prepare a task for approval**. Enter an enabled,
-approval-gated agent job number (no branch push or automatic release) and
-a sanitized task description. Only the finding number and your description
-are copied to the new waiting item. Nothing starts until separately approved.
+For implementation, choose **Prepare a task for approval**. Pick one of the
+enabled, approval-gated agent jobs (no branch push or automatic release) and
+edit the task description, which starts as the finding's own text. Only the
+finding number and that description are copied to the new waiting item.
+Nothing starts until separately approved. While a work item stands for a
+finding, the Inbox shows the item instead; the finding returns when a later
+run reports it again. The job's Workspace always lists it.
 Alternatively link an existing manually released work item. Neither action
 verifies a fix. Retest via a supported job run.
 
@@ -128,3 +133,31 @@ Age alone is not proof of obsolescence. Use pi-shared's `pi-memory-review`
 outside the job for revision-checked archival of an approved section, preserving
 a backup. Archive completed notes manually after review; notepad prose has no
 reliable automatic completion signal.
+
+## Improving jobs from their own history
+
+`pi-jobs digest` prints, as JSON, what the last 14 days (`--days`) say about how
+the jobs are doing: failures grouped by cause, what the owner wrote on items, in
+chats and in Pi sessions opened from pi-jobs, what was dismissed or finished in
+Pi, and, with `--job <id>`, that job's findings and how they turned out. It reads
+the local database and session files without changing them, works inside a run,
+and isn't available over the API. Bare approvals are only counted, long
+credential-like strings are redacted, and `omitted` says what was left out.
+Messages can still hold private details: treat the output as confidential.
+
+[This paused template](improvement-review.example.json) reviews it each night. The
+watch command `pi-jobs digest --job <its own id> --watch` prints nothing, so no
+agent starts, unless there is new evidence or an improvement finished 14 days ago
+is due a look. It also holds back new reviews while three proposals are undecided.
+To use it:
+
+1. Import it, then put the new job's id in its watch command and instructions.
+2. Enable its workspace with memory off: findings carry what it needs to know.
+3. For each repository, add an agent job that requires approval, doesn't push
+   branches or release automatically, and does what `ownerRequest` in its payload
+   says. Findings are sent to these.
+4. Run **Check now** and read the report before giving it a schedule.
+
+The reviewer runs as you, like any agent job. The CLI refuses changes inside a
+run, but its instructions are what keep it from editing other files. Keep checks,
+permissions and release rules a person's decision.

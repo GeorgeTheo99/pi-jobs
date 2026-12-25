@@ -142,6 +142,32 @@ test("linking requires an existing manually released item and separate approval,
   expect(confirm).toHaveBeenCalledWith(expect.stringContaining("item #6"));
 });
 
+test("a finding drafts its own task for a job that can take it, and sends the edited text", async () => {
+  const { writes, confirm } = serve({ findings: [{ id: 2, jobId: 1, title: "Unexpected scale", detail: "Await the resize", key: "canvas.zoom", status: "open",
+    firstRunId: 22, lastRunId: 22, count: 1, itemId: null, reason: "", evidence: [] }] });
+  const target = { ...job, id: 5, name: "Improvements", kind: "agent", approveRuns: true, pushBranch: false, updatedAt: "v1" };
+  vi.spyOn(api, "jobs").mockResolvedValue([job, target, { ...target, id: 6, name: "Pushes", pushBranch: true }, { ...target, id: 7, name: "Ships", autoRelease: true }] as Awaited<ReturnType<typeof api.jobs>>);
+  openJob();
+  fireEvent.click(await screen.findByText("Unexpected scale"));
+  vi.spyOn(api, "job").mockResolvedValue(target as Awaited<ReturnType<typeof api.job>>);
+  const decision = screen.getByLabelText("Decision for finding #2");
+  fireEvent.change(decision, { target: { value: "prepare" } });
+  await screen.findByRole("option", { name: "Improvements" });
+  expect(screen.queryByRole("option", { name: "Pushes" })).toBeNull();
+  expect(screen.queryByRole("option", { name: "Ships" })).toBeNull();
+  const task = () => screen.getByLabelText<HTMLTextAreaElement>("Task description");
+  expect(task().value).toBe("Unexpected scale\n\nAwait the resize");
+  fireEvent.change(decision, { target: { value: "dismiss" } });
+  expect(screen.getByLabelText<HTMLInputElement>("Reason").value).toBe("");
+  fireEvent.change(decision, { target: { value: "prepare" } });
+  fireEvent.change(await screen.findByLabelText("Job"), { target: { value: "5" } });
+  fireEvent.change(task(), { target: { value: "Await the resize in tests" } });
+  confirm.mockReturnValue(true);
+  fireEvent.click(screen.getByRole("button", { name: "Prepare a task for approval" }));
+  await waitFor(() => expect(writes).toEqual([{ path: `${base}/findings/2`,
+    body: { action: "prepare", reason: "Await the resize in tests", lastRunId: 22, targetId: 5, targetRevision: "v1" } }]));
+});
+
 test("one-shot bypass uses the dedicated endpoint without changing workspace settings", async () => {
   const { writes, confirm } = serve();
   confirm.mockReturnValue(true);

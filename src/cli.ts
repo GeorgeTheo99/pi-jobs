@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
+import { parseArgs } from "node:util";
 import { RepoState } from "./changes.ts";
 import { readJobFile } from "./job-file.ts";
 import { loadConfig } from "./config.ts";
@@ -66,6 +67,11 @@ const USAGE = `Usage:
   pi-jobs item split|accept <latestBatchRunId> [--json]
   pi-jobs item close <runId...> [--json]
   pi-jobs item reopen <runId...> [--json]
+
+  pi-jobs digest [--days <n>] [--job <id>] [--watch]
+                                                  What failed, what you said and how improvements went, as JSON, from this
+                                                  Mac's server and Pi sessions. --job: the job proposing improvements.
+                                                  --watch: one line for a watch command, or nothing without new evidence
 
   pi-jobs runs [--job <id>] [--limit <n>] [--json]
   pi-jobs run get <id> [--log] [--json]
@@ -1171,6 +1177,24 @@ async function main(argv: string[]): Promise<number> {
       for (const [name, revision] of Object.entries(report.revisions)) console.log(`${name}: ${revision}`);
     }
     return report.ok ? 0 : 1;
+  }
+  if (command === "digest") {
+    const usage = "Usage: pi-jobs digest [--days <1-90>] [--job <id>] [--watch]";
+    try {
+      const { values } = parseArgs({ args: argv.slice(1), options: { days: { type: "string", default: "14" }, job: { type: "string" }, watch: { type: "boolean" } } });
+      const days = Number(values.days);
+      const jobId = values.job === undefined ? undefined : Number(values.job);
+      if (!Number.isInteger(days) || days < 1 || days > 90 || (jobId !== undefined && (!Number.isSafeInteger(jobId) || jobId < 1))) throw new Error(usage);
+      const { buildDigest, digestItem, formatDigest } = await import("./digest.ts");
+      const digest = buildDigest(path.join(loadConfig().stateDir, "pi-jobs.db"), { days, jobId });
+      const item = values.watch ? digestItem(digest) : null;
+      if (!values.watch) console.log(formatDigest(digest));
+      else if (item) console.log(JSON.stringify(item));
+      return 0;
+    } catch (error) {
+      console.error((error as Error).message);
+      return 1;
+    }
   }
   const inChat = Boolean(process.env.PI_JOBS_CHAT_ID);
   if (command === "version" || command === "--version" || command === "update") {

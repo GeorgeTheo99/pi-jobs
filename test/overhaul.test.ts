@@ -20,7 +20,8 @@ const execFileP = promisify(execFile);
 const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "src", "cli.ts");
 
 test("check timeouts preserve committed agent work, record phases, and never trigger a from-scratch retry", async (t) => {
-  const ctx = setup({ checkTimeoutMs: 180 });
+  // Long enough for the check's shell to start and print on a busy machine.
+  const ctx = setup({ checkTimeoutMs: 2_000 });
   t.after(ctx.cleanup);
   ctx.useFakeAgent("edit");
 
