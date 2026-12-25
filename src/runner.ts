@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { readFile, readdir, rm, rmdir, stat } from "node:fs/promises";
 import { agentCommand, buildArgv, commandProgram, piModelOf, resolveExecutable, supportsSessions, withLiveStream, withSession, type StreamProtocol } from "./agents.ts";
 import { RepoState, nothingToMerge } from "./changes.ts";
@@ -13,8 +14,8 @@ import { NETWORK_TIMEOUT_MS, REMOTE, baseBranch, directoryKey, git, isFetchableB
 import { Wakefulness, awakeTimeout } from "./awake.ts";
 import { headlessEnv, runInGroup, terminate, type ProcessHandle } from "./process.ts";
 import { PI_NEW_SESSION, agentOutput, buildBatchInstructions, buildPrompt, mergeStillToShip, releaseOutcome, stillToShip, type PreviousRun } from "./prompt.ts";
-import { WAITING_STATES, alreadyReleased, autoReleaseBlocker, listItems, type Wait } from "./items.ts";
-import { explicitVerdict, extractFailureReason, summarizePayload } from "./report.ts";
+import { WAITING_STATES, alreadyReleased, autoReleaseBlocker, checkedAgain, listItems, type Wait } from "./items.ts";
+import { explicitVerdict, extractFailureReason, onlyTimedOut, summarizePayload } from "./report.ts";
 import {
   NON_RETRYABLE_FAILURES,
   classifyFailureKind,
@@ -127,6 +128,8 @@ export interface RunnerOptions {
   checkTimeoutMs?: number;
   /** Retries on transient watch command non-zero exit (default 1). */
   watchRetries?: number;
+  /** Wait before a check that only timed out runs once more, in ms (0 when retryDelayMs < 500, else 60000). */
+  checkRetryDelayMs?: number;
   /** Delay between watch retries in ms (defaults to 0 when retryDelayMs < 500, else 2000). */
   watchRetryDelayMs?: number;
   /** Pi's model aliases, for "pi:<alias>" agents; read from the pi agent's launcher by default. */
@@ -172,6 +175,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
   private readonly killGraceMs: number;
   private readonly retryDelayMs: number;
   private readonly checkTimeoutOverrideMs: number | undefined;
+  private readonly checkRetryDelayMs: number;
   private readonly watchRetries: number;
   private readonly watchRetryDelayMs: number;
   private readonly active = new Map<number, ActiveRun>();
@@ -209,6 +213,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     this.killGraceMs = options.killGraceMs ?? 10_000;
     this.retryDelayMs = options.retryDelayMs ?? RETRY_DELAY_MS;
     this.checkTimeoutOverrideMs = options.checkTimeoutMs;
+    this.checkRetryDelayMs = options.checkRetryDelayMs ?? (this.retryDelayMs < 500 ? 0 : 60_000);
     this.watchRetries = options.watchRetries ?? 1;
     this.watchRetryDelayMs = options.watchRetryDelayMs ?? (this.retryDelayMs < 500 ? 0 : 2_000);
     this.wakefulness = options.wakefulness ?? new Wakefulness();
@@ -1309,37 +1314,53 @@ export class Runner extends EventEmitter<RunnerEvents> {
       // Nor would one after a run that changed nothing (it answered a question, say): its code was checked before.
       if (job.checkCommand && !release && exitCode === 0 && !active.stopReason) {
         if (committed.commits > 0) {
-          this.note(run.id, `Running check: ${job.checkCommand}`);
-          tracker.setPhase("check", "Running check…", "terminal");
-          const checkPhase = beginPhase("check");
-          const checkLimitMinutes = job.checkTimeoutMinutes ?? Math.min(job.timeoutMinutes, DEFAULT_MAX_CHECK_MINUTES);
-          const checkBudgetMs = this.checkTimeoutOverrideMs ?? checkLimitMinutes * 60_000;
-          let checkTimedOut = false;
-          const checkTimer = awakeTimeout(() => {
-            checkTimedOut = true;
-            checkTimedOutError = `The check command timed out after ${checkLimitMinutes} min`;
-            this.note(run.id, `${checkTimedOutError}; stopping check`);
-            if (active.child) terminate(active, this.killGraceMs);
-          }, checkBudgetMs);
-          let checkCode: number | null = null;
-          try {
-            if (!checkTimedOut) {
-              checkCode = await this.runProcess(run.id, active, ["/bin/sh", "-c", job.checkCommand], worktree, {}, { tracker });
+          const checkCommand = job.checkCommand;
+          const runCheck = async () => {
+            checkTimedOutError = null;
+            this.note(run.id, `Running check: ${checkCommand}`);
+            tracker.setPhase("check", "Running check…", "terminal");
+            const checkPhase = beginPhase("check");
+            const checkLimitMinutes = job.checkTimeoutMinutes ?? Math.min(job.timeoutMinutes, DEFAULT_MAX_CHECK_MINUTES);
+            const checkBudgetMs = this.checkTimeoutOverrideMs ?? checkLimitMinutes * 60_000;
+            let checkTimedOut = false;
+            const checkTimer = awakeTimeout(() => {
+              checkTimedOut = true;
+              checkTimedOutError = `The check command timed out after ${checkLimitMinutes} min`;
+              this.note(run.id, `${checkTimedOutError}; stopping check`);
+              if (active.child) terminate(active, this.killGraceMs);
+            }, checkBudgetMs);
+            let checkCode: number | null = null;
+            try {
+              checkCode = await this.runProcess(run.id, active, ["/bin/sh", "-c", checkCommand], worktree!, {}, { tracker });
+            } finally {
+              totalAwakeMs += Math.round(checkTimer.elapsedAwakeMs());
+              checkTimer.clear();
             }
-          } finally {
-            totalAwakeMs += Math.round(checkTimer.elapsedAwakeMs());
-            checkTimer.clear();
+            const output = this.stripNotes(readFileSync(this.logPath(run.id)).subarray(checkPhase.logStart).toString("utf8"));
+            checkOutput = output.slice(-MAX_SUMMARY);
+            checkStatus = !checkTimedOut && checkCode === 0 ? "passed" : "failed";
+            endPhase(
+              checkPhase,
+              active.stopReason === "canceled" ? "canceled" : checkTimedOut ? "timed_out" : checkStatus === "passed" ? "succeeded" : "failed",
+              checkCode,
+              checkTimedOut ? checkTimedOutError : null,
+            );
+            this.note(run.id, `Check ${checkStatus}${checkTimedOut ? " (timed out)" : checkCode === null ? "" : ` (code ${checkCode})`}`);
+            return checkStatus === "failed" && !active.stopReason && onlyTimedOut(output, checkTimedOut);
+          };
+          // Tests that only ran out of time may pass once the Mac is less busy, so the same commit is
+          // checked once more. Any other failure stops here: it needs a fix, not another try.
+          if (await runCheck()) {
+            this.note(run.id, `Only timeouts failed; checking the same commit once more in ${Math.round(this.checkRetryDelayMs / 1000)} s`);
+            tracker.setPhase("check", "Waiting to check again…", "terminal");
+            const due = Date.now() + this.checkRetryDelayMs;
+            while (!active.stopReason && Date.now() < due) await delay(Math.min(250, this.checkRetryDelayMs));
+            const unchanged =
+              (await git(worktree, ["rev-parse", "HEAD"])) === headCommit &&
+              (await git(worktree, ["status", "--porcelain", "--untracked-files=no"])) === "";
+            if (!active.stopReason && unchanged) await runCheck();
+            else if (!active.stopReason) this.note(run.id, "The check changed tracked files, so it isn't run again");
           }
-          const rawCheck = readFileSync(this.logPath(run.id)).subarray(checkPhase.logStart);
-          checkOutput = rawCheck.subarray(Math.max(0, rawCheck.length - MAX_SUMMARY)).toString("utf8");
-          checkStatus = !checkTimedOut && checkCode === 0 ? "passed" : "failed";
-          endPhase(
-            checkPhase,
-            active.stopReason === "canceled" ? "canceled" : checkTimedOut ? "timed_out" : checkStatus === "passed" ? "succeeded" : "failed",
-            checkCode,
-            checkTimedOut ? checkTimedOutError : null,
-          );
-          this.note(run.id, `Check ${checkStatus}${checkTimedOut ? " (timed out)" : checkCode === null ? "" : ` (code ${checkCode})`}`);
         } else {
           this.note(run.id, "No changes; skipped the check");
         }
@@ -1472,6 +1493,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
           headCommit,
           commits,
           checkStatus,
+          ...(checkStatus === "passed" && checkedAgain({ phases }) && { autoReleaseNote: "The check timed out at first and passed on the second try" }),
           pushedTo,
           stillToShip: status === "succeeded" && leftToShip.length > 0 ? leftToShip.join("\n") : null,
           error: finalError,

@@ -1,4 +1,5 @@
 import { directoryKey } from "./git.ts";
+import { checkedAgain } from "./items.ts";
 import { classifyFailureKind, type FailureKind } from "./result.ts";
 import { ACTIVE_STATUSES, INTERRUPTED, NON_WORK_MODES, RELEASE_MODES, type Job, type Run, type Store } from "./store.ts";
 
@@ -86,6 +87,7 @@ function automatic(run: FailedRun, kind: FailureKind, job: Job | null, retry: Ru
   if (run.mode === "propose") return "A first look isn't retried.";
   if (kind === "auth") return `Not retried: it would fail the same way until ${run.mode === "command" ? "that" : "the agent"} is signed in.`;
   if (kind === "config") return "Not retried: it would fail the same way until what it names is fixed.";
+  if (kind === "check" && checkedAgain(run)) return "pi-jobs ran the check a second time, because only timeouts failed at first. That failed too.";
   if (kind === "check" || kind === "push") return "Not retried: starting over would discard the work the agent committed.";
   if (!job) return "Not retried: its job was deleted.";
   if (job.retries === 0) return "Not retried: the job's Retries is 0.";

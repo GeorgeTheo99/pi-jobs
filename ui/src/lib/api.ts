@@ -239,7 +239,7 @@ export interface LiveStatus {
   updatedAt: string;
 }
 
-export type FailureKind = "auth" | "config" | "check" | "push" | "release" | "timeout" | "transient";
+export type FailureKind = "auth" | "config" | "check" | "push" | "release" | "timeout" | "transient" | "unknown";
 
 export interface WatchRunRecord {
   id: number;

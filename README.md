@@ -112,7 +112,10 @@ which URL each machine's Pi tools use, are configuration.
    checkout is never touched.
 3. It starts the agent headless in that worktree with the job's instructions, followed by pi-jobs'
    own [brief](#what-the-agent-is-told) for that run.
-4. If the job has a check command, it runs in the worktree after the agent exits 0.
+4. If the job has a check command, it runs in the worktree after the agent exits 0. When tests only
+   ran out of time, or the check hit its own time limit with no failed test, the same commit is
+   checked once more a minute later, so write checks that are safe to repeat. Any other failure stops
+   for you. Work that passed on the second try is never released automatically.
 5. Uncommitted changes are committed to the branch as `pi-jobs`.
    - **Succeeded:** the worktree is removed. The branch is kept if it has commits, otherwise deleted.
    - **Failed, timed out or canceled:** the worktree is kept for inspection.

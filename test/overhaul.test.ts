@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { createApp } from "../src/app.ts";
 import { ChatRunner } from "../src/chat.ts";
+import { autoReleaseBlocker } from "../src/items.ts";
+import { resolve } from "../src/resolution.ts";
 import { Scheduler } from "../src/scheduler.ts";
 import { git, setup, waitForFinish } from "./helpers.ts";
 
@@ -47,8 +50,56 @@ test("check timeouts preserve committed agent work, record phases, and never tri
       ["agent", "succeeded"],
       ["checkpoint", "succeeded"],
       ["check", "timed_out"],
+      ["check", "timed_out"],
     ],
+    "the same commit is checked once more, and only once",
   );
+  assert.match(resolve(ctx.store, run)!.automatic, /ran the check a second time/);
+});
+
+test("a check that only timed out runs again on the same commit; a pass then waits for review", async (t) => {
+  const ctx = setup();
+  t.after(ctx.cleanup);
+  ctx.useFakeAgent("edit");
+  const calls = path.join(ctx.root, "checks.txt");
+  const check = async (name: string, failure: string) => {
+    writeFileSync(calls, "");
+    // Fails on its first call only.
+    const checkCommand = `git rev-parse HEAD >> '${calls}'; [ $(wc -l < '${calls}') -gt 1 ] || { echo '${failure}'; exit 1; }`;
+    const started = ctx.runner.trigger(ctx.store.createJob(ctx.jobInput({ name, checkCommand }), null), "manual");
+    assert.ok("run" in started);
+    return { run: await waitForFinish(ctx.runner, started.run.id), commits: readFileSync(calls, "utf8").trim().split("\n") };
+  };
+
+  const slow = await check("Slow", "FAILED tests/test_a.py::test_x - TimeoutError");
+  assert.equal(slow.run.status, "succeeded");
+  assert.equal(slow.run.checkStatus, "passed");
+  assert.deepEqual(slow.commits, [slow.run.headCommit, slow.run.headCommit]);
+  assert.equal(slow.run.autoReleaseNote, "The check timed out at first and passed on the second try");
+  assert.equal(
+    autoReleaseBlocker({ checkCommand: "x", verifyCommand: "x" }, { ...slow.run, summary: "Verdict: fixed" }),
+    "its check timed out at first and passed on the second try",
+  );
+
+  const wrong = await check("Wrong", "FAILED tests/test_a.py::test_x - AssertionError: 1 != 2");
+  assert.equal(wrong.run.status, "failed");
+  assert.equal(wrong.commits.length, 1, "a real failure isn't checked again");
+});
+
+test("canceling while a check waits to run again stops the run", async (t) => {
+  const ctx = setup({ checkRetryDelayMs: 60_000 });
+  t.after(ctx.cleanup);
+  ctx.useFakeAgent("edit");
+  const job = ctx.store.createJob(ctx.jobInput({ checkCommand: "echo 'FAILED tests/test_a.py::test_x - TimeoutError'; exit 1" }), null);
+  const started = ctx.runner.trigger(job, "manual");
+  assert.ok("run" in started);
+  const finished = waitForFinish(ctx.runner, started.run.id);
+  while (!ctx.store.getRun(started.run.id)!.phases?.some((phase) => phase.name === "check" && phase.status === "failed")) await delay(20);
+  await delay(50);
+  ctx.runner.cancel(started.run.id);
+  const run = await finished;
+  assert.equal(run.status, "canceled");
+  assert.equal(run.phases?.filter((phase) => phase.name === "check").length, 1);
 });
 
 test("auth failures and setupCommand failures fail fast without burning retries", async (t) => {

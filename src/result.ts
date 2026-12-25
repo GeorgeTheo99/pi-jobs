@@ -18,13 +18,21 @@ export interface RunPhase {
 /**
  * Why a run failed: determines whether automatic retries can help or would just burn time/tokens.
  * `auth`, `config`, `check`, `push`, and `release` never trigger an automatic from-scratch retry.
+ * `transient` names passing trouble; `unknown` is anything unrecognized, retried as the job allows.
  */
-export type FailureKind = "auth" | "config" | "check" | "push" | "release" | "timeout" | "transient";
+export type FailureKind = "auth" | "config" | "check" | "push" | "release" | "timeout" | "transient" | "unknown";
 
 export const NON_RETRYABLE_FAILURES: readonly FailureKind[] = ["auth", "config", "check", "push", "release"];
 
 const AUTH_FAILURE =
   /\b(?:not logged in|please run \/login|authentication failed|invalid api key|api key (?:is )?(?:missing|expired|invalid)|oauth token .*expired|re-authenticate|run `?(?:claude|pi|codex|gh|sf|databricks) (?:auth )?login)\b/i;
+
+/** A credential the error itself says ran out. Not looked for in output, where an agent may only be discussing one. */
+const EXPIRED_CREDENTIAL = /\b(?:(?:token|credentials?|session|certificate) (?:has |have |is |are )?expired|expired (?:\w+ )?(?:token|credentials?|session|certificate))\b/i;
+
+/** Trouble with a network or service that may be gone on the next try. */
+const PASSING_TROUBLE =
+  /could not resolve|failed to connect|connection (?:refused|reset|closed|timed out)|\bE(?:CONN\w+|TIMEDOUT|AI_AGAIN|HOSTUNREACH|NETUNREACH|PIPE)\b|\btimed out\b|\btimeout\b|try again|temporar(?:y|ily)|rate.?limit|too many requests|overloaded|unavailable|socket hang up|the server stopped/i;
 
 /** The shell's own words for a program or file that isn't there (or can't be run), ending the run's error line. */
 const MISSING = /: (?:command not found|No such file or directory|Permission denied)\s*$/;
@@ -44,12 +52,12 @@ export function classifyFailureKind(options: {
   if (options.pushFailed) return "push";
   if (options.configError) return "config";
   const combined = `${options.error ?? ""}\n${options.output ?? ""}`;
-  if (AUTH_FAILURE.test(combined)) return "auth";
+  if (AUTH_FAILURE.test(combined) || EXPIRED_CREDENTIAL.test(options.error ?? "")) return "auth";
   if (options.exitCode === 126 || options.exitCode === 127 || /^Could not start \S+:/.test(options.error ?? "") || MISSING.test(options.error ?? "")) {
     return "config";
   }
   if (options.timedOut) return "timeout";
-  return "transient";
+  return PASSING_TROUBLE.test(options.error ?? "") ? "transient" : "unknown";
 }
 
 export type StructuredVerdict = Exclude<Verdict, "unknown"> | "answered";

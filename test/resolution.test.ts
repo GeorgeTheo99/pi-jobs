@@ -105,6 +105,14 @@ test("failures with the same cause in one repository find each other, whatever d
   assert.equal(causeKey(fail(mac.id, "command", "Timed out after 15 min")), null, "a timeout says when, not why");
 });
 
+test("an expired credential isn't retried, and an unrecognized error isn't called passing trouble", () => {
+  const kind = (error: string, output?: string) => classifyFailureKind({ error: `The command exited with code 1: ${error}`, output, exitCode: 1 });
+  assert.equal(kind("FAIL: Vendor sync — Request failed [1012]: token has expired"), "auth");
+  assert.equal(kind("connection reset by peer"), "transient");
+  assert.equal(kind("2 records need review"), "unknown");
+  assert.equal(kind("tests failed", "The report discusses why a token has expired"), "unknown", "only the error itself counts");
+});
+
 test("a missing program or file is a setup problem, not passing trouble", () => {
   const missing = "The command exited with code 1: scripts/publish.sh: line 115: /tmp/publish.Kq9oER/tools/scripts/publish.sh: No such file or directory";
   assert.equal(classifyFailureKind({ error: missing, exitCode: 1 }), "config");

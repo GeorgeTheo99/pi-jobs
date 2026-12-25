@@ -5,6 +5,11 @@ import { RELEASABLE_VERDICTS, explicitVerdict, extractFailureReason, extractFixC
 import type { Resolution } from "./resolution.ts";
 import type { LiveStatus } from "./stream.ts";
 
+/** Whether a run's check ran twice, because at first only timeouts failed. */
+export function checkedAgain(run: { phases?: Run["phases"] }): boolean {
+  return (run.phases ?? []).filter((phase) => phase.name === "check").length > 1;
+}
+
 /**
  * Why a run that succeeded with changes isn't released automatically, or null when it is: its check
  * must have passed, and its report's "Verdict:" line must say implemented or fixed. A headline alone
@@ -12,9 +17,10 @@ import type { LiveStatus } from "./stream.ts";
  */
 export function autoReleaseBlocker(
   job: Pick<Job, "checkCommand" | "verifyCommand">,
-  run: Pick<Run, "checkStatus" | "summary"> & { structuredResult?: Run["structuredResult"] },
+  run: Pick<Run, "checkStatus" | "summary"> & { structuredResult?: Run["structuredResult"]; phases?: Run["phases"] },
 ): string | null {
   if (!job.checkCommand || run.checkStatus !== "passed") return "its check didn't pass";
+  if (checkedAgain(run)) return "its check timed out at first and passed on the second try";
   // Without one, nothing checks that the release reached the people it is for.
   if (!job.verifyCommand) return "the job has no verify command";
   const structured = run.structuredResult?.verdict;

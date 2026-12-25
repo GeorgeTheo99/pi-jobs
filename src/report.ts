@@ -118,7 +118,7 @@ export function extractFailureReason(output: string | null | undefined, maxLen =
     .filter((line) => line && !/^(?:Duration|Start at|Test Files|Tests)\b\s*:?\s*\d/i.test(line));
   if (lines.length === 0) return null;
 
-  // Look for a trailing JSON block with a "failures" or "error" field (common for sync scripts).
+  // Look for a trailing JSON block with an "error", "failures" or "alerts" field (common for sync and monitor scripts).
   const jsonStart = output.lastIndexOf("\n{");
   const candidateJson = jsonStart >= 0 ? output.slice(jsonStart + 1).trim() : output.trim().startsWith("{") ? output.trim() : null;
   if (candidateJson && candidateJson.endsWith("}")) {
@@ -134,6 +134,11 @@ export function extractFailureReason(output: string | null | undefined, maxLen =
           const msg = rec.error ?? rec.message ?? rec.reason;
           if (typeof msg === "string" && msg.trim()) return clip(rec.name ? `${String(rec.name)}: ${msg}` : msg);
         }
+      }
+      // Alerts are separate findings, so show all of them.
+      if (Array.isArray(parsed.alerts)) {
+        const alerts = parsed.alerts.filter((alert): alert is string => typeof alert === "string" && alert.trim() !== "");
+        if (alerts.length > 0) return clip(alerts.join("; "));
       }
     } catch {
       // Not valid JSON; fall through to line matching.
@@ -171,7 +176,7 @@ export function extractFailureReason(output: string | null | undefined, maxLen =
 
   if (lastError) {
     // Strip leading timestamp like "2026-11-30 15:11:23 " and JSON string quotes if present.
-    return clip(lastError.replace(/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\s+/, "").replace(/^"(.*)",?$/, "$1"));
+    return clip(lastError.replace(/^\[?\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\]?\s+/, "").replace(/^"(.*)",?$/, "$1"));
   }
   if (heading) return clip(heading);
 
@@ -182,6 +187,32 @@ export function extractFailureReason(output: string | null | undefined, maxLen =
     return clip(line);
   }
   return null;
+}
+
+/**
+ * Whether a failed check's output shows only tests that ran out of time, which a busy machine can cause:
+ * running the check again may pass. One failure for any other reason, or one with no reason given, means
+ * no. With `stopped` (the check itself hit its time limit), output naming no failed test counts too.
+ */
+export function onlyTimedOut(output: string, stopped = false): boolean {
+  const TIMEOUT = /\btimed out\b|\b\w*Timeout(?:Error|Expired)\b/i;
+  const reasons: string[] = [];
+  let open = false; // A Vitest FAIL heading whose reason hasn't been printed yet.
+  for (const raw of stripVTControlCharacters(output).split("\n")) {
+    const line = raw.trim();
+    if (/^(?:✖|not ok)\s/.test(line)) return false; // node:test and TAP: the reason isn't reliably beside the name.
+    const pytest = /^(?:FAILED|ERROR)\s+\S+\.py\S*(?:\s+-\s+(.*))?$/.exec(line);
+    if (pytest) reasons.push(pytest[1] ?? "");
+    else if (/^FAIL\b/.test(line)) {
+      if (open) return false;
+      open = true;
+    } else if (open && /^(?:\w*(?:Error|Exception))\b.*:/.test(line)) {
+      reasons.push(line);
+      open = false;
+    }
+  }
+  if (open) return false;
+  return reasons.length > 0 ? reasons.every((reason) => TIMEOUT.test(reason)) : stopped;
 }
 
 /**

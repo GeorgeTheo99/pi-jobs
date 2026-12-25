@@ -176,7 +176,7 @@ export interface Run {
   autoReleaseNote: string | null;
   /** Recorded execution phases with exact byte offsets into the run log. */
   phases?: RunPhase[];
-  /** Classified failure category (`auth`, `config`, `check`, `push`, `release`, `timeout`, `transient`), or null. */
+  /** Classified failure category (`auth`, `config`, `check`, `push`, `release`, `timeout`, `transient`, `unknown`), or null. */
   failureKind?: FailureKind | null;
   /** Structured sideband JSON written by the agent to `$PI_JOBS_RESULT_FILE`, when present. */
   structuredResult?: StructuredRunResult | null;

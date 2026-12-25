@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.42.0",
+  "version": "0.43.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Select jobs across folders, review bulk changes, and import JSON or YAML. New imports start paused. Open selected work in Pi, resume saved sessions, and review Inbox reports alongside the queue. Activity, job history and Quick find make it easier to trace a run."
+    "releaseNotes": "Checks where only tests timed out run once more on the same commit, and work that passed on the second try waits for your review. Failures show every alert a script reports. Expired tokens are no longer retried, and unrecognized errors are labeled unknown instead of transient."
   },
   "private": true,
   "license": "Apache-2.0",
