@@ -1015,7 +1015,8 @@ export class Runner extends EventEmitter<RunnerEvents> {
     };
     this.waitingOn.delete(run.id);
     this.active.set(run.id, active);
-    this.store.updateRun(run.id, { status: "running", startedAt: new Date().toISOString() });
+    const flowSnapshot = job?.kind === "agent" && run.mode === "change" ? (job.flow ?? null) : null;
+    run = this.store.updateRun(run.id, { status: "running", startedAt: new Date().toISOString(), flowSnapshot });
     const execution = this.execute(run, active).finally(() => {
       // Unless a check of the run it just finished as (`reverify`) already holds its place.
       if (this.active.get(run.id) === active) this.active.delete(run.id);
@@ -1182,6 +1183,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       let exitCode: number | null = null;
       let structuredResult: StructuredRunResult | null = null;
       let agentPhase: RunPhase | null = null;
+      const flowSnapshot = job.kind === "agent" && run.mode === "change" ? (run.flowSnapshot ?? null) : null;
       if (!active.stopReason && resultFile) {
         rmSync(resultFile, { force: true });
         const session = this.sessionFor(run, command, scratch || dir !== itemDir);
@@ -1193,7 +1195,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
                 .filter((r) => r.mode === "propose" && r.status === "succeeded" && r.summary)
                 .at(-1)?.summary ?? null
             : null;
-        const prompt = buildPrompt(job, run, branch, baseCommit, previous, {
+        const prompt = buildPrompt({ ...job, flow: flowSnapshot }, run, branch, baseCommit, previous, {
           baseLabel: base.label,
           commandRepair: scratch && !!(await repairBase(job, this.store.itemRuns(run.itemId))),
           resumed: session.resumed,
@@ -1236,7 +1238,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
         );
         if (existsSync(resultFile)) {
           try {
-            structuredResult = parseStructuredResult(readFileSync(resultFile, "utf8"));
+            structuredResult = parseStructuredResult(readFileSync(resultFile, "utf8"), flowSnapshot);
           } catch {
             structuredResult = null;
           }

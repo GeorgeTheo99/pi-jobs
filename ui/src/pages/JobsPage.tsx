@@ -22,13 +22,14 @@ import {
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type DragEvent, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { AgentSelect } from "@/components/AgentSelect";
+import { FactoryView } from "@/components/flow/FactoryView";
 import { OpenInPi } from "@/components/OpenInPi";
 import { ExportJobs, JobBatch, type BatchAction } from "@/components/JobBatch";
 import { SideChat } from "@/components/SideChat";
 import { ErrorNote, PageHeader, Skeleton, StatusPill, Switch } from "@/components/ui";
 import { agentLabel, api, type AgentId, type Job } from "@/lib/api";
 import { setCachedChat } from "@/lib/chatState";
-import { dateTime, describeSchedule, relativeTime, repoName } from "@/lib/format";
+import { dateTime, describeSchedule, flowUrl, relativeTime, repoName } from "@/lib/format";
 import {
   AI_ORGANIZE_PRESETS,
   VALID_KIND_FILTERS,
@@ -113,6 +114,11 @@ function writeSavedSort(sort: JobSortOrder): void {
 }
 
 export function JobsPage() {
+  const [params] = useSearchParams();
+  return params.get("view") === "factory" ? <FactoryView /> : <JobList />;
+}
+
+function JobList() {
   const { data: jobs, error, refresh, setData } = usePoll(api.jobs, 5000);
   useRefreshOnChange(refresh);
   const [params, setParams] = useSearchParams();
@@ -605,6 +611,7 @@ export function JobsPage() {
           <div className="min-w-0">
             <div className="flex flex-wrap items-baseline gap-x-2">
               <Link to={`/jobs/${job.id}`} className="text-sm font-semibold wrap-anywhere hover:text-amber">{job.name}</Link>
+              {job.flow && <Link to={flowUrl(job.id)} aria-label={`View flow for ${job.name}`} className="text-xs font-medium text-fog underline-offset-4 hover:text-amber hover:underline">Flow</Link>}
               {job.autoRelease && <span className="text-xs font-medium text-amber">Auto-release</span>}
             </div>
             <p className="truncate text-xs text-fog" title={job.repoPath}>
@@ -864,6 +871,7 @@ export function JobsPage() {
     <>
       <PageHeader
         title="Jobs"
+        meta={<Link to="/jobs?view=factory" className="hover:text-bone">Factory overview →</Link>}
         actions={
           <>
             {!selectedJobs.length && jobs && (!hasAnyFilter || !!visibleJobs.length) &&

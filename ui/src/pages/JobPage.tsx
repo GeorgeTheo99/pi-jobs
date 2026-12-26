@@ -1,9 +1,12 @@
 import { AlertTriangle, ChevronRight, Folder, MessagesSquare, Play, Plus, RadioTower, RefreshCw, ShieldCheck, Terminal, Trash2 } from "lucide-react";
 import { useEffect, useId, useMemo, useState, type FormEvent, type ReactNode } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { HandoffDialog, JobHandoffs } from "@/components/Handoff";
 import { ItemPill, ReleaseChecks } from "@/components/Items";
 import { JobViews } from "@/components/JobViews";
+import { FlowEditor } from "@/components/flow/FlowEditor";
+import { flowGuide, parseJobFlow } from "../../../shared/job-flow";
+import { readFlowProposal } from "@/lib/flowProposal";
 import { RelatedChats } from "@/components/RelatedChats";
 import { SideChat } from "@/components/SideChat";
 import { Submission } from "@/components/Submission";
@@ -74,6 +77,7 @@ function startGateOf(draft: Pick<JobDraft, "kind" | "approveRuns" | "proposeBefo
 
 export function JobPage() {
   const { id } = useParams();
+  const location = useLocation();
   const [params] = useSearchParams();
   const initialFolder = params.get("folder")?.trim() ?? "";
   const jobId = id === undefined ? null : Number(id);
@@ -84,7 +88,9 @@ export function JobPage() {
   if (jobId === null) return <JobEditor key={`new:${initialFolder}`} job={null} initialFolder={initialFolder} onSaved={setJob} />;
   if (loadError && job?.id !== jobId) return <ErrorNote error={loadError} />;
   if (!job || job.id !== jobId) return <Skeleton rows={6} />;
-  return <><ErrorNote error={loadError} /><JobEditor key={job.id} job={job} onSaved={setJob} /></>;
+  const reviewKey = location.state?.flowProposal ? location.key : location.state?.reviewKey;
+  const editorKey = reviewKey ? `${job.id}:${reviewKey}` : job.id;
+  return <><ErrorNote error={loadError} /><JobEditor key={editorKey} job={job} onSaved={setJob} /></>;
 }
 
 function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; initialFolder?: string; onSaved: (job: Job) => void }) {
@@ -92,12 +98,23 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
   const panel = useSideChat();
   const [finding, setFinding] = useState<Finding>();
   const folderListId = useId();
-  const [draft, setDraft] = useState<JobDraft>(() => (job ? jobToDraft(job) : { ...EMPTY_DRAFT, folder: initialFolder }));
+  const location = useLocation();
+  const [proposal] = useState(() => {
+    const candidate = readFlowProposal(location.state?.flowProposal);
+    return job && job.kind === "agent" && !job.archived && candidate?.jobId === job.id ? candidate : null;
+  });
+  const [draft, setDraft] = useState<JobDraft>(() => job ? { ...jobToDraft(job), flow: proposal?.flow ?? job.flow ?? null }
+    : { ...EMPTY_DRAFT, folder: initialFolder });
   const [fields, setFields] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [editing, setEditing] = useState(!job);
-  const [editBase, setEditBase] = useState(job?.updatedAt);
+  const [editing, setEditing] = useState(!job || !!proposal);
+  const [flowOnly, setFlowOnly] = useState(!!proposal);
+  const [reviewing, setReviewing] = useState(!!proposal);
+  const reviewState = reviewing ? { reviewKey: location.key } : null;
+  const [flowStep, setFlowStep] = useState<string>();
+  const [params] = useSearchParams();
+  const [editBase, setEditBase] = useState(proposal?.updatedAt ?? job?.updatedAt);
   const outdated = !!job && editing && job.updatedAt !== editBase;
   const [savedAt, setSavedAt] = useState<number | null>(null);
   const [checkingWatch, setCheckingWatch] = useState(false);
@@ -135,18 +152,19 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (outdated || saving) return;
+    if (outdated || saving || invalidFlow) return;
     setSaving(true);
     setError(null);
     setFields({});
     try {
-      const changes: Partial<JobDraft> =
+      const changes: Partial<JobDraft> = flowOnly ? { flow: draft.flow ?? null } :
         draft.kind === "command"
           ? {
               ...draft,
               agent: null,
               baseRef: "",
               prompt: "",
+              flow: null,
               setupCommand: "",
               checkCommand: "",
               checkTimeoutMinutes: null,
@@ -167,7 +185,11 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
       }) : await api.createJob({ ...draft, ...changes });
       onSaved(saved);
       setSavedAt(Date.now());
-      if (job) setEditing(false);
+      if (job) {
+        setEditing(false);
+        if (flowOnly) navigate("?view=flow", { replace: true, state: reviewState });
+        setReviewing(false);
+      }
       setDraft(jobToDraft(saved));
       if (!job) navigate(`/jobs/${saved.id}`, { replace: true });
     } catch (err) {
@@ -251,6 +273,10 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
   };
 
   const isCommand = draft.kind === "command";
+  let invalidFlow = false;
+  if (!isCommand && editing && draft.flow) {
+    try { parseJobFlow(draft.flow); } catch { invalidFlow = true; }
+  }
   const gate = startGateOf(draft);
   const defaultAgent = settings.data?.defaultAgent;
   const agentIds = Object.keys(settings.data?.agents ?? { pi: null, claude: null, codex: null });
@@ -306,6 +332,8 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
               {editing && <button type="button" className="btn btn-ghost" disabled={saving} onClick={() => {
                 if (JSON.stringify(draft) !== JSON.stringify(jobToDraft(job)) && !window.confirm("Discard your unsaved job changes?")) return;
                 setEditing(false);
+                if (reviewing) navigate("?view=flow", { replace: true, state: null });
+                setReviewing(false);
                 setError(null);
                 setFields({});
               }}>Cancel editing</button>}
@@ -393,10 +421,14 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
       <div className="grid gap-8">
         {job && !editing && (
           <JobViews job={job} investigate={(f) => { setFinding(f); panel.setChatId(null); }}
-            onEdit={() => {
+            onEdit={(onlyFlow = false, step, flow) => {
+              setFlowStep(step);
               panel.onClose();
+              setFlowOnly(onlyFlow);
+              setError(null);
+              setFields({});
               setEditBase(job.updatedAt);
-              setDraft(jobToDraft(job));
+              setDraft({ ...jobToDraft(job), flow: flow ?? job.flow ?? null });
               setEditing(true);
             }}
             history={<>
@@ -416,16 +448,39 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
           </JobViews>
         )}
         {editing && (
-          <form onSubmit={(e) => void submit(e)} className="grid max-w-[760px] gap-7" noValidate>
+          <form onSubmit={(e) => void submit(e)} className={`grid min-w-0 gap-7 ${flowOnly ? "max-w-[960px]" : "max-w-[760px]"}`} noValidate>
             {outdated && job && <div className="grid gap-2 text-sm text-amber" role="alert">
               This job changed elsewhere. Copy your edits before reloading the latest settings.
               <button type="button" className="btn btn-ghost justify-self-start" onClick={() => {
                 setDraft(jobToDraft(job));
+                if (reviewing) navigate("?view=flow", { replace: true, state: null });
+                setReviewing(false);
                 setEditBase(job.updatedAt);
                 setFields({});
                 setError(null);
               }}>Reload settings</button>
             </div>}
+            {flowOnly ? <>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-lg font-semibold">{reviewing ? "Review proposed flow" : job?.flow ? "Edit flow" : "Create flow"}</h2>
+                {draft.flow && <button type="button" className="btn btn-ghost btn-sm" disabled={saving} onClick={() => set("flow", null)}>Clear flow</button>}
+              </div>
+              <p className="max-w-[68ch] text-sm text-fog">The agent can take a different path. Checks and approvals stay in effect. Changes apply to work that hasn’t started, including queued runs.</p>
+              {reviewing && job?.flow && <details className="text-sm">
+                <summary className="cursor-pointer font-semibold hover:text-amber">Current flow</summary>
+                <p className="mt-2 leading-relaxed wrap-anywhere whitespace-pre-wrap text-fog">{flowGuide(job.flow)}</p>
+              </details>}
+              <fieldset disabled={saving} className="min-w-0">
+                <FlowEditor initialStep={flowStep} value={draft.flow ?? null} onChange={(flow) => set("flow", flow)} />
+              </fieldset>
+              {job?.flow && !draft.flow && <p role="status" className="text-sm text-amber">Saving will remove the flow from future runs. Previous runs keep their original flow.</p>}
+              <div className="save-bar flex flex-wrap items-center gap-3">
+                <button className="btn btn-primary" type="submit" disabled={saving || outdated || invalidFlow || JSON.stringify(draft.flow ?? null) === JSON.stringify(job?.flow ?? null)}>
+                  {saving ? "Saving…" : job?.flow && !draft.flow ? "Remove flow" : "Save flow"}
+                </button>
+                <ErrorNote error={fields.flow ?? error} />
+              </div>
+            </> : <>
             <Section title="Task">
               {!job && (
                 <div className="grid gap-1.5">
@@ -550,6 +605,19 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
                       />
                     )}
                   </Field>
+                  <details className="min-w-0 text-[13px]">
+                    <summary className="cursor-pointer py-2 font-semibold hover:text-amber">
+                      {draft.flow ? `Edit flow · ${draft.flow.steps.length} steps` : "Add a flow (optional)"}
+                    </summary>
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-fog">Suggested steps for the agent. Checks and approvals are separate.</p>
+                      {draft.flow && <button type="button" className="btn btn-ghost btn-sm" disabled={saving}
+                        onClick={() => set("flow", null)}>Clear flow</button>}
+                    </div>
+                    <FlowEditor value={draft.flow ?? null} onChange={(flow) => set("flow", flow)} />
+                  </details>
+                  {invalidFlow && <p className="text-[13px] text-red" role="alert">Fix the highlighted flow or clear it before saving.</p>}
+                  <ErrorNote error={fields.flow} />
                 </>
               )}
             </Section>
@@ -843,7 +911,7 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
 
             <div className="save-bar grid gap-2">
               <div className="flex flex-wrap items-center gap-3">
-                <button type="submit" className="btn btn-primary" disabled={saving || outdated}>
+                <button type="submit" className="btn btn-primary" disabled={saving || outdated || invalidFlow}>
                   {saving ? "Saving…" : job ? "Save changes" : "Create job"}
                 </button>
                 <button
@@ -856,6 +924,7 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
                   <ShieldCheck aria-hidden className="size-3.5" />
                   {preflighting ? "Checking…" : "Preflight"}
                 </button>
+                {invalidFlow && <span className="text-[13px] text-red">Check the flow under Instructions.</span>}
                 {savedAt && <span className="text-[13px] text-green">Saved</span>}
                 {error && <span className="text-[13px] text-red">{error}</span>}
                 {job && (
@@ -873,11 +942,16 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
                     : "Preflight checks repo access, base branch, agent binary, and syntax without saving the job or starting a run."}
               </p>
             </div>
+            </>}
           </form>
         )}
         {job && !editing && panel.chatId !== undefined && (
           <SideChat key={panel.chatId ?? `new:${finding?.id ?? ""}`} scope={{ jobId: job.id }} suggestedDir={job.repoPath} chatId={panel.chatId} finding={finding}
             setChatId={panel.setChatId} onClose={panel.onClose}
+            questions={params.get("view") === "flow" && job.kind === "agent" && !job.archived ? [
+              job.flow ? "Review recent reported paths and propose a flow improvement for my approval. Keep the brief and job rules unchanged."
+                : "Draft a flow from this job’s instructions for my approval. Keep the brief and job rules unchanged.",
+            ] : []}
             onItemsChanged={() => void api.job(job.id).then((fresh) => {
               onSaved(fresh);
               setDraft((current) => JSON.stringify(current) === JSON.stringify(jobToDraft(job)) ? jobToDraft(fresh) : current);

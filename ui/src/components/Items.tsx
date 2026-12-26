@@ -1,6 +1,7 @@
 import { ArrowUpRight, Check, ChevronDown, ChevronRight, CornerDownRight, ExternalLink, LoaderCircle, Sparkles, Terminal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { FlowLink } from "./flow/FlowLink";
 import { HandoffChip, ResumeInPi, ReturnToJobs } from "@/components/Handoff";
 import { Markdown } from "@/components/Markdown";
 import { Submission } from "@/components/Submission";
@@ -263,6 +264,7 @@ export function WaitingCard({ item, job, onChanged, selection, inTriage = false,
           <Tick checked={selection.selected.has(item.id)} label={`Select: ${title}`} onChange={(on) => selection.select([item], on)} />
         )}
         <ItemPill item={item} inTriage={inTriage} />
+        <FlowLink run={item.latestWork} />
         {kind && <span className="chip whitespace-normal capitalize">{kind}</span>}
         <span className="text-[12px] text-bone/70">
           {item.state === "approval"

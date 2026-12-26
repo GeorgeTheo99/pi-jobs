@@ -2,6 +2,7 @@ import { AlertTriangle, CheckCircle2, MessagesSquare, RefreshCw, Square, Termina
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { Changes } from "@/components/Changes";
+import { FlowLink } from "@/components/flow/FlowLink";
 import { HandoffBanner, HandoffDialog } from "@/components/Handoff";
 import { ItemPill, ReleaseChecks } from "@/components/Items";
 import type { MarkdownFileNav } from "@/components/Markdown";
@@ -674,6 +675,7 @@ function ItemHeader({ run, item, job, actions, openChat }: {
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-[13px] text-fog">
         {item.runs.length === 1 && <span>{runRelation(run)}</span>}
         <span>{dateTime(run.startedAt ?? run.createdAt)}</span>
+        <FlowLink run={run} />
         {sourceChat && <button type="button" onClick={() => openChat(sourceChat)} className="hover:text-bone">Started by chat #{sourceChat}</button>}
         <span>{run.mode === "command" ? "Command" : agentLabel(run.agent)}{job && ` · ${repoName(job.repoPath)}`}</span>
         {run.status !== "awaiting_approval" && <Link to="#report" className="hover:text-bone">Report ↓</Link>}

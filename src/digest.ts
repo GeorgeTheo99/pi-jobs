@@ -9,6 +9,9 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { stripVTControlCharacters } from "node:util";
 import { summaryHeadline } from "./report.ts";
+import { parseJobFlow, type FlowReport } from "../shared/job-flow.ts";
+import { flowUsage } from "../shared/flow-usage.ts";
+import { parseStructuredResult } from "./result.ts";
 import { causeKey, failureKindOf } from "./resolution.ts";
 import type { Run } from "./store.ts";
 
@@ -70,6 +73,8 @@ export interface Digest {
   messages: OwnerMessage[];
   closedItems: ClosedItem[];
   improvements: Improvement[];
+  /** Self-reported paths on the current version only. No instructions, step text or free-form notes. */
+  flows?: { jobId: number; finished: number; reported: number; revisited: number; departed: number; runIds: number[] }[];
   /** Left out to keep this readable, so silence about them isn't mistaken for their absence. */
   omitted: { approvals: number; messages: number; failures: number; closed: number; sessionsNotFound: number };
 }
@@ -226,7 +231,8 @@ export function buildDigest(dbFile: string, options: { days: number; jobId?: num
       return { ...rest, followUpDue: rest.status === "open" && due !== null && due <= now.toISOString() && seenAt < due };
     });
 
-    const referenced = new Set([...failures.flatMap((f) => f.jobIds), ...closed.map((c) => c.jobId)]);
+    const flows = flowEvidence(db, since, jobId);
+    const referenced = new Set([...failures.flatMap((f) => f.jobIds), ...closed.map((c) => c.jobId), ...flows.map((f) => f.jobId)]);
     for (const itemId of messages.flatMap((m) => m.itemIds)) {
       const row = db.prepare("SELECT job_id AS id FROM runs WHERE id = ?").get(itemId);
       if (row) referenced.add(Number(row.id));
@@ -239,11 +245,37 @@ export function buildDigest(dbFile: string, options: { days: number; jobId?: num
     omitted.closed = Math.max(0, closed.length - MAX_CLOSED);
     return {
       since, until: now.toISOString(), jobs, failures: failures.slice(0, MAX_CAUSES), messages: messages.slice(0, MAX_MESSAGES),
-      closedItems: closed.slice(0, MAX_CLOSED), improvements, omitted,
+      closedItems: closed.slice(0, MAX_CLOSED), improvements, ...(flows.length ? { flows } : {}), omitted,
     };
   } finally {
     db.close();
   }
+}
+
+// Enrich a review triggered by other evidence. Successful routine runs alone
+// should not start another agent or change the watch watermark.
+function flowEvidence(db: DatabaseSync, since: string, reviewerId: number): NonNullable<Digest["flows"]> {
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('runs') WHERE name = 'flow_snapshot'").get()) return [];
+  const jobs = db.prepare("SELECT id, flow FROM jobs WHERE id != ? AND flow IS NOT NULL ORDER BY id").all(reviewerId);
+  const recent = db.prepare(`SELECT id, result_json FROM runs WHERE job_id = ? AND finished_at >= ?
+    AND mode = 'change' AND status IN ('succeeded','failed') AND flow_snapshot = ? ORDER BY id DESC LIMIT 100`);
+  return jobs.flatMap((job) => {
+    let flow;
+    try { flow = parseJobFlow(JSON.parse(String(job.flow))); } catch { return []; }
+    if (!flow) return [];
+    const rows = recent.all(job.id!, since, job.flow!);
+    if (!rows.length) return [];
+    const reports: FlowReport[] = [];
+    const runIds: number[] = [];
+    for (const row of rows) {
+      const report = parseStructuredResult(String(row.result_json), flow)?.flowReport;
+      if (!report) continue;
+      reports.push(report);
+      if (runIds.length < 5) runIds.push(Number(row.id));
+    }
+    const { reported, revisited, departed } = flowUsage(flow, reports);
+    return [{ jobId: Number(job.id), finished: rows.length, reported, revisited, departed, runIds }];
+  });
 }
 
 /** JSON with one entry a line, so it stays short and a cut-off copy is still readable. */

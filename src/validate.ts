@@ -9,6 +9,7 @@ import { cronError } from "./scheduler.ts";
 import { jobBody } from "./actions.ts";
 import { DEFAULT_HANDOFF_TMUX_SESSION, DEFAULT_RETRIES, MAX_CONCURRENT, MAX_RETRIES, type Job, type JobInput, type Settings, type Store } from "./store.ts";
 import { workspacePolicy } from "./workspace.ts";
+import { parseJobFlow, type JobFlow } from "../shared/job-flow.ts";
 
 /**
  * Why an agent can't be chosen, or null: it must be in Settings, or Pi on a model alias its launcher
@@ -54,7 +55,9 @@ export function checkJobUpdate(store: Store, existing: Job, input: JobInput, rev
   if (input.autoRelease && !existing.autoRelease && store.db.prepare(
     "SELECT 1 FROM workspace_findings f JOIN runs r ON f.item_id=r.id WHERE r.job_id=?"
   ).get(existing.id)) throw new HttpError(409, "Jobs linked to findings must keep manual release");
-  if (policy.enabled && (input.command !== existing.command || input.prompt !== existing.prompt) && !reviewedWorkspace) {
+  const taskChanged = input.command !== existing.command || input.prompt !== existing.prompt ||
+    JSON.stringify(input.flow ?? null) !== JSON.stringify(existing.flow ?? null);
+  if (policy.enabled && taskChanged && !reviewedWorkspace) {
     throw new HttpError(409, "Review this workspace before changing the task. Confirm with reviewWorkspace: true or clone the job.");
   }
 }
@@ -100,6 +103,16 @@ export async function validateJob(request: Record<string, unknown>, settings: Se
 
   const prompt = isCommand ? "" : text("prompt");
   if (!isCommand && !prompt) fields.prompt = "Tell the agent what to do";
+  let flow: JobFlow | null = null;
+  if (isCommand) {
+    if (body.flow != null) fields.flow = "Command jobs don't use this";
+  } else {
+    try {
+      flow = parseJobFlow(body.flow);
+    } catch (error) {
+      fields.flow = error instanceof Error ? error.message : "Invalid flow";
+    }
+  }
   const command = isCommand ? text("command") : null;
   if (isCommand && !command) fields.command = "Say what to run";
   if (!isCommand && text("command")) fields.command = "Only command jobs run a command";
@@ -191,6 +204,7 @@ export async function validateJob(request: Record<string, unknown>, settings: Se
     repoPath,
     baseRef,
     prompt,
+    flow,
     command,
     agent: agent as JobInput["agent"],
     schedule,

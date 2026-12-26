@@ -54,6 +54,8 @@ export interface Wait {
 
 /** A run as the API shows it: with its report's headline, verdict line and verdict, failure diagnosis, live wait reason, and whether it is merged. */
 export type RunView = Run & {
+  /** Small list hint; no step is inferred when an agent omits its report. */
+  flowInfo?: { last: string | null };
   summaryHeadline: string | null;
   summaryVerdict: string | null;
   verdict: Verdict;
@@ -88,8 +90,10 @@ export function runView(run: Run, merged: boolean, wait: Wait | null = null, liv
   const structuredVerdict = run.structuredResult?.verdict && run.structuredResult.verdict !== "answered" ? run.structuredResult.verdict : null;
   const rawHeadline = run.structuredResult?.headline ?? summaryHeadline(run.summary);
   const headline = rawHeadline ?? (run.mode === "command" && run.status === "succeeded" ? "Command succeeded" : null);
+  const last = run.structuredResult?.flowReport?.path.at(-1);
   return {
     ...run,
+    ...(run.flowSnapshot && { flowInfo: { last: run.flowSnapshot.steps.find((s) => s.id === last)?.label ?? null } }),
     summaryHeadline: headline,
     summaryVerdict: summaryVerdict(run.summary) ?? (structuredVerdict ? `Verdict: ${structuredVerdict.replaceAll("_", " ")}` : null),
     // A command prints output, not a verdict.
@@ -105,7 +109,11 @@ export function runView(run: Run, merged: boolean, wait: Wait | null = null, liv
 
 /** A run for lists: the report itself left out (its headline, verdict line, failure summary and verdict stay). */
 export function listRunView(run: Run, merged: boolean, wait: Wait | null = null, live: LiveStatus | null = null): Omit<RunView, "summary"> {
-  const { summary: _summary, ...view } = runView(run, merged, wait, live);
+  const { summary: _summary, flowSnapshot: _flow, ...view } = runView(run, merged, wait, live);
+  if (view.structuredResult?.flowReport) {
+    const { flowReport: _report, ...other } = view.structuredResult;
+    view.structuredResult = other;
+  }
   return view;
 }
 

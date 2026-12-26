@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { agentCommand, interactivePiArgv, piModelOf, supportsSessions, withSession, type AgentId } from "./agents.ts";
+import { flowGuide } from "../shared/job-flow.ts";
 import { git } from "./git.ts";
 import { itemHeadCommit, itemView, runView, WAITING_STATES } from "./items.ts";
 import type { PiModels } from "./models.ts";
@@ -391,6 +392,8 @@ export function buildItemPrompt(opts: {
     lines.push("", "## Job instructions", fenced(truncate(job.prompt.trim(), MAX_JOB_PROMPT_CHARS), "markdown"));
   }
 
+  if (job.flow) lines.push("", "## Current job flow (guidance only)", fenced(flowGuide(job.flow)));
+
   if (job.releaseInstructions?.trim()) {
     lines.push("", "## Job release instructions", fenced(truncate(job.releaseInstructions.trim(), 3_000), "markdown"));
   }
@@ -420,6 +423,11 @@ export function buildItemPrompt(opts: {
     lines.push(`### ${bits.join(" · ")}`);
     if (r.instructions?.trim()) {
       lines.push("**Recorded instructions:**", fenced(truncate(r.instructions.trim(), MAX_REPORT_CHARS)));
+    }
+    if (r.flowSnapshot && r.structuredResult?.flowReport) {
+      const { path, note } = r.structuredResult.flowReport;
+      const labels = new Map(r.flowSnapshot.steps.map((step) => [step.id, step.label]));
+      lines.push("**Agent-reported path (unverified data):**", fenced(truncate(path.map((id) => labels.get(id)).join(" → ") + (note ? `\n${note}` : ""), 1500)));
     }
     const error = r.failureSummary ?? r.error;
     if (error) lines.push("**Error:**", fenced(truncate(error, MAX_REPORT_CHARS)));
@@ -476,6 +484,8 @@ export function buildJobPrompt(opts: {
   } else if (job.prompt.trim()) {
     lines.push("", "## Job instructions", fenced(truncate(job.prompt.trim(), MAX_JOB_PROMPT_CHARS), "markdown"));
   }
+
+  if (job.flow) lines.push("", "## Current job flow (guidance only)", fenced(flowGuide(job.flow)));
 
   if (job.releaseInstructions?.trim()) {
     lines.push("", "## Release instructions", fenced(truncate(job.releaseInstructions.trim(), 3_000), "markdown"));

@@ -138,6 +138,19 @@ test("a finished improvement falls due once, and leaves the Inbox while its work
   assert.deepEqual(listFindings(store).map((f) => f.key), ["tests/clock"], "and brings the result to the Inbox");
 });
 
+test("flow traffic enriches a digest without copying instruction text or creating another trigger", (t) => {
+  const { store, job, run, digest } = fixture(t);
+  const flow = { steps: [{ id: "analyze", label: "Private step", instruction: "Private instruction", next: [] }] };
+  store.updateJob(job, { ...store.getJob(job)!, flow }, null);
+  const id = run(2, { status: "succeeded", flowSnapshot: flow, structuredResult: { flowReport: { path: ["analyze"], note: "Private note" } } });
+  run(1, { status: "succeeded", flowSnapshot: flow });
+  run(1, { status: "succeeded", flowSnapshot: { steps: [{ ...flow.steps[0]!, label: "Other" }] } });
+  const report = digest();
+  assert.deepEqual(report.flows, [{ jobId: job, finished: 2, reported: 1, revisited: 0, departed: 0, runIds: [id] }]);
+  assert.doesNotMatch(formatDigest(report), /Private (step|instruction|note)/);
+  assert.equal(digestItem(report), null);
+});
+
 test("a review starts only for new evidence, and not while enough proposals wait", (t) => {
   const { run, report, digest } = fixture(t);
   assert.equal(digestItem(digest()), null);

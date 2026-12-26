@@ -1,5 +1,6 @@
 import { readFile, rm } from "node:fs/promises";
 import { privateDir, workspacePolicy } from "../workspace.ts";
+import { flowHistory } from "../flow-history.ts";
 import { HttpError, bearerToken, newToken, prettyPayload, readBody, readJson, safeEqual } from "../http.ts";
 import { ACTIVE_STATUSES, type Job, type Run } from "../store.ts";
 import { agentError, checkJobUpdate, normalizeFolder, validateJob } from "../validate.ts";
@@ -16,6 +17,7 @@ export function jobRoutes(ctx: AppContext): Route[] {
     if (body.expectedUpdatedAt !== undefined && body.expectedUpdatedAt !== existing.updatedAt) {
       throw new HttpError(409, "This job changed elsewhere. Reload its settings before saving.");
     }
+    if (ctx.sessions.get(req)?.id === 0 && Object.hasOwn(body, "flow")) throw new HttpError(403, "Propose this flow change for review.");
     const input = await validateJob(body, store.getSettings(), existing, runner.piModels);
     if (store.getJob(existing.id)?.updatedAt !== existing.updatedAt) throw new HttpError(409, "The job changed; reload it and retry");
     checkJobUpdate(store, existing, input, !!ctx.sessions.get(req)?.id && body.reviewWorkspace === true);
@@ -44,6 +46,7 @@ export function jobRoutes(ctx: AppContext): Route[] {
       /^\/api\/jobs$/,
       async (req) => {
         const body = await readJson(req);
+        if (ctx.sessions.get(req)?.id === 0 && body.flow != null) throw new HttpError(403, "Propose this flow for review.");
         const input = await validateJob(body, store.getSettings(), null, runner.piModels);
         const job = store.createJob(input, body.webhookEnabled === true ? newToken() : null);
         scheduler.sync(job);
@@ -146,6 +149,14 @@ export function jobRoutes(ctx: AppContext): Route[] {
           { ...input, webhookEnabled: draftBody.webhookEnabled === true },
           { checkWatch: body.checkWatch !== false, runCheck: body.runCheck === true },
         );
+      },
+    ],
+    [
+      "GET",
+      /^\/api\/jobs\/(\d+)\/flow$/,
+      async (_req, [id]) => {
+        const job = findJob(id);
+        return flowHistory(job, store.listRuns({ jobId: job.id, limit: 100 }));
       },
     ],
     [

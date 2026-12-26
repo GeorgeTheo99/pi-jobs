@@ -1,5 +1,7 @@
 import type { JobDefinition, JobOperation } from "../../../src/job-file";
 import type { ManagerAnswer, ManagerFrame } from "../../../src/manager-types";
+import type { FlowReport, JobFlow } from "../../../shared/job-flow";
+import type { FlowHistory } from "../../../shared/flow-usage";
 
 /** A built-in agent (pi, claude, codex) or one added in Settings by name, such as "pi-claude". */
 export type AgentId = string;
@@ -84,6 +86,7 @@ export interface HandoffPromptPreview {
 
 /** A bespoke interactive Pi session launched in tmux from a pi-jobs item or job. */
 export interface HandoffRecord {
+  flow?: "job" | "run";
   resumeBlocked?: boolean;
   returnedAt: string | null;
   sessionId: string | null;
@@ -347,6 +350,9 @@ export interface Run {
   awakeMs?: number | null;
   /** Why autoRelease did not run automatically. */
   autoReleaseNote?: string | null;
+  flowSnapshot?: JobFlow | null;
+  flowInfo?: { last: string | null };
+  structuredResult?: { flowReport?: FlowReport } | null;
   /** Execution phases recorded for this run. */
   phases?: RunPhase[];
   /** Classified failure category when failed or timed out. */
@@ -370,6 +376,7 @@ export interface Job {
   repoPath: string;
   baseRef: string;
   prompt: string;
+  flow?: JobFlow | null;
   command: string | null;
   agent: AgentId | null;
   schedule: string | null;
@@ -483,6 +490,7 @@ export interface JobDraft {
   repoPath: string;
   baseRef: string;
   prompt: string;
+  flow?: JobFlow | null;
   command: string;
   agent: AgentId | null;
   schedule: string;
@@ -793,6 +801,7 @@ export const api = {
   exportJobs: (jobIds?: number[]) => request<{ schemaVersion: 1; jobs: JobDefinition[] }>("POST", "/api/jobs/export", { jobIds }),
   bulkJobs: (operation: JobOperation, revision?: string) => request<BulkResult>("POST", "/api/jobs/bulk", { ...operation, revision }),
   job: (id: number) => request<Job>("GET", `/api/jobs/${id}`),
+  jobFlow: (id: number) => request<FlowHistory>("GET", `/api/jobs/${id}/flow`),
   createJob: (draft: JobDraft) => request<Job>("POST", "/api/jobs", draft),
   updateJob: (id: number, draft: JobDraft) => request<Job>("PUT", `/api/jobs/${id}`, draft),
   /** Changes only the given fields. */
@@ -942,8 +951,8 @@ export const api = {
   deleteChat: (id: number) => request<{ ok: true }>("DELETE", `/api/chats/${id}`),
   chatLog: (id: number, turnId: number, offset: number) => request<LogChunk>("GET", `/api/chats/${id}/turns/${turnId}/log?offset=${offset}`),
   /** Applies or dismisses a proposed action; `secret` (a new token) comes only in this response. */
-  decideAction: (id: number, turnId: number, index: number, decision: "apply" | "dismiss") =>
-    request<{ action: ChatAction; secret?: string }>("POST", `/api/chats/${id}/turns/${turnId}/actions/${index}`, { decision }),
+  decideAction: (id: number, turnId: number, index: number, decision: "apply" | "dismiss", reviewWorkspace = false) =>
+    request<{ action: ChatAction; secret?: string }>("POST", `/api/chats/${id}/turns/${turnId}/actions/${index}`, { decision, ...(reviewWorkspace && { reviewWorkspace }) }),
   settings: () => request<Settings>("GET", "/api/settings"),
   updateStatus: () => request<UpdateStatus>("GET", "/api/update"),
   checkUpdate: () => request<UpdateCheck>("POST", "/api/update/check"),
@@ -972,6 +981,7 @@ export function jobToDraft(job: Job): JobDraft {
     repoPath: job.repoPath,
     baseRef: job.baseRef,
     prompt: job.prompt,
+    flow: job.flow ?? null,
     command: job.command ?? "",
     agent: job.agent,
     schedule: job.schedule ?? "",

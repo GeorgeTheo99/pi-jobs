@@ -6,6 +6,7 @@ import { initReports } from "./workspace-reports.ts";
 import { initWorkspaces } from "./workspace.ts";
 import { AGENT_ID_PATTERN, AGENT_PRESETS, BUILTIN_AGENT_IDS, agentCommand, type AgentId } from "./agents.ts";
 import { parseStructuredResult, type FailureKind, type RunPhase, type StructuredRunResult } from "./result.ts";
+import { parseJobFlow, type JobFlow } from "../shared/job-flow.ts";
 
 export type Trigger = "manual" | "schedule" | "webhook" | "watch" | "feedback";
 /**
@@ -41,6 +42,8 @@ export interface JobInput {
   baseRef: string;
   /** An agent job's instructions; "" for a command job. */
   prompt: string;
+  /** Optional advisory step graph for an agent job; null for none or command jobs. */
+  flow?: JobFlow | null;
   /** A command job's shell command (run with /bin/sh -c); null for an agent job. */
   command: string | null;
   /** Null means "use the default agent from settings". */
@@ -180,6 +183,8 @@ export interface Run {
   failureKind?: FailureKind | null;
   /** Structured sideband JSON written by the agent to `$PI_JOBS_RESULT_FILE`, when present. */
   structuredResult?: StructuredRunResult | null;
+  /** Per-run snapshot of the job's advisory step graph captured when preparing the agent; null when none. */
+  flowSnapshot?: JobFlow | null;
   error: string | null;
   createdAt: string;
   startedAt: string | null;
@@ -565,6 +570,8 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ["runs", "agent_override", "INTEGER NOT NULL DEFAULT 0"],
   ["jobs", "folder", "TEXT"],
   ["chats", "run_ids", "TEXT NOT NULL DEFAULT '[]'"],
+  ["jobs", "flow", "TEXT"],
+  ["runs", "flow_snapshot", "TEXT"],
 ];
 
 type Row = Record<string, SQLInputValue>;
@@ -602,6 +609,7 @@ const RUN_COLUMNS: Record<keyof RunPatch, string> = {
   phases: "phases",
   failureKind: "failure_kind",
   structuredResult: "result_json",
+  flowSnapshot: "flow_snapshot",
   error: "error",
   startedAt: "started_at",
   finishedAt: "finished_at",
@@ -628,16 +636,32 @@ export interface ApiToken {
   lastUsedAt: string | null;
 }
 
+function serializeFlow(flow: JobFlow | null | undefined): string | null {
+  const normalized = parseJobFlow(flow);
+  return normalized ? JSON.stringify(normalized) : null;
+}
+
+function readStoredFlow(raw: SQLInputValue | undefined): JobFlow | null {
+  if (typeof raw !== "string" || !raw) return null;
+  try {
+    return parseJobFlow(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
 function toJob(row: Row): Job {
+  const kind = row.kind === "command" ? "command" : "agent";
   return {
     id: Number(row.id),
     name: String(row.name),
     description: (row.description as string | null) ?? null,
     folder: typeof row.folder === "string" && row.folder ? row.folder : null,
-    kind: row.kind === "command" ? "command" : "agent",
+    kind,
     repoPath: String(row.repo_path),
     baseRef: String(row.base_ref),
     prompt: String(row.prompt),
+    flow: kind === "command" ? null : readStoredFlow(row.flow),
     command: (row.command as string | null) ?? null,
     agent: typeof row.agent === "string" && row.agent ? row.agent : null,
     schedule: (row.schedule as string | null) ?? null,
@@ -750,6 +774,7 @@ function toHandoff(row: Row): Handoff {
 
 function toRun(row: Row): Run {
   const num = (v: SQLInputValue | undefined) => (v == null ? null : Number(v));
+  const flowSnapshot = readStoredFlow(row.flow_snapshot);
   return {
     id: Number(row.id),
     jobId: Number(row.job_id),
@@ -804,7 +829,8 @@ function toRun(row: Row): Run {
       }
     })(),
     failureKind: (row.failure_kind as FailureKind | null) ?? null,
-    structuredResult: typeof row.result_json === "string" ? parseStructuredResult(row.result_json) : null,
+    structuredResult: typeof row.result_json === "string" ? parseStructuredResult(row.result_json, flowSnapshot) : null,
+    flowSnapshot,
     error: row.error as string | null,
     createdAt: String(row.created_at),
     startedAt: row.started_at as string | null,
@@ -1125,13 +1151,14 @@ export class Store {
 
   createJob(input: JobInput, webhookToken: string | null): Job {
     const ts = now();
+    const flow = input.kind === "command" ? null : serializeFlow(input.flow);
     const result = this.db
       .prepare(
-        `INSERT INTO jobs (name, description, folder, kind, command, repo_path, base_ref, prompt, agent, schedule, webhook_token,
+        `INSERT INTO jobs (name, description, folder, kind, command, repo_path, base_ref, prompt, flow, agent, schedule, webhook_token,
            timeout_minutes, setup_command, check_command, check_timeout_minutes, push_branch, catch_up, retries, watch_command, approve_runs, propose_before_approval,
            release_instructions, verify_command, auto_release, auto_reverify, enabled,
            created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.name,
@@ -1142,6 +1169,7 @@ export class Store {
         input.repoPath,
         input.baseRef,
         input.prompt,
+        flow,
         input.agent,
         input.schedule,
         webhookToken,
@@ -1167,9 +1195,10 @@ export class Store {
   }
 
   updateJob(id: number, input: JobInput, webhookToken: string | null): Job | null {
+    const flow = input.kind === "command" ? null : serializeFlow(input.flow);
     this.db
       .prepare(
-        `UPDATE jobs SET name = ?, description = ?, folder = ?, kind = ?, command = ?, repo_path = ?, base_ref = ?, prompt = ?, agent = ?, schedule = ?,
+        `UPDATE jobs SET name = ?, description = ?, folder = ?, kind = ?, command = ?, repo_path = ?, base_ref = ?, prompt = ?, flow = ?, agent = ?, schedule = ?,
            webhook_token = ?, timeout_minutes = ?, setup_command = ?, check_command = ?, check_timeout_minutes = ?, push_branch = ?, catch_up = ?, retries = ?,
            watch_command = ?, approve_runs = ?, propose_before_approval = ?, ship_command = NULL, release_instructions = ?, verify_command = ?,
            promote_instructions = NULL, promote_verify_command = NULL, auto_release = ?, auto_reverify = ?, enabled = ?,
@@ -1185,6 +1214,7 @@ export class Store {
         input.repoPath,
         input.baseRef,
         input.prompt,
+        flow,
         input.agent,
         input.schedule,
         webhookToken,
@@ -1548,6 +1578,7 @@ export class Store {
       const values = entries.map(([key, value]): SQLInputValue => {
         if (key === "phases") return JSON.stringify(value ?? []);
         if (key === "structuredResult") return value == null ? null : JSON.stringify(value);
+        if (key === "flowSnapshot") return serializeFlow(value as JobFlow | null);
         if (typeof value === "boolean") return value ? 1 : 0;
         return value as SQLInputValue;
       });

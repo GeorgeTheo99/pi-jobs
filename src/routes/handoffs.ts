@@ -139,7 +139,15 @@ export function handoffRoutes(ctx: AppContext): Route[] {
       async (_req, _params, url) => {
         const limit = Math.min(Math.max(intParam(url, "limit") ?? 50, 1), 200);
         const records = store.listHandoffs({ jobId: intParam(url, "jobId"), itemId: intParam(url, "itemId"), limit });
-        return handoffs.enrich(records);
+        const views = await handoffs.enrich(records);
+        const lookup = store.db.prepare(`SELECT CASE
+          WHEN EXISTS (SELECT 1 FROM runs WHERE id = ? AND flow_snapshot IS NOT NULL) THEN 'run'
+          WHEN EXISTS (SELECT 1 FROM jobs WHERE id = ? AND flow IS NOT NULL) THEN 'job'
+          END AS target`);
+        return views.map((view) => {
+          const flow = view.jobId && lookup.get(view.runId, view.jobId)?.target;
+          return flow ? { ...view, flow } : view;
+        });
       },
     ],
     [

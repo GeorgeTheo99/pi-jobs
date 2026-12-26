@@ -2,6 +2,8 @@ import { Check, ChevronRight, Folder, ShieldAlert, X } from "lucide-react";
 import { Fragment, useContext, useMemo, useState } from "react";
 import { Link, useInRouterContext } from "react-router-dom";
 import { CopyButton } from "@/components/ui";
+import { parseJobFlow } from "../../../shared/job-flow";
+import { FlowDetails } from "./flow/FlowDetails";
 import { agentLabel, type ChatAction } from "@/lib/api";
 import { OpenChatContext } from "@/lib/dock";
 import { diffLines } from "@/lib/diff";
@@ -35,6 +37,7 @@ const FIELD_META: Record<string, FieldMeta> = {
   allowedDirs: { label: "Folders", kind: "code", mono: true },
   baseRef: { label: "Base branch", kind: "scalar", mono: true },
   prompt: { label: "Instructions", kind: "prose" },
+  flow: { label: "Suggested flow", kind: "code" },
   instructions: { label: "Message", kind: "prose" },
   message: { label: "Message", kind: "prose" },
   items: { label: "Items", kind: "prose" },
@@ -233,6 +236,10 @@ function ExpandableChange({
   const [open, setOpen] = useState(defaultOpen);
   const before = rawString(change.before);
   const after = rawString(change.after);
+  const flow = useMemo(() => {
+    if (change.field !== "flow") return null;
+    try { return parseJobFlow(change.after); } catch { return null; }
+  }, [change.field, change.after]);
   const isUpdate = !isNew && before.length > 0 && after.length > 0;
   const isRemoved = !isNew && before.length > 0 && after.length === 0;
   const [view, setView] = useState<"diff" | "full">(isUpdate ? "diff" : "full");
@@ -274,6 +281,7 @@ function ExpandableChange({
 
       {open && (
         <div className="border-t border-steel/30">
+          {flow && <div className="p-3"><FlowDetails flow={flow} /></div>}
           <div className="flex flex-wrap items-center justify-between gap-2 bg-inkwell/40 px-3 py-1.5">
             {isUpdate ? (
               <div role="group" aria-label={`${meta.label} view`} className="segmented">
@@ -489,7 +497,7 @@ export function ActionCard({
                       change={change}
                       meta={meta}
                       isNew={isNew}
-                      defaultOpen={action.type === "start_session" && action.status === "proposed"}
+                      defaultOpen={(action.type === "start_session" || change.field === "flow") && action.status === "proposed"}
                     />
                   ))}
                 </div>

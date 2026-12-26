@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api, type ChatTurn, type ChatWithTurns } from "./api";
+import { api, ApiError, type ChatTurn, type ChatWithTurns } from "./api";
 import { getCachedChat, setCachedChat } from "./chatState";
 import { usePoll } from "./usePoll";
 
@@ -25,7 +25,13 @@ export function useChat(chatId: number) {
     try {
       for (const index of indexes) {
         setDeciding(`${turn.id}:${index}`);
-        const { action, secret } = await api.decideAction(chatId, turn.id, index, decision);
+        const result = await api.decideAction(chatId, turn.id, index, decision).catch((error: unknown) => {
+          if (decision !== "apply" || !(error instanceof ApiError) || error.status !== 409 || !error.message.includes("reviewWorkspace")) throw error;
+          if (!window.confirm("Keep this job’s private memory, specification and history with the proposed flow?")) return null;
+          return api.decideAction(chatId, turn.id, index, decision, true);
+        });
+        if (!result) return;
+        const { action, secret } = result;
         if (secret) setSecrets((current) => ({ ...current, [`${turn.id}:${index}`]: secret }));
         setData((current) => {
           if (!current) return current;

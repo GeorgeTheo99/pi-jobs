@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -355,8 +356,63 @@ async function startApp(t: TestContext) {
       req.on("error", reject);
       req.end(data);
     });
-  return { ...ctx, call, scheduler, secret, chats };
+  return { ...ctx, call, scheduler, secret, chats, port };
 }
+
+test("job flows are opt-in, preserve checks, support the CLI, and keep paths tied to their run", async (t) => {
+  const app = await startApp(t);
+  const job = app.store.createJob(app.jobInput({ checkCommand: "npm test" }), null);
+  const url = `/api/jobs/${job.id}`;
+  const flow = { steps: [{ id: "find", label: "Find", next: [{ to: "report" }] }, { id: "report", label: "Report" }] };
+  assert.equal((await app.call("GET", url + "/flow", undefined, { authorization: "" })).status, 401);
+  assert.equal((await app.call("PATCH", url, { flow: { steps: [] } })).status, 400);
+  const file = path.join(app.root, "flow.json");
+  writeFileSync(file, JSON.stringify(flow));
+  const cli = async (args: string[], local = false) => {
+    const env = { PATH: process.env.PATH, HOME: app.root, PI_JOBS_STATE_DIR: path.join(app.root, "state"),
+      ...(local ? { PI_JOBS_RUN_ID: "123" } : { PI_JOBS_URL: `http://127.0.0.1:${app.port}`, PI_JOBS_TOKEN: app.secret }) };
+    const result = await promisify(execFile)(process.execPath, ["src/cli.ts", "job", ...args], { env });
+    return result.stdout;
+  };
+  await cli(["update", String(job.id), "--flow-file", file]);
+  const guided = (await app.call("PATCH", url, { name: "Renamed" })).json;
+  assert.equal(guided.flow.steps[0].label, "Find");
+  assert.equal(guided.checkCommand, "npm test");
+  assert.equal((await app.call("PATCH", url, { flow: null, expectedUpdatedAt: "stale" })).status, 409);
+  const run = app.store.createRun(job.id, "manual", "pi", null);
+  const flowReport = { path: ["find", "report"], note: "Only the visible result" };
+  app.store.updateRun(run.id, { status: "succeeded", flowSnapshot: guided.flow, structuredResult: { flowReport } });
+  const history = (await app.call("GET", url + "/flow")).json;
+  assert.equal(history.usage.reported, 1);
+  assert.deepEqual(JSON.parse(await cli(["flow", String(job.id)])), history);
+  assert.deepEqual(JSON.parse(await cli(["flow", String(job.id)], true)), history);
+  const listed = (await app.call("GET", "/api/runs")).json[0];
+  assert.deepEqual(listed.flowInfo, { last: "Report" });
+  assert.equal(listed.flowSnapshot, undefined);
+  assert.equal(listed.structuredResult?.flowReport, undefined);
+  const handoff = (await app.call("GET", `/api/runs/${run.id}/handoff-prompt`)).json;
+  assert.match(handoff.prompt, /Current job flow/);
+  assert.match(handoff.prompt, /Find → Report/);
+  app.chats.authenticateTurn = () => ({ chatId: 1, turnId: 1, readOnly: false });
+  const auth = { authorization: "Bearer chat-fixture" };
+  assert.equal((await app.call("PATCH", url, { flow: null }, auth)).status, 403);
+  assert.equal((await app.call("POST", "/api/jobs", { name: "Another", repoPath: app.repo, prompt: "Go", flow }, auth)).status, 403);
+  const exported = (await app.call("POST", "/api/jobs/export", { jobIds: [job.id] })).json.jobs[0];
+  assert.deepEqual(exported.flow, guided.flow);
+  const bulk = (op: object) => app.call("POST", "/api/jobs/bulk", op);
+  const same = (await bulk({ action: "import", jobs: [{ ...exported, flow }], updateExisting: true })).json;
+  assert.deepEqual(same.rows[0].changes, {});
+  const blocked = (await bulk({ action: "edit", jobIds: [job.id], changes: { flow: null } })).json;
+  assert.equal(blocked.rows[0].status, "error");
+  const op = { action: "import", jobs: [{ ...exported, name: "Imported" }] };
+  const preview = (await bulk(op)).json;
+  assert.equal((await bulk({ ...op, revision: preview.revision })).json.applied, true);
+  assert.deepEqual(app.store.listJobs().find((j) => j.name === "Imported")?.flow, guided.flow);
+  await cli(["update", String(job.id), "--flow-file", "none"]);
+  assert.equal(app.store.getJob(job.id)?.flow, null);
+  assert.deepEqual((await app.call("GET", `/api/runs/${run.id}`)).json.flowSnapshot, guided.flow);
+  assert.equal((await app.call("GET", url + "/flow")).json.runs[0].current, false);
+});
 
 test("feedback stays private, scoped to known pages, and requires a pi-jobs checkout", async (t) => {
   const app = await startApp(t);

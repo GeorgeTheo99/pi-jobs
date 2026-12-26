@@ -1,23 +1,26 @@
 import { RefreshCw } from "lucide-react";
+import type { JobFlow } from "../../../shared/job-flow";
 import { useState, type ReactNode } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api, type Finding, type Job, type Workspace, type WorkspaceSettings } from "@/lib/api";
 import { usePoll } from "@/lib/usePoll";
 import { Findings } from "./Findings";
+import { JobFlowView } from "./flow/JobFlowView";
 import { WorkspaceReports } from "./WorkspaceReports";
 import { ErrorNote, Field, Skeleton, Switch } from "./ui";
 
 export function JobViews({ job, children, history, investigate, onEdit }: {
-  job: Job; children: ReactNode; history: ReactNode; investigate: (f: Finding) => void; onEdit: () => void;
+  job: Job; children: ReactNode; history: ReactNode; investigate: (f: Finding) => void; onEdit: (flowOnly?: boolean, step?: string, draft?: JobFlow) => void;
 }) {
   const [params] = useSearchParams();
   const { data, error, refresh, setData } = usePoll(() => api.workspace(job.id), null);
   const reports = data?.reports ?? [];
-  const views = ["Overview", "History", "Workspace"];
+  const views = ["Overview", ...(job.kind === "agent" ? ["Flow"] : []), "History", "Workspace"];
   if (reports.length) views.push("Reports");
   if (reports.some((r) => r.coverageCount)) views.push("Coverage");
   const requested = params.get("view");
-  const view = requested === "history" || requested === "workspace" || requested === "reports" || requested === "coverage" ? requested : "overview";
+  const view = requested === "history" || requested === "workspace" || requested === "reports" || requested === "coverage" || (requested === "flow" && job.kind === "agent") ? requested : "overview";
+  const workspaceView = view === "workspace" || view === "reports" || view === "coverage";
   const run = reports.find((r) => r.runId === Number(params.get("run")));
   return (
     <div className="grid min-w-0 gap-5">
@@ -29,12 +32,12 @@ export function JobViews({ job, children, history, investigate, onEdit }: {
             className="flex min-h-11 items-center border-b-2 border-transparent text-bone/80 hover:text-bone aria-[current=page]:border-amber aria-[current=page]:text-amber"
             to={key === "overview" ? `/jobs/${job.id}` : `?view=${key}${keepRun ? `&run=${run.runId}` : ""}`}>{label}</Link>;
         })}
-        {!job.archived && !data?.archived && <button type="button" onClick={onEdit}
+        {!job.archived && !data?.archived && <button type="button" onClick={() => onEdit()}
           className="min-h-11 cursor-pointer text-bone/80 hover:text-amber">Edit job</button>}
-        {view !== "overview" && view !== "history" && <button type="button" className="icon-btn ml-auto" aria-label="Refresh workspace" onClick={() => void refresh()}><RefreshCw className="size-4" /></button>}
+        {workspaceView && <button type="button" className="icon-btn ml-auto" aria-label="Refresh workspace" onClick={() => void refresh()}><RefreshCw className="size-4" /></button>}
       </nav>
-      {view === "overview" ? children : view === "history" ? history : <ErrorNote error={error} />}
-      {!data && !error && view !== "overview" && view !== "history" && <Skeleton />}
+      {view === "overview" ? children : view === "history" ? history : view === "flow" ? <JobFlowView job={job} edit={(id, draft) => onEdit(true, id, draft)} /> : <ErrorNote error={error} />}
+      {!data && !error && workspaceView && <Skeleton />}
       {data && <>
         {view === "workspace" && data.findings.length > 0 && <section className="grid min-w-0 max-w-[760px] gap-2">
           <h2 className="section-heading">Findings</h2>

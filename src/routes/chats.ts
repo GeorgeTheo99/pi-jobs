@@ -3,6 +3,7 @@ import { stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { applyAction } from "../actions.ts";
+import { workspacePolicy } from "../workspace.ts";
 import type { ChatIntent } from "../chat.ts";
 import { MAX_BULK_ITEMS } from "../items.ts";
 import type { Chat, ChatMode, Run, Store } from "../store.ts";
@@ -295,7 +296,19 @@ export function chatRoutes(ctx: AppContext): Route[] {
         const body = await readJson(req);
         if (body.decision !== "apply" && body.decision !== "dismiss") throw new HttpError(400, 'Send {"decision": "apply"} or {"decision": "dismiss"}');
         if (action.status !== "proposed") throw new HttpError(409, `This action was already ${action.status}`);
-        const outcome = body.decision === "apply" ? await applyAction(action, store, ctx.callApi) : { action: { ...action, status: "dismissed" as const } };
+        // Only the owner deciding a card can retain a private workspace across a flow change.
+        // Ask before applying so declining leaves the card undecided and retryable.
+        const owner = ctx.sessions.get(req);
+        const reviewFlow = body.decision === "apply" && action.type === "update_job" &&
+          action.changes.some((c) => c.field === "flow") && workspacePolicy(store, Number(action.args.jobId)).enabled;
+        if (reviewFlow && (!owner?.id || body.reviewWorkspace !== true)) {
+          throw new HttpError(409, "Review this workspace before changing the flow. Confirm with reviewWorkspace: true.");
+        }
+        const outcome = body.decision === "apply"
+          ? await applyAction(action, store, reviewFlow
+            ? (call) => ctx.callApi({ ...call, body: { ...call.body, reviewWorkspace: true } }, owner)
+            : ctx.callApi)
+          : { action: { ...action, status: "dismissed" as const } };
         if (
           outcome.action.status === "applied" &&
           outcome.action.resultRunId !== undefined &&

@@ -10,6 +10,7 @@ import { ChatRunner, MAX_INBOX_ITEMS, inboxState, parseReply } from "../src/chat
 import { loadConfig } from "../src/config.ts";
 import { Scheduler } from "../src/scheduler.ts";
 import type { ChatTurn } from "../src/store.ts";
+import { saveWorkspace, workspaceView } from "../src/workspace.ts";
 import { makeRepo, setup, waitForFinish } from "./helpers.ts";
 
 const FAKE_CHAT = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "fake-chat-agent.mjs");
@@ -67,6 +68,35 @@ async function startApp(t: TestContext, mode = "reply") {
 }
 
 const actions = (list: unknown[]) => `ACTIONS: ${JSON.stringify(list)}`;
+
+test("a flow proposal must be reviewed individually and preserves the brief and checks", async (t) => {
+  const app = await startApp(t);
+  const job = app.store.createJob(app.jobInput({ checkCommand: "true" }), null);
+  const flow = { steps: [{ id: "inspect", label: "Inspect" }] };
+  const state = path.join(app.root, "state");
+  const { revision } = workspaceView(app.store, state, job);
+  saveWorkspace(app.store, state, job, { revision, enabled: true });
+  const { json: chat } = await app.call("POST", "/api/chats", { jobId: job.id, message: actions([
+    { type: "update_job", jobId: job.id, changes: { flow } },
+    { type: "create_job", job: { name: "Flow job", repoPath: app.repo, prompt: "Review", flow } },
+  ]) });
+  const turn = await app.replied(chat.turns[0].id);
+  assert.deepEqual(turn.actions.map((a) => [a.status, a.risky]), [["proposed", true], ["proposed", true]]);
+  assert.equal(app.store.getJob(job.id)!.flow, null);
+  const action = (index: number) => `/api/chats/${chat.id}/turns/${turn.id}/actions/${index}`;
+  assert.equal((await app.call("POST", action(0), { decision: "apply" })).status, 409);
+  assert.equal(app.store.getTurn(turn.id)?.actions[0]?.status, "proposed");
+  assert.equal(app.store.getJob(job.id)!.flow, null);
+  for (const index of [0, 1]) {
+    const applied = await app.call("POST", action(index), { decision: "apply", reviewWorkspace: index === 0 });
+    assert.equal(applied.json.action.status, "applied");
+  }
+  const saved = app.store.getJob(job.id)!;
+  assert.equal(saved.prompt, job.prompt);
+  assert.equal(saved.checkCommand, job.checkCommand);
+  assert.equal(saved.flow?.steps[0]?.id, "inspect");
+  assert.deepEqual(app.store.listJobs().find((j) => j.name === "Flow job")?.flow, saved.flow);
+});
 
 test("parseReply takes the last actions block out of the reply", () => {
   const output = [

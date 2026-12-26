@@ -112,6 +112,8 @@ export function queuedBehind(run: { waitReason?: string | null; waitingForRunId?
   return null;
 }
 
+export const flowUrl = (jobId: number, runId?: number) => `/jobs/${jobId}?view=flow${runId ? `&run=${runId}` : ""}`;
+
 export function repoName(repoPath: string): string {
   return repoPath.replace(/\/+$/, "").split("/").pop() || repoPath;
 }

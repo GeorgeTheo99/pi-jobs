@@ -2,13 +2,14 @@ import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { parseJobFlow } from "../shared/job-flow.ts";
 import { agentCommand, isBuiltinAgent } from "./agents.ts";
 import { baseBranch, directoryKey } from "./git.ts";
 import { MAX_BULK_ITEMS, closableWork, itemHeadCommit, reverifyTarget } from "./items.ts";
 import { parseVerdict, summarizePayload } from "./report.ts";
 import { cronError } from "./scheduler.ts";
 import { approvedBrief, workspacePolicy } from "./workspace.ts";
-import { DEFAULT_RETRIES, MAX_RETRIES, NON_WORK_MODES, RELEASE_MODES, type Chat, type ChatAction, type Job, type Run, type Settings, type Store } from "./store.ts";
+import { DEFAULT_RETRIES, MAX_RETRIES, NON_WORK_MODES, RELEASE_MODES, type ApiToken, type Chat, type ChatAction, type Job, type Run, type Settings, type Store } from "./store.ts";
 import { MAX_INSTRUCTIONS, normalizeFolder } from "./validate.ts";
 
 /**
@@ -23,7 +24,7 @@ export interface ApiCall {
   path: string;
   body?: Record<string, unknown>;
 }
-export type CallApi = (call: ApiCall) => Promise<unknown>;
+export type CallApi = (call: ApiCall, owner?: ApiToken) => Promise<unknown>;
 
 /** The proposal is malformed or its target is gone. */
 export class ActionError extends Error {}
@@ -40,6 +41,7 @@ const JOB_FIELDS = [
   "repoPath",
   "baseRef",
   "prompt",
+  "flow",
   "command",
   "agent",
   "schedule",
@@ -65,6 +67,7 @@ type JobField = (typeof JOB_FIELDS)[number];
 /** Changing these runs commands, publishes branches, opens a webhook or moves the job: always shown in full and applied alone. */
 const RISKY_JOB_FIELDS: ReadonlySet<JobField> = new Set([
   "repoPath",
+  "flow",
   "command",
   "setupCommand",
   "checkCommand",
@@ -130,6 +133,7 @@ export function jobBody(job: Job): Record<JobField, unknown> {
     repoPath: job.repoPath,
     baseRef: job.baseRef,
     prompt: job.prompt,
+    flow: job.flow ?? null,
     command: job.command ?? "",
     agent: job.agent,
     schedule: job.schedule ?? "",
@@ -157,7 +161,7 @@ function jobFields(value: unknown, name: string): Partial<Record<JobField, unkno
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new ActionError(`${name} must be an object of job fields`);
   const unknown = Object.keys(value).filter((key) => !(JOB_FIELDS as readonly string[]).includes(key));
   if (unknown.length > 0) throw new ActionError(`Unknown job field${unknown.length > 1 ? "s" : ""}: ${unknown.join(", ")}`);
-  const fields = value as Partial<Record<JobField, unknown>>;
+  const fields: Partial<Record<JobField, unknown>> = { ...(value as Partial<Record<JobField, unknown>>) };
   if (fields.agent !== undefined && fields.agent !== null && typeof fields.agent !== "string") {
     throw new ActionError('agent must be null (the default), the name of an agent in Settings, or "pi:<model alias>"');
   }
@@ -193,6 +197,14 @@ function checkJobFieldsSync(sent: Partial<Record<JobField, unknown>>, existing: 
   else if (command && command.length > 4000) problems.push("command: Keep the command under 4,000 characters");
 
   if (!isCommand && !text("prompt")) problems.push("prompt: Tell the agent what to do");
+
+  if (sent.flow !== undefined) {
+    if (isCommand && sent.flow !== null) problems.push("flow: Command jobs don't use this");
+    else {
+      try { sent.flow = parseJobFlow(sent.flow); }
+      catch (error) { problems.push(`flow: ${(error as Error).message}`); }
+    }
+  }
 
   if (isCommand) {
     const agentOnly = ["setupCommand", "checkCommand", "watchCommand", "releaseInstructions", "verifyCommand"] as const;
@@ -257,6 +269,8 @@ function checkJobFieldsSync(sent: Partial<Record<JobField, unknown>>, existing: 
 
 /** Empty strings and null both mean "none" for a job's optional text fields. */
 const same = (a: unknown, b: unknown) => (a ?? "") === (b ?? "");
+const sameField = (field: JobField, a: unknown, b: unknown) =>
+  field === "flow" ? JSON.stringify(a) === JSON.stringify(b) : same(a, b);
 
 const label = (job: Job) => `job #${job.id} "${job.name}"`;
 
@@ -517,7 +531,7 @@ const DEFINITIONS: Record<string, Definition> = {
       if ((checkWatchAfter || runAfter) && fields.enabled === false) {
         throw new ActionError("Cannot run or check a job created in the paused state");
       }
-      const changed = JOB_FIELDS.filter((field) => fields[field] !== undefined);
+      const changed = JOB_FIELDS.filter((field) => fields[field] !== undefined && (field !== "flow" || fields.flow !== null));
       const changes = changed.map((field) => ({ field: String(field), before: null as unknown, after: fields[field] }));
       if (checkWatchAfter) changes.push({ field: "checkWatchAfter", before: null, after: true });
       if (runAfter) changes.push({ field: "runAfter", before: null, after: true });
@@ -525,20 +539,24 @@ const DEFINITIONS: Record<string, Definition> = {
       return {
         title: `Create job "${String(fields.name ?? "")}"${suffix}`,
         changes,
-        // A new job names its repository, which isn't a move: only commands, pushes and webhooks count.
-        risky: changed.some((field) => field !== "repoPath" && RISKY_JOB_FIELDS.has(field) && fields[field] !== "" && fields[field] !== false),
+        // A new job names its repository, which isn't a move: only flows, commands, pushes and webhooks count.
+        risky: changed.some((field) => field !== "repoPath" && RISKY_JOB_FIELDS.has(field) && fields[field] !== null && fields[field] !== "" && fields[field] !== false),
         basis: null,
       };
     },
-    request: (args) => ({
-      method: "POST",
-      path: "/api/jobs",
-      body: {
-        ...jobFields(args.job, "job"),
-        ...(args.checkWatchAfter === true ? { checkWatchAfter: true } : {}),
-        ...(args.runAfter === true ? { runAfter: true } : {}),
-      },
-    }),
+    request: (args) => {
+      const fields = jobFields(args.job, "job");
+      checkJobFieldsSync(fields, null);
+      return {
+        method: "POST",
+        path: "/api/jobs",
+        body: {
+          ...fields,
+          ...(args.checkWatchAfter === true ? { checkWatchAfter: true } : {}),
+          ...(args.runAfter === true ? { runAfter: true } : {}),
+        },
+      };
+    },
     outcome: (response) => {
       const job = response as Job & { initialRun?: Run | null; initialWatch?: { runs: Run[]; seen: number; error: string | null } | null };
       if (job.initialRun) {
@@ -588,18 +606,20 @@ const DEFINITIONS: Record<string, Definition> = {
       checkJobFieldsSync(fields, job);
       const before = jobBody(job);
       const nextValue = (field: JobField) => (field === "folder" ? normalizeFolder(fields.folder).folder : fields[field]);
-      const changed = JOB_FIELDS.filter((field) => fields[field] !== undefined && !same(before[field], nextValue(field)));
+      const changed = JOB_FIELDS.filter((field) => fields[field] !== undefined && !sameField(field, before[field], nextValue(field)));
       if (changed.length === 0) throw new ActionError(`${label(job)} already has these settings`);
       return {
         title: updateJobTitle(job, changed, fields),
         changes: changed.map((field) => ({ field, before: before[field], after: nextValue(field) })),
         risky: changed.some((field) => RISKY_JOB_FIELDS.has(field)),
-        basis: job.updatedAt,
+        basis: changed.includes("flow") ? createHash("sha256").update(JSON.stringify([job.updatedAt, before])).digest("hex") : job.updatedAt,
       };
     },
     request(args, store) {
       const job = findJob(args, store);
-      return { method: "PUT", path: `/api/jobs/${job.id}`, body: { ...jobBody(job), ...jobFields(args.changes, "changes") } };
+      const fields = jobFields(args.changes, "changes");
+      checkJobFieldsSync(fields, job);
+      return { method: "PUT", path: `/api/jobs/${job.id}`, body: { ...jobBody(job), ...fields } };
     },
     outcome: (response) => {
       const job = response as Job;

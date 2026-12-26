@@ -54,7 +54,7 @@ function fieldName(key: string) {
 function display(value: unknown) {
   if (value == null || value === "") return "Not set";
   if (typeof value === "boolean") return value ? "On" : "Off";
-  return String(value);
+  return typeof value === "object" ? JSON.stringify(value, null, 2) : String(value);
 }
 
 function Results({ result }: { result: BulkResult }) {

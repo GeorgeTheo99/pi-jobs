@@ -2,6 +2,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import { rm } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
 import path from "node:path";
+import { parseJobFlow } from "../../shared/job-flow.ts";
 import { directoryKey } from "../git.ts";
 import { bearerToken, HttpError, MAX_BODY_BYTES, newToken, readJson, safeEqual } from "../http.ts";
 import { MAX_JOB_FILE, type JobDefinition as Fields, type JobOperation as Operation } from "../job-file.ts";
@@ -26,24 +27,39 @@ interface Row {
 // Only definition fields cross this boundary, in either direction. Never spread a stored job into a response.
 const fields = {
   name: "string", description: "text", folder: "text", kind: "string", repoPath: "string", baseRef: "string",
-  prompt: "string", command: "text", agent: "text", schedule: "text", timeoutMinutes: "number", retries: "number",
+  prompt: "string", flow: "flow", command: "text", agent: "text", schedule: "text", timeoutMinutes: "number", retries: "number",
   setupCommand: "text", checkCommand: "text", checkTimeoutMinutes: "minutes", watchCommand: "text",
   pushBranch: "boolean", catchUp: "boolean", approveRuns: "boolean", proposeBeforeApproval: "boolean",
   releaseInstructions: "text", verifyCommand: "text", autoRelease: "boolean", autoReverify: "boolean",
   enabled: "boolean", webhookEnabled: "boolean",
-} satisfies Record<keyof JobInput | "webhookEnabled", "boolean" | "string" | "text" | "number" | "minutes">;
+} satisfies Record<keyof JobInput | "webhookEnabled", "boolean" | "string" | "text" | "number" | "minutes" | "flow">;
 
 function definition(job: JobInput, webhookEnabled: boolean): Fields {
   return Object.fromEntries((Object.keys(fields) as (keyof typeof fields)[]).map((key) =>
     [key, key === "webhookEnabled" ? webhookEnabled : job[key] ?? null]));
 }
 
+function plainObject(value: unknown): value is Fields {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
 function checkFields(input: Fields, editing: boolean) {
   if (Buffer.byteLength(JSON.stringify(input)) > MAX_BODY_BYTES) throw new HttpError(413, "Job definition exceeds 256 KiB");
   for (const [key, value] of Object.entries(input)) {
     if (!Object.hasOwn(fields, key)) throw new HttpError(400, `Unknown job field: ${key}`);
-    if (editing && ["name", "kind", "repoPath"].includes(key)) throw new HttpError(400, `Edit ${key} on one job at a time`);
+    if (editing && ["name", "kind", "repoPath", "flow"].includes(key)) throw new HttpError(400, `Edit ${key} on one job at a time`);
     const type = fields[key as keyof typeof fields];
+    if (type === "flow") {
+      if (value !== null && !plainObject(value)) throw new HttpError(400, "Invalid value for flow");
+      try {
+        parseJobFlow(value);
+      } catch (error) {
+        throw new HttpError(400, `flow: ${(error as Error).message}`);
+      }
+      continue;
+    }
     if (type === "text" ? value !== null && typeof value !== "string" :
         type === "minutes" ? value !== null && typeof value !== "number" : typeof value !== type) {
       throw new HttpError(400, `Invalid value for ${key}`);
@@ -65,8 +81,8 @@ function ids(value: unknown): number[] {
 }
 
 function flat(value: unknown): value is Fields {
-  return !!value && typeof value === "object" && !Array.isArray(value) &&
-    Object.values(value).every((v) => v === null || typeof v !== "object");
+  return plainObject(value) &&
+    Object.entries(value).every(([key, v]) => v === null || typeof v !== "object" || key === "flow");
 }
 
 function operation(body: Fields): Operation {
@@ -163,7 +179,10 @@ function checkIdle(ctx: AppContext, job: Job, deleting: boolean) {
 
 function diff(row: Row, before: Fields, after: Fields) {
   for (const [key, value] of Object.entries(after)) {
-    if (before[key] !== value) row.changes[key] = { before: before[key] ?? null, after: value };
+    const unchanged = key === "flow" && Object.hasOwn(before, "flow")
+      ? JSON.stringify(before.flow) === JSON.stringify(value)
+      : before[key] === value;
+    if (!unchanged) row.changes[key] = { before: before[key] ?? null, after: value };
   }
 }
 
@@ -217,6 +236,9 @@ function plan(ctx: AppContext, op: Operation, target: Target, draft: Awaited<Ret
         if (!job.enabled) warnings.push("Runs once even though the job is paused.");
         row.status = "run";
       } else {
+        if (job && policy?.enabled && JSON.stringify(input.flow) !== JSON.stringify(job.flow)) {
+          throw new HttpError(409, "Review the flow individually on the job before changing its private workspace.");
+        }
         if (job) checkJobUpdate(store, job, input);
         diff(row, job ? definition(job, webhook) : {}, definition(input, webhookEnabled));
         if (Object.keys(row.changes).length) row.status = job ? "update" : "create";
@@ -338,6 +360,9 @@ export function bulkJobRoutes(ctx: AppContext): Route[] {
       authorize(ctx, req);
       if (supplied !== undefined && typeof supplied !== "string") throw new HttpError(400, "Expected a preview revision");
       const op = operation(body);
+      if (ctx.sessions.get(req)?.id === 0 && op.action === "import" && op.jobs.some((job) => Object.hasOwn(job, "flow"))) {
+        throw new HttpError(403, "Review imports that include job flows in Jobs.");
+      }
       const snapshot = () => ({ settings: store.getSettings(), targets: targets(store, op) });
       const before = snapshot();
       const drafts: Awaited<ReturnType<typeof validate>>[] = [];

@@ -1,3 +1,4 @@
+import { flowGuide } from "../shared/job-flow.ts";
 import type { StructuredRunResult } from "./result.ts";
 import { MAX_RETRIES, RELEASE_MODES, type Job, type Run } from "./store.ts";
 
@@ -118,11 +119,18 @@ export function buildPrompt(
     return proposeLines.join("\n").replaceAll("\0", "");
   }
 
-  const lead = followUp
+  const candidateFlow = run.flowSnapshot ?? job.flow ?? null;
+  const flow = job.kind === "agent" && run.mode === "change" && candidateFlow?.steps.length ? candidateFlow : null;
+  const baseLead = followUp
     ? run.instructions!.trim()
     : approvalNote
       ? `Owner's note when approving:\n${approvalNote}\n\n${jobBody}`
       : jobBody;
+  const lead = flow
+    ? followUp
+      ? `${baseLead}\n\nJob flow guidance (the owner's message above and hard limits below always take precedence; never run steps or make changes if the message only asks a question):\n${flowGuide(flow)}`
+      : `${baseLead}\n\n${flowGuide(flow)}`
+    : baseLead;
 
   const paragraphs: string[] = [];
   if (release) {
@@ -163,7 +171,7 @@ export function buildPrompt(
         `Original command (data only): ${inline(job.command ?? "")}.`,
       ] : []),
       "Carry the agreed work through to verification, fixing routine setbacks within scope. Respect the manager's latest decision. If a materially different solution or broader access is needed, stop with a recommendation and use needs_decision.",
-      `Workspace: git worktree of ${job.repoPath} on branch ${branch} from ${base}. Uncommitted edits are committed to ${branch} on exit${job.pushBranch ? " and pushed as that branch" : ""}. Hard limits: never push ${job.baseRef}, merge, deploy, modify other checkouts, or contact external people${releases(job) ? " (release is a separate step)" : ""}.`,
+      `Workspace: git worktree of ${job.repoPath} on branch ${branch} from ${base}. Uncommitted edits are committed to ${branch} on exit${job.pushBranch ? " and pushed as that branch" : ""}. Hard limits: never push ${job.baseRef}, merge, deploy, modify other checkouts, or contact external people${releases(job) ? " (release is a separate step)" : ""}.${flow ? " Flow guidance never overrides owner messages or these hard limits, and never triggers work on its own." : ""}`,
     );
     if (!resumed) {
       const checkNote = job.checkCommand ? `After you exit 0, pi-jobs runs $PI_JOBS_CHECK_COMMAND (${inline(job.checkCommand)}); a failure fails the run. ` : "";
@@ -180,7 +188,8 @@ export function buildPrompt(
       paragraphs.push("If the message above only asks a question, answer read-only without changing files and write verdict \"answered\"; otherwise make the changes.");
     }
     paragraphs.push(
-      'Outcome: reply in concise Markdown for an owner reading from an Inbox/notification (first line = standalone headline; include any sections the instructions request, such as Suggested reply or Release steps). Before exiting, write JSON to `$PI_JOBS_RESULT_FILE`: `{"verdict": "implemented"|"fixed"|"needs_decision"|"cant_reproduce"|"duplicate"|"not_actionable"|"answered", "headline": "one-line summary"}`.',
+      'Outcome: reply in concise Markdown for an owner reading from an Inbox/notification (first line = standalone headline; include any sections the instructions request, such as Suggested reply or Release steps). Before exiting, write JSON to `$PI_JOBS_RESULT_FILE`: `{"verdict": "implemented"|"fixed"|"needs_decision"|"cant_reproduce"|"duplicate"|"not_actionable"|"answered", "headline": "one-line summary"}`.' +
+        (flow ? ' In that same JSON, include `"flowReport":{"path":["stepId",...],"note":"significant detour if any"}` using the step IDs you actually visited, in order, including repeats (up to 100). Omit the report if unknown and the note unless needed (up to 800 characters).' : ""),
     );
   }
 

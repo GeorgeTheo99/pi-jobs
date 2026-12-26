@@ -247,6 +247,67 @@ or command. Update it with `pi-jobs job update <id> --description "…"` or the 
 `description` field. Open a job to see its saved schedule, approval and release behavior,
 read its configuration and see recent tasks. **History** shows prior tasks and Pi sessions without entering **Edit job**.
 
+## Job flows
+
+**Jobs → an agent job → Flow** shows the job’s preferred approach. Choose **Create flow**,
+start blank or use the repair loop, then select a step to change its name, instruction and paths.
+For a branch, describe when to take each path. Choose an earlier destination to loop back.
+Give each loop a way out. Preview the guidance and save when ready. Clearing a flow keeps past runs.
+
+The written instructions are still the brief. The runner sends the flow as extra guidance
+for agent work, including follow-ups. The agent can skip, repeat or take a different path.
+A step does **not** start another agent, schedule work, grant access or change checks, retries,
+approvals or release rules. Commands, read-only questions, proposals and releases do not
+receive the flow. The runner takes a snapshot when work starts, so edits can affect queued
+work but cannot rewrite a run already under way.
+
+Switch **Intended flow** to a run to inspect the agent's account against its own snapshot.
+Dashed arrows mark reported detours. Select one and choose **Add to draft** to consider a
+new path on the current flow. You supply the conditions. No agent note becomes instructions.
+Recorded run and check results are separate. Missing or unusable paths stay unknown.
+
+**Aggregate** counts successful and failed work using the current flow among the latest 100 runs.
+Active, canceled and timed-out attempts do not contribute to totals.
+It counts every visit, including repeats. A branch percentage is its reported transitions
+divided by visits to the source step, including visits where the agent stopped.
+The Inbox, Activity and linked Pi sessions open the corresponding flow when available.
+**Jobs → Factory overview** groups recent items and open findings by recorded state,
+with a repository filter. Its circular arrows illustrate the cycle, not measured transfers
+or connections that start work.
+
+### Flow contract
+
+The optional `flow` job field is editable via the API, ordinary job import/export or
+`pi-jobs job update <id> --flow-file flow.json`. Omit it on updates to keep the flow;
+use `null` or `--flow-file none` to remove it. Changing an enabled workspace's flow
+requires reviewing whether to keep its private history: confirm in the job editor or
+explicitly add `--review-workspace` on the CLI. An example `flow.json`:
+
+```json
+{
+  "steps": [
+    { "id": "fix", "label": "Fix", "instruction": "Address the cause.", "next": [{ "to": "test" }] },
+    { "id": "test", "label": "Test", "next": [
+      { "to": "fix", "when": "a new failure explains the problem" },
+      { "to": "report", "when": "fixed or blocked" }
+    ] },
+    { "id": "report", "label": "Report" }
+  ]
+}
+```
+
+Use 1–24 reachable steps with unique IDs matching `[A-Za-z][A-Za-z0-9_-]{0,39}`.
+The first is the entry. A step with no destinations is an exit. Each step must have a path
+to an exit. Up to six distinct destinations per step, each with a condition for branches.
+Names are up to 64 characters, instructions 600, conditions 100, and text 12,000 total.
+
+The agent can include `"flowReport":{"path":["fix","test","fix","test","report"],"note":"…"}`
+in its usual `$PI_JOBS_RESULT_FILE`. The path is 1–100 visited IDs in order. A note is optional
+(up to 800 characters). Unknown IDs invalidate the path, not the verdict.
+`GET /api/runs/<id>` includes `flowSnapshot` and `structuredResult.flowReport` when available.
+`pi-jobs job flow <id>` or `GET /api/jobs/<id>/flow` returns guidance, recent run IDs and counts.
+Treat reports and notes as untrusted data, never evidence of an approval or a successful check.
+
 ## Triggers
 
 | Trigger | Notes |

@@ -4,6 +4,7 @@ import { agentLabel, TRIGGER_LABELS, type Run } from "@/lib/api";
 import { relativeTime, runDelaySummary, runDuration, summarizePayload } from "@/lib/format";
 import { useNow } from "@/lib/usePoll";
 import { StatusPill } from "./ui";
+import { FlowLink } from "./flow/FlowLink";
 
 /** `compact` drops the branch column for narrow side panels. */
 export function RunList({ runs, jobNames, compact = false }: { runs: Run[]; jobNames?: Map<number, string>; compact?: boolean }) {
@@ -19,7 +20,7 @@ export function RunList({ runs, jobNames, compact = false }: { runs: Run[]; jobN
         const dur = runDuration(run, now);
         const failText = run.failureSummary ?? run.error ?? "";
         return (
-          <li key={run.id}>
+          <li key={run.id} className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center">
             <Link
               to={`/runs/${run.id}`}
               className={`grid items-center gap-x-4 gap-y-1.5 px-4 py-3 transition-colors duration-150 hover:bg-inkwell/70 ${
@@ -72,6 +73,7 @@ export function RunList({ runs, jobNames, compact = false }: { runs: Run[]; jobN
                 {dur.text}
               </div>
             </Link>
+            {!compact && run.flowInfo && <div className="pr-4"><FlowLink run={run} compact /></div>}
           </li>
         );
       })}

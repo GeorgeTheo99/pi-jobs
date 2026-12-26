@@ -145,6 +145,13 @@ and isn't available over the API. Bare approvals are only counted, long
 credential-like strings are redacted, and `omitted` says what was left out.
 Messages can still hold private details: treat the output as confidential.
 
+For [jobs with a flow](../README.md#job-flows), `flows` counts up to 100 recent
+finished work runs per job using its current flow in the digest window. It includes
+how many reported a path, revisited a step or departed from the suggested route,
+plus example run IDs. It excludes the reviewer, notes and instructions. A detour
+is not necessarily a failure. Use `pi-jobs job flow <id>` and the referenced runs
+to investigate before proposing a change. Traffic alone does not trigger a review.
+
 [This paused template](improvement-review.example.json) reviews it each night. The
 watch command `pi-jobs digest --job <its own id> --watch` prints nothing, so no
 agent starts, unless there is new evidence or an improvement finished 14 days ago

@@ -7,7 +7,7 @@ import { ErrorNote, PageHeader, Skeleton } from "@/components/ui";
 import { api, agentLabel, type HandoffRecord } from "@/lib/api";
 import { canResume, focusLabel, handoffStatus, openHandoffSession } from "@/lib/handoff";
 import { useLastChatId } from "@/lib/chatState";
-import { relativeTime } from "@/lib/format";
+import { flowUrl, relativeTime } from "@/lib/format";
 import { useNow, usePoll, useRefreshOnChange } from "@/lib/usePoll";
 
 const filters = ["All", "Live", "With Pi", "Needs review", "Interrupted", "Chats"];
@@ -44,10 +44,15 @@ function PiSession({ links, refresh, now }: { links: HandoffRecord[]; refresh: (
       {links.some((r) => r.jobId !== null) && <details className="text-xs text-fog">
         <summary className="cursor-pointer py-1 hover:text-bone">{links.length} linked {h.itemId ? "item" : "job"}{links.length !== 1 && "s"}</summary>
         <div className="flex flex-wrap gap-2">
-          {links.map((link) => <Link key={link.id} className="underline hover:text-bone"
-            to={link.runId ? `/runs/${link.runId}` : `/jobs/${link.jobId}`}>
-            {link.itemId ? `Item #${link.itemId}${link.returnedAt ? " · returned" : ""}` : `Job #${link.jobId}`}
-          </Link>)}
+          {links.map((link) => <span key={link.id} className="flex flex-wrap items-baseline gap-2">
+            <Link className="underline hover:text-bone" to={link.runId ? `/runs/${link.runId}` : `/jobs/${link.jobId}`}>
+              {link.itemId ? `Item #${link.itemId}${link.returnedAt ? " · returned" : ""}` : `Job #${link.jobId}`}
+            </Link>
+            {link.flow && link.jobId && <Link className="underline hover:text-bone"
+              to={flowUrl(link.jobId, link.flow === "run" && link.runId ? link.runId : undefined)}>
+              {link.flow === "run" ? `Run #${link.runId} flow` : "Job flow"}
+            </Link>}
+          </span>)}
         </div>
       </details>}
       {h.resumeBlocked && !!held.length && !live && <p className="text-xs text-fog">This group changed. Return the remaining items or open them in a new session.</p>}

@@ -100,7 +100,7 @@ export function createApp(deps: AppDeps) {
    * A chat action's API call, made in-process through the same routes (and so the same validation and
    * error statuses) as a request from the UI.
    */
-  const callApi: CallApi = async ({ method, path: pathname, body }) => {
+  const callApi: CallApi = async ({ method, path: pathname, body }, owner) => {
     const url = new URL(pathname, "http://localhost");
     const route = routes.find(([m, pattern]) => m === method && pattern.test(url.pathname));
     const allowedChatRoute = method === "POST" && url.pathname === "/api/chats";
@@ -110,6 +110,7 @@ export function createApp(deps: AppDeps) {
       url: pathname,
       headers: { "content-type": "application/json" },
     }) as unknown as IncomingMessage;
+    if (owner) sessions.set(req, owner);
     try {
       return await route[2](req, route[1].exec(url.pathname)!.slice(1), url);
     } catch (error) {

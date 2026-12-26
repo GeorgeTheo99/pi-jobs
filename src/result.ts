@@ -1,3 +1,4 @@
+import { parseFlowReport, type FlowReport, type JobFlow } from "../shared/job-flow.ts";
 import type { Verdict } from "./report.ts";
 
 export type PhaseName = "setup" | "agent" | "checkpoint" | "check" | "verify" | "push";
@@ -78,6 +79,7 @@ export interface StructuredRunResult {
   released?: boolean;
   reason?: string;
   stillToShip?: string[];
+  flowReport?: FlowReport;
 }
 
 function normalizeVerdict(raw: unknown): StructuredVerdict | undefined {
@@ -95,7 +97,7 @@ function normalizeVerdict(raw: unknown): StructuredVerdict | undefined {
   return undefined;
 }
 
-export function parseStructuredResult(raw: string | null | undefined): StructuredRunResult | null {
+export function parseStructuredResult(raw: string | null | undefined, flow: JobFlow | null = null): StructuredRunResult | null {
   if (!raw || !raw.trim()) return null;
   let parsed: unknown;
   try {
@@ -139,6 +141,10 @@ export function parseStructuredResult(raw: string | null | undefined): Structure
       .map((x) => x.trim())
       .filter((x) => x.length > 0 && !/^(none|nothing|n\/a)\b/i.test(x));
     if (items.length > 0) result.stillToShip = items;
+  }
+  if (obj.flowReport !== undefined) {
+    const flowReport = parseFlowReport(obj.flowReport, flow);
+    if (flowReport) result.flowReport = flowReport;
   }
   return Object.keys(result).length > 0 ? result : null;
 }

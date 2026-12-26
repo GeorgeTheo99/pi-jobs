@@ -8,6 +8,8 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { flowGuide, parseJobFlow } from "../shared/job-flow.ts";
+import { flowHistory } from "./flow-history.ts";
 import { RepoState } from "./changes.ts";
 import { readJobFile } from "./job-file.ts";
 import { loadConfig } from "./config.ts";
@@ -38,9 +40,10 @@ const USAGE = `Usage:
   pi-jobs sessions return <handoffId...>           Release item holds without stopping Pi
   pi-jobs settings [--file <patch.json>]          Inspect non-secret settings or change selected defaults
   pi-jobs job get <id> [--json]                   Show a job's full settings and recent watch checks
+  pi-jobs job flow <id>                         Inspect guidance and reported traffic (JSON)
   pi-jobs job create --json '<obj>' | --file <f> [--check-watch] [--run] [--json]
   pi-jobs job update <id> [flags] [--json]        Update job fields (--description, --folder, --check-command, --release-instructions,
-                                                  --setup-command, --check-timeout, --watch-command, --prompt,
+                                                  --setup-command, --check-timeout, --watch-command, --prompt, --flow-file, --review-workspace,
                                                   --verify-command, --schedule, --timeout, --retries, --agent,
                                                   --auto-release true|false, --auto-reverify true|false,
                                                   --approve-runs true|false,
@@ -539,6 +542,11 @@ async function runApiCommand(argv: string[]): Promise<number> {
   }
 
   if (command === "job") {
+    if (sub === "flow" && args.length === 3) {
+      const id = parseId(args[2], "jobId");
+      console.log(JSON.stringify(await client.request("GET", `/api/jobs/${id}/flow`), null, 2));
+      return 0;
+    }
     if ((sub === "get" || sub === "show") && args.length === 3) {
       const id = parseId(args[2], "jobId");
       const job = await client.request<ApiJob>("GET", `/api/jobs/${id}`);
@@ -552,6 +560,7 @@ async function runApiCommand(argv: string[]): Promise<number> {
         console.log(`  path: ${job.repoPath}${job.kind === "agent" ? ` @ ${job.baseRef}` : ""}`);
         if (job.kind === "agent") console.log(`  agent: ${job.effectiveAgent}${job.agent === null ? " (default)" : ""}`);
         if (job.schedule) console.log(`  schedule: ${job.schedule} (next: ${job.nextRunAt ?? "none"})`);
+        if (job.flow) console.log(`  flow: ${job.flow.steps.length} step${job.flow.steps.length === 1 ? "" : "s"} (${job.flow.steps.map((s) => s.id).join(", ")})`);
         if (job.setupCommand) console.log(`  setupCommand: ${job.setupCommand}`);
         if (job.checkCommand) console.log(`  checkCommand: ${job.checkCommand}${job.checkTimeoutMinutes ? ` (timeout ${job.checkTimeoutMinutes}m)` : ""}`);
         if (job.watchCommand) console.log(`  watchCommand: [set] ${job.watchError ? `ERROR: ${job.watchError}` : `last checked ${job.watchCheckedAt ?? "never"}`}`);
@@ -612,6 +621,11 @@ async function runApiCommand(argv: string[]): Promise<number> {
       if (promptFile) patch.prompt = readFileSync(promptFile, "utf8");
       const releaseFile = takeOption(rest, "--release-instructions-file");
       if (releaseFile) patch.releaseInstructions = readFileSync(releaseFile, "utf8");
+      if (takeFlag(rest, "--review-workspace")) patch.reviewWorkspace = true;
+      const flowFile = takeOption(rest, "--flow-file");
+      if (flowFile !== undefined) {
+        patch.flow = flowFile === "none" ? null : parseJobFlow(JSON.parse(readFileSync(flowFile, "utf8")));
+      }
 
       const agentOpt = takeOption(rest, "--agent");
       if (agentOpt !== undefined) patch.agent = agentOpt === "default" || agentOpt === "" ? null : agentOpt;
@@ -972,7 +986,7 @@ export function isReadOnlyCliInvocation(argv: string[]): boolean {
   if (cmd === "jobs") return clean.length === 1;
   if (cmd === "verify" || cmd === "doctor" || cmd === "items" || cmd === "runs") return true;
   if (cmd === "job" && sub === "list" && clean.length === 2) return true;
-  if (cmd === "job" && (sub === "get" || sub === "show") && clean.length === 3) return true;
+  if (cmd === "job" && (sub === "get" || sub === "show" || sub === "flow") && clean.length === 3) return true;
   if (cmd === "job" && sub === "watch" && clean.includes("--logs") && !clean.includes("--all")) return true;
   if (cmd === "item" && (sub === "get" || sub === "show") && clean.length === 3) return true;
   if (cmd === "run" && (sub === "get" || sub === "show" || sub === "log")) return true;
@@ -1026,6 +1040,13 @@ async function runLocalReadOnly(argv: string[]): Promise<number> {
       return 0;
     }
 
+    if (command === "job" && sub === "flow" && args.length === 3) {
+      const jobId = parseId(args[2], "jobId");
+      const job = store.getJob(jobId);
+      if (!job) throw new Error("Job not found");
+      console.log(JSON.stringify(flowHistory(job, store.listRuns({ jobId, limit: 100 })), null, 2));
+      return 0;
+    }
     if (command === "job" && (sub === "get" || sub === "show") && args.length === 3) {
       const id = parseId(args[2], "jobId");
       const raw = store.getJob(id);
@@ -1045,6 +1066,7 @@ async function runLocalReadOnly(argv: string[]): Promise<number> {
         if (safe.releaseInstructions) console.log(`  releaseInstructions:\n${safe.releaseInstructions}`);
         if (safe.verifyCommand) console.log(`  verifyCommand: ${safe.verifyCommand}`);
         if (safe.kind === "command" && safe.command) console.log(`  command: ${safe.command}`);
+        if (safe.flow) console.log(`  flow:\n${flowGuide(safe.flow)}`);
         if (safe.prompt) console.log(`  prompt:\n${safe.prompt}`);
       }
       return 0;
