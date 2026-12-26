@@ -18,7 +18,7 @@ export function jobRoutes(ctx: AppContext): Route[] {
     }
     const input = await validateJob(body, store.getSettings(), existing, runner.piModels);
     if (store.getJob(existing.id)?.updatedAt !== existing.updatedAt) throw new HttpError(409, "The job changed; reload it and retry");
-    checkJobUpdate(store, existing, input, !ctx.chatSessions.has(req) && body.reviewWorkspace === true);
+    checkJobUpdate(store, existing, input, !!ctx.sessions.get(req)?.id && body.reviewWorkspace === true);
     const token =
       body.webhookEnabled === undefined
         ? existing.webhookToken

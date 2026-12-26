@@ -1162,6 +1162,10 @@ async function main(argv: string[]): Promise<number> {
     console.log(USAGE);
     return command ? 0 : 2;
   }
+  if (process.env.PI_JOBS_MANAGER && ["token", "connect-local", "client-config", "update"].includes(command)) {
+    console.error("Manage credentials and server updates outside Job Manager.");
+    return 1;
+  }
   if (command === "doctor" && argv.includes("--local")) {
     const args = argv.slice(1);
     const asJson = takeFlag(args, "--json");

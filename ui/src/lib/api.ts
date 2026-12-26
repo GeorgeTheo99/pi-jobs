@@ -1,4 +1,5 @@
 import type { JobDefinition, JobOperation } from "../../../src/job-file";
+import type { ManagerAnswer, ManagerFrame } from "../../../src/manager-types";
 
 /** A built-in agent (pi, claude, codex) or one added in Settings by name, such as "pi-claude". */
 export type AgentId = string;
@@ -774,6 +775,13 @@ export const api = {
   health: () => request<HealthInfo>("GET", "/api/health"),
   /** Checks a token without storing it. */
   session: (token?: string) => request<{ token: ApiToken }>("GET", "/api/session", undefined, token ?? tokenStore.get()),
+  manager: async (before?: number, signal?: AbortSignal) => (await response("GET", "/api/manager" + (before ? `?before=${before}` : ""), undefined, tokenStore.get(), signal)).json() as Promise<ManagerFrame>,
+  managerStream: (signal: AbortSignal) => response("GET", "/api/manager/stream", undefined, tokenStore.get(), signal),
+  managerAttention: () => request<{ latest: number; waiting: boolean }>("GET", "/api/manager/attention"),
+  changeManager: (change: { heartbeat: boolean } | { agent: string | null }) => request("PATCH", "/api/manager", change),
+  tellManager: (message: string, instead?: { turn: string; id: string }) => request("POST", "/api/manager/messages", { message, ...instead }),
+  answerManager: (turn: string, id: string, answer: ManagerAnswer) => request("POST", "/api/manager/answer", { turn, id, ...answer }),
+  stopManager: (turn: string) => request("POST", "/api/manager/cancel", { turn }),
   tokens: () => request<ApiToken[]>("GET", "/api/tokens"),
   /** `token` is optional: an owner-chosen token instead of a generated one. */
   createToken: (name: string, token?: string) =>

@@ -7,7 +7,7 @@ import { Modal } from "./Modal";
 import { ErrorNote } from "./ui";
 
 const shortcuts = ([
-  ["Inbox", "/"], ["Jobs", "/jobs"], ["Activity", "/runs"], ["Sessions", "/sessions"],
+  ["Job Manager", "/"], ["Inbox", "/inbox"], ["Jobs", "/jobs"], ["Sessions", "/sessions"], ["Activity", "/runs"],
   ["New job", "/jobs/new"], ["New chat", "/chats"], ["Failed runs", "/runs?filter=failed"],
   ["Settings", "/settings"],
 ] as const).map(([label, path]) => ({ label, path, detail: "" }));

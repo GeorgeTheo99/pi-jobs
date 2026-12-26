@@ -1,4 +1,4 @@
-import { Activity, CalendarClock, Inbox, MessageSquarePlus, Search, Settings, Terminal } from "lucide-react";
+import { Activity, CalendarClock, Inbox, MessagesSquare, MessageSquarePlus, Search, Settings, Terminal } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { api } from "@/lib/api";
@@ -6,12 +6,14 @@ import { Feedback } from "./Feedback";
 import { CommandPalette } from "./CommandPalette";
 import { DockContext, useDockBeside, type Dock } from "@/lib/dock";
 import { usePoll, useRefreshOnChange } from "@/lib/usePoll";
+import { MANAGER_SEEN } from "@/lib/useManager";
 
 const NAV = [
-  { to: "/", label: "Inbox", icon: Inbox, end: true, badge: true },
+  { to: "/", label: "Job Manager", icon: MessagesSquare, end: true, badge: false },
+  { to: "/inbox", label: "Inbox", icon: Inbox, end: true, badge: true },
   { to: "/jobs", label: "Jobs", icon: CalendarClock, end: false, badge: false },
-  { to: "/runs", label: "Activity", icon: Activity, end: false, badge: false },
   { to: "/sessions", label: "Sessions", icon: Terminal, end: false, badge: false },
+  { to: "/runs", label: "Activity", icon: Activity, end: false, badge: false },
   { to: "/settings", label: "Settings", icon: Settings, end: false, badge: false },
 ];
 
@@ -53,6 +55,14 @@ export function Layout() {
   const [searchOpen, setSearchOpen] = useState(false);
   const { pathname } = useLocation();
   const inChats = pathname === "/chats" || pathname.startsWith("/chats/");
+  const home = pathname === "/";
+  const attention = usePoll(() => home ? Promise.resolve(null) : api.managerAttention(), home ? null : 10_000, [home]);
+  const alert = !home && attention.data && (attention.data.waiting || attention.data.latest > Number(window.localStorage?.getItem?.(MANAGER_SEEN) ?? 0))
+    ? <span className="ml-auto text-xs font-bold text-amber" role="status">
+        <span aria-hidden>{attention.data.waiting ? "!" : "●"}</span>
+        <span className="sr-only">{attention.data.waiting ? "Pi needs an answer" : "New message"}</span>
+      </span>
+    : null;
 
   const [node, setNode] = useState<HTMLElement | null>(null);
   // How to close the panel in the dock; null while the dock is empty.
@@ -96,7 +106,7 @@ export function Layout() {
     };
   }, [over, node, dismiss]);
   return (
-    <div className="min-h-dvh md:grid md:grid-cols-[210px_minmax(0,1fr)] dock:grid-cols-[210px_minmax(0,1fr)_auto]">
+    <div className={`${home ? "flex h-dvh flex-col md:grid-rows-[minmax(0,1fr)]" : "min-h-dvh"} md:grid md:grid-cols-[210px_minmax(0,1fr)] dock:grid-cols-[210px_minmax(0,1fr)_auto]`}>
       <aside inert={over} className="sticky top-0 hidden h-dvh self-start border-r border-steel/30 bg-inkwell/70 md:block">
         <div className="flex h-full flex-col gap-6 overflow-y-auto px-3 py-5">
           <div className="px-2">
@@ -123,6 +133,7 @@ export function Layout() {
                 >
                   <Icon aria-hidden className="size-4" />
                   {label}
+                  {to === "/" && alert}
                   {badge && <Badge count={waiting} />}
                 </NavLink>
               );
@@ -140,6 +151,7 @@ export function Layout() {
         <button type="button" aria-label="Quick find" className="icon-btn ml-auto" onClick={() => setSearchOpen(true)}>
           <Search aria-hidden className="size-4" />
         </button>
+        <NavLink to="/settings" aria-label="Settings" className="icon-btn"><Settings aria-hidden className="size-4" /></NavLink>
         <button type="button" className="btn text-bone hover:bg-channel" onClick={() => setFeedback(true)}>
           <MessageSquarePlus aria-hidden className="size-4" />
           Feedback
@@ -150,7 +162,9 @@ export function Layout() {
 
       {/* The page's side panel portals into the dock, so the page itself can be inert under a dialog. */}
       <DockContext value={dock}>
-        <main inert={over} className="mx-auto min-w-0 w-full max-w-[1216px] px-4 pt-5 pb-[calc(88px+var(--safe-bottom))] sm:px-8 md:pt-9 md:pb-12">
+        <main inert={over} className={`mx-auto w-full min-w-0 px-4 sm:px-8 ${home
+          ? "min-h-0 max-w-[892px] flex-1 pt-3 pb-[calc(68px+var(--safe-bottom))] md:pt-8 md:pb-6"
+          : "max-w-[1216px] pt-5 pb-[calc(88px+var(--safe-bottom))] md:pt-9 md:pb-12"}`}>
           <Outlet context={findings} />
         </main>
       </DockContext>
@@ -171,11 +185,12 @@ export function Layout() {
         aria-label="Main"
         className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-5 border-t border-steel/40 bg-abyss/95 pb-[var(--safe-bottom)] backdrop-blur md:hidden"
       >
-        {NAV.map(({ to, label, icon: Icon, end, badge }) => {
+        {NAV.filter(entry => entry.to !== "/settings").map(({ to, label, icon: Icon, end, badge }) => {
           return (
             <NavLink
               key={to}
               to={to}
+              aria-label={to === "/" ? label : undefined}
               end={end}
               className={({ isActive }) => {
                 const active = isActive || (to === "/sessions" && inChats);
@@ -184,13 +199,14 @@ export function Layout() {
             >
               <span className="relative">
                 <Icon aria-hidden className="size-5" />
+                {to === "/" && alert && <span className="absolute -top-1 -right-2.5">{alert}</span>}
                 {badge && waiting > 0 && (
                   <span className="absolute -top-1.5 -right-2.5 min-w-4 rounded-full bg-amber px-1 text-center text-[10px] leading-4 font-bold text-midnight">
                     {waiting}
                   </span>
                 )}
               </span>
-              {label}
+              {to === "/" ? "Manager" : label}
             </NavLink>
           );
         })}

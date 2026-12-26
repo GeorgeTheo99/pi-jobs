@@ -204,13 +204,13 @@ export function withSession(argv: string[], sessionId: string | null): string[] 
 
 /**
  * Turns a configured Pi headless command line (`pi -p {prompt}`, `env … pi agy neon -p {prompt}`,
- * `pi-claude -p {prompt}`) into an interactive Pi argv that attaches a handoff file and initial
- * prompt, stripping headless print/mode flags while keeping any leading `env`, launcher, model alias,
+ * `pi-claude -p {prompt}`) into an interactive Pi argv, optionally attaching a handoff file and
+ * prompt. Strip headless print/mode flags while keeping any leading `env`, launcher, model alias,
  * or custom flags intact.
  */
 export function interactivePiArgv(
   command: string,
-  options: { name?: string; handoffFile: string; message?: string },
+  options: { name?: string; handoffFile?: string; message?: string },
 ): string[] {
   const raw = splitCommand(command);
   const program = commandProgram(raw);
@@ -240,7 +240,7 @@ export function interactivePiArgv(
   const named = options.name
     ? [...cleaned.slice(0, insertAt + 1), "--name", options.name, ...cleaned.slice(insertAt + 1)]
     : cleaned;
-  const tail = [`@${options.handoffFile}`];
+  const tail = options.handoffFile === undefined ? [] : [`@${options.handoffFile}`];
   if (options.message?.trim()) tail.push(options.message.trim());
   return [...named, ...tail];
 }

@@ -76,14 +76,14 @@ function About({
 }) {
   if (runIds && runIds.length > 0) {
     return (
-      <Link to={runIds.length === 1 ? `/runs/${runIds[0]}` : "/"} className="chip hover:text-bone">
+      <Link to={runIds.length === 1 ? `/runs/${runIds[0]}` : "/inbox"} className="chip hover:text-bone">
         {runIds.length === 1 ? `Selected item · run #${runIds[0]}` : `${runIds.length} selected items`}
       </Link>
     );
   }
   if (inbox)
     return (
-      <Link to="/" className="chip hover:text-bone">
+      <Link to="/inbox" className="chip hover:text-bone">
         About the Inbox
       </Link>
     );

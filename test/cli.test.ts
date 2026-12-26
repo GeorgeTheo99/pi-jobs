@@ -9,7 +9,7 @@ import { Store } from "../src/store.ts";
 
 const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "src", "cli.ts");
 
-function sandbox(t: TestContext) {
+function sandbox(t: TestContext, extraEnv: NodeJS.ProcessEnv = {}) {
   const home = mkdtempSync(path.join(os.tmpdir(), "pi-jobs-cli-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const state = path.join(home, "state");
@@ -17,7 +17,7 @@ function sandbox(t: TestContext) {
   const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("PI_JOBS_")));
   const run = (args: string[], input?: string) =>
     spawnSync(process.execPath, [CLI, ...args], {
-      env: { ...cleanEnv, HOME: home, PI_JOBS_STATE_DIR: state, PI_JOBS_PORT: "8799" },
+      env: { ...cleanEnv, HOME: home, PI_JOBS_STATE_DIR: state, PI_JOBS_PORT: "8799", ...extraEnv },
       input,
       encoding: "utf8",
     });
@@ -32,6 +32,16 @@ function sandbox(t: TestContext) {
   };
   return { home, run, client, clientFile, tokenNames };
 }
+
+test("Job Manager's local CLI cannot issue tokens or request its own restart", t => {
+  const box = sandbox(t, { PI_JOBS_MANAGER: "1" });
+  for (const args of [["token", "create", "not-created"], ["update", "--check"], ["connect-local"]]) {
+    const result = box.run(args);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /outside Job Manager/);
+  }
+  assert.deepEqual(box.tokenNames(), []);
+});
 
 test("token create prints a token once; list and revoke manage it", (t) => {
   const box = sandbox(t);

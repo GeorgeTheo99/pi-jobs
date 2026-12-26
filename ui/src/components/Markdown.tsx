@@ -227,7 +227,7 @@ function renderFileRef(
 }
 
 const INLINE =
-  /(`+)([^`]|[^`][\s\S]*?[^`])\1|\*\*([^*]+?)\*\*|__([^_]+?)__|\*([^*\s][^*]*?)\*|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|\[([^\]]+)\]\((file:\/\/[^\s)]+)\)|(file:\/\/[^\s<>)\]]+)/g;
+  /(`+)([^`]|[^`][\s\S]*?[^`])\1|\*\*([^*]+?)\*\*|__([^_]+?)__|\*([^*\s][^*]*?)\*|\[([^\]]+)\]\((https?:\/\/[^\s)]+|\/(?:inbox|(?:jobs|runs)\/\d+))\)|\[([^\]]+)\]\((file:\/\/[^\s)]+)\)|(file:\/\/[^\s<>)\]]+)/g;
 
 function inline(text: string, fileNav?: MarkdownFileNav): ReactNode[] {
   const out: ReactNode[] = [];
@@ -240,7 +240,7 @@ function inline(text: string, fileNav?: MarkdownFileNav): ReactNode[] {
     else if (m[5] !== undefined) out.push(<em key={key}>{inline(m[5], fileNav)}</em>);
     else if (m[7] !== undefined)
       out.push(
-        <a key={key} href={m[7]} target="_blank" rel="noreferrer noopener">
+        <a key={key} href={m[7].replace(/^\//, "")} target="_blank" rel="noreferrer noopener">
           {m[6]}
         </a>,
       );

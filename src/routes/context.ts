@@ -5,6 +5,7 @@ import type { CallApi } from "../actions.ts";
 import type { ChatRunner } from "../chat.ts";
 import type { Config } from "../config.ts";
 import type { HandoffService } from "../handoff.ts";
+import type { JobManager } from "../manager.ts";
 import type { Notifier } from "../notify.ts";
 import { HttpError } from "../http.ts";
 import type { Runner } from "../runner.ts";
@@ -24,6 +25,7 @@ export interface AppContext {
   runner: Runner;
   scheduler: Scheduler;
   chats: ChatRunner;
+  manager?: JobManager;
   handoffs: HandoffService;
   notifier?: Notifier;
   /** The token each request signed in with. */
@@ -50,7 +52,7 @@ export function tildePath(fullPath: string): string {
 }
 
 export function createContext(
-  base: Pick<AppContext, "config" | "store" | "runner" | "scheduler" | "chats" | "handoffs" | "notifier">,
+  base: Pick<AppContext, "config" | "store" | "runner" | "scheduler" | "chats" | "manager" | "handoffs" | "notifier">,
   envPath: string,
 ): AppContext {
   const { config, store, scheduler } = base;

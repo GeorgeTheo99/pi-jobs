@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import type { IncomingMessage } from "node:http";
+import type { Settings } from "../store.ts";
 import { promisify } from "node:util";
 import { readFileSync } from "node:fs";
 import { installedVersion, submitUpdate, updateStatus, type Release } from "../update.ts";
@@ -21,6 +23,13 @@ const revision = checkoutRevision(fileURLToPath(new URL("../../", import.meta.ur
 
 export function adminRoutes(ctx: AppContext): Route[] {
   const { config, store, runner, sessions, checkouts, settingsView } = ctx;
+  // Native jobs_settings can change operating defaults, but never read or supply launch commands.
+  const fromManager = (req: IncomingMessage) => sessions.get(req)?.id === 0 && !ctx.chatSessions.has(req);
+  const agentNames = (value: Settings) => Object.fromEntries(Object.keys(value.agents).map(id => [id, {}]));
+  const visibleSettings = (req: IncomingMessage, value: Settings) => fromManager(req)
+    ? { defaultAgent: value.defaultAgent, maxConcurrent: value.maxConcurrent, handoffTmuxSession: value.handoffTmuxSession,
+        agents: agentNames(value) }
+    : settingsView(value);
   let checked: Release | undefined;
   let checking = false;
   const status = () => ({ ...updateStatus(config.stateDir), installed: installedVersion(), running: PACKAGE_VERSION });
@@ -141,22 +150,30 @@ export function adminRoutes(ctx: AppContext): Route[] {
         return { ok: !error, error: error ?? null };
       },
     ],
-    ["GET", /^\/api\/settings$/, async () => settingsView(store.getSettings())],
+    ["GET", /^\/api\/settings$/, async req => visibleSettings(req, store.getSettings())],
     // Pi's model aliases on this server, live from its launcher: jobs and chats run them as "pi:<alias>".
     ["GET", /^\/api\/pi-models$/, async () => runner.piModels.list()],
     [
       "PUT",
       /^\/api\/settings$/,
       async (req) => {
+        const body = await readJson(req);
         const current = store.getSettings();
-        const settings = validateSettings(await readJson(req), current, store.listJobs());
+        if (fromManager(req)) {
+          if (Object.keys(body).some(k => !["agents", "defaultAgent", "maxConcurrent", "handoffTmuxSession"].includes(k)) ||
+              (body.agents !== undefined && JSON.stringify(body.agents) !== JSON.stringify(agentNames(current)))) {
+            throw new HttpError(403, "Change commands and access directly in Settings.");
+          }
+          body.agents = current.agents;
+        }
+        const settings = validateSettings(body, current, store.listJobs());
         if (settings.defaultAgent !== current.defaultAgent) {
           const error = await agentError(settings.defaultAgent, settings, runner.piModels);
           if (error) throw new HttpError(400, "Fix the highlighted fields", { defaultAgent: error });
         }
         const saved = store.saveSettings(settings);
         runner.pump();
-        return settingsView(saved);
+        return visibleSettings(req, saved);
       },
     ],
     [

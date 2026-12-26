@@ -43,7 +43,7 @@ function renderApp(initialEntries: string[]) {
       {
         element: <Layout />,
         children: [
-          { path: "/", element: <div>Inbox view</div> },
+          { path: "/inbox", element: <div>Inbox view</div> },
           { path: "/sessions", element: <SessionsPage /> },
           { path: "/chats", element: <ChatsPage /> },
           { path: "/chats/:id", element: <ChatPage /> },
@@ -69,6 +69,7 @@ beforeEach(() => {
     })),
   });
   vi.spyOn(api, "items").mockResolvedValue([]);
+  vi.spyOn(api, "managerAttention").mockResolvedValue({ latest: 0, waiting: false });
   vi.spyOn(api, "chats").mockResolvedValue([]);
   vi.spyOn(api, "handoffs").mockResolvedValue([]);
   vi.spyOn(api, "settings").mockResolvedValue({
@@ -107,7 +108,7 @@ test("Sessions resumes the last chat with its scroll position and draft without 
   // Navigate away to Inbox via the nav.
   fireEvent.click(screen.getAllByRole("link", { name: /Inbox/ })[0]!);
   await screen.findByText("Inbox view");
-  expect(router.state.location.pathname).toBe("/");
+  expect(router.state.location.pathname).toBe("/inbox");
 
   // The Sessions page offers an explicit shortcut to the last chat.
   scrollTo.mockClear();

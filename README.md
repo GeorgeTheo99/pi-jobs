@@ -8,11 +8,15 @@ session, [pi-shared](https://github.com/GeorgeTheo99/pi-shared)'s `jobs_*` tools
 run and inspect jobs in natural language. [Command jobs](#command-jobs) run any shell command on
 the same triggers, in place of cron or launchd jobs.
 
+[**Job Manager**](#job-manager) is the home page: one continuing Pi session with live replies
+and clickable decisions. The [**Inbox**](#the-inbox) is still the queue, available with or
+without Pi.
+
 Each run works in a fresh git worktree, runs your check command, and leaves its changes on a
 branch for review, like a pull request. **Approve & release** then has the agent release it the
 way the repository does (merge, push, deploy, publish), following the job's release
-instructions. Nothing merges or deploys until you press it, unless a job
-releases automatically.
+instructions. A job release needs approval unless the job releases automatically. Direct work
+you ask an interactive Pi session to do is separate from that job workflow.
 
 ## Install (macOS)
 
@@ -392,6 +396,48 @@ deployment or verification didn't finish.
 - **It runs as you.** The checkout holds what the agent wrote, release scripts included, and runs
   with your credentials. Review **Changes** before releasing, especially diffs flagged as touching check or hook files.
 
+### Job Manager
+
+Open **Job Manager** (`/`) and ask “Which failures are related?” or “What's ready to release?”
+The same conversation follows you across devices. Pi streams its reply and current activity;
+choose an option or type your own answer. **Confirm** and **Decline** answer the pending
+confirmation, as do an unqualified “yes” or “no”. **Send instead** stops that request and gives Pi new instructions, never an
+implicit approval. **Stop** interrupts Pi, not any jobs it already started. Leaving the tab
+doesn't stop a turn. A question waiting for you appears again when you return.
+
+This is an **interactive Pi session running as the server user**, with normal Pi tools, file and
+command access. It isn't a folder-scoped chat or a job worktree. All personal API tokens on
+a server share the conversation and can answer its questions. It needs a Pi launcher supporting
+`--mode rpc`, `--session-id`, `agent_settled` and extension UI dialogs. The agent picker starts
+with the Pi-compatible default in Settings (otherwise Pi). It changes the launcher for this
+session without changing job defaults. Existing Inbox chats and **Open in Pi** handoffs are
+separate. No tmux window is needed for Job Manager.
+
+**Heartbeat** is opt-in. Choose **Start heartbeat** to review now on first use and keep watching
+on the server, even with every browser closed. Choose **Pause heartbeat** to stop automatic
+reviews without disabling the conversation.
+
+- Every five minutes, local code checks the Inbox for changed decisions, failures, handoffs,
+  pending releases, findings and broken watches. An unchanged check makes **no model call**.
+- An actionable change or an hour since the last successful review triggers one Pi review.
+  On a quiet day that's about 24 model calls. Checks continue during open decisions; missed intervals
+  coalesce. Failed reviews leave changes pending for the next check. Your message takes
+  priority over an automatic review.
+- Reviews use the selected Pi launcher with tools disabled and no saved session. They receive
+  a bounded Inbox brief and recent conversation excerpts, not the full session. Only useful
+  updates appear in the conversation. A review cannot answer a confirmation or grant approval.
+  Use a provider that respects Pi's tool selection. An Antigravity session can be used
+  interactively but not for unattended reviews because it runs its own tools.
+
+The server resumes the same private Pi session for owner messages. Its local RPC process
+stays available between turns, including for extension state such as a pending bulk preview.
+Changing launcher or signing in with a different token resumes the transcript in a fresh
+process. An interrupted request is never automatically replayed. The authenticated API
+provides `GET /api/manager` (recent messages, `?before=<id>` for earlier ones), `/attention`,
+`/stream` (SSE using the Authorization header), `POST /api/manager/messages`, `/answer`,
+`/cancel` and `PATCH /api/manager` (`heartbeat` or `agent`). Answers are bound to both the
+turn and the specific question. A second browser can't reuse an old approval.
+
 ### Chat
 
 **Sessions → New chat** manages pi-jobs by asking, from any browser: "set up a nightly job that checks
@@ -527,7 +573,7 @@ to `/api/handoffs/return` to return one or more items together.
 
 ### The Inbox
 
-The home page groups runs into **items**: a run started by a trigger, with its retries, follow-ups
+The **Inbox** tab (`/inbox`) groups runs into **items**: a run started by a trigger, with its retries, follow-ups
 and releases (a support report's triage, your questions about it, the run that implements it and
 its release are one item). **Waiting for you** holds failures (a release that didn't finish first),
 runs to approve (**Start**, or **Select all** → **Actions** for bulk approval or dismissal), proposals that need your decision
@@ -772,8 +818,8 @@ To serve pi-jobs under a path such as `/pi-jobs/` (Caddy, Tailscale Serve, nginx
 | Uninstall | `launchctl bootout gui/$(id -u)/com.local.pi-jobs && rm ~/Library/LaunchAgents/com.local.pi-jobs.plist` |
 | Server log | `~/.local/state/pi-jobs/server.log` |
 
-State lives in `~/.local/state/pi-jobs/`: `pi-jobs.db` (SQLite: jobs, runs, chats, settings, token
-hashes), `runs/<id>.log`, `chats/` (each chat's working directory and reply logs), and `worktrees/`
+State lives in `~/.local/state/pi-jobs/`: `pi-jobs.db` (SQLite: jobs, runs, chats, Job Manager
+messages, settings, token hashes), `manager/sessions/` (the private Pi transcript), `runs/<id>.log`, `chats/` (each chat's working directory and reply logs), and `worktrees/`
 for kept worktrees. Watch items seen are kept per job (`watch_items`). Restarting the server stops runs that were
 in progress (SIGTERM, then 10 seconds to clean up) and fails them (retrying them if their job allows; a notification if not). Queued runs resume, and runs waiting for
 approval keep waiting.

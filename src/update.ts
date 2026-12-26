@@ -184,6 +184,9 @@ export async function withUpdateLock<T>(dir: string, work: () => Promise<T>): Pr
 export function databaseBusy(state: string) {
   const db = new DatabaseSync(join(state, "pi-jobs.db"), { readOnly: true });
   try {
+    // Older installs may not yet have the manager, or even a settings table.
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='settings'").get() &&
+        db.prepare("SELECT 1 FROM settings WHERE key='jobManager' AND json_extract(value, '$.interrupted') IS NOT NULL").get()) return true;
     return !!db.prepare(`SELECT 1 FROM runs WHERE status IN ('queued','running')
       UNION ALL SELECT 1 FROM chat_turns WHERE status IN ('queued','running') LIMIT 1`).get();
   } finally { db.close(); }

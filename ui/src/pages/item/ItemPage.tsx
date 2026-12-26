@@ -659,7 +659,7 @@ function ItemHeader({ run, item, job, actions, openChat }: {
   return (
     <header className="grid min-w-0 gap-3">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-fog">
-        <Link to="/" className="hover:text-bone">Inbox</Link>
+        <Link to="/inbox" className="hover:text-bone">Inbox</Link>
         <span aria-hidden>/</span>
         <Link to={`/jobs/${run.jobId}`} className="wrap-anywhere hover:text-bone">Job #{run.jobId}{job && submission && ` · ${job.name}`}</Link>
         <span aria-hidden>/</span>

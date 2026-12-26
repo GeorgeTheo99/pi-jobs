@@ -507,7 +507,7 @@ export function buildJobPrompt(opts: {
 
 type HandoffOptions = { prompt?: string; note?: string; agent?: string; tmuxSession?: string; requestedBy?: string | null };
 export const MANAGE_PAGES = {
-  inbox: ["Inbox", "/"], jobs: ["Jobs", "/jobs"], activity: ["Activity", "/runs"],
+  inbox: ["Inbox", "/inbox"], jobs: ["Jobs", "/jobs"], activity: ["Activity", "/runs"],
   settings: ["Settings", "/settings"], sessions: ["Pi sessions", "/sessions"],
 } as const;
 type ManageOptions = HandoffOptions & { scope: keyof typeof MANAGE_PAGES; jobIds: number[]; runIds: number[] };
@@ -725,7 +725,7 @@ export class HandoffService {
     const sameRepo = repos.size === 1;
     const cwd = sameRepo ? entries[0]!.repository : path.join(this.handoffDir, "triage");
     const header = [
-      `# Continue work on ${entries.length} selected pi-jobs Inbox items in Pi${pageLink(this.store.getSettings().publicUrl, "/")}`,
+      `# Continue work on ${entries.length} selected pi-jobs Inbox items in Pi${pageLink(this.store.getSettings().publicUrl, "/inbox")}`,
       "Recommend one plan covering each item by number. Group duplicates and flag dependencies or conflicts. Name exactly which items Proceed would cover and which still need decisions. Let me approve the named plan and its release in one reply. Don't expand approval for a subset to other items. Selection alone doesn't authorize combining items or a batch release.",
       workingAgreement,
       "These rows are previews. For every row use `pi-jobs item get <run> --json` with its run number. Read `runs[0].payload` in full and check the history, including any proposal and later manager decisions. Use `pi-jobs run get <run> --log --json` for the relevant attempt.",
@@ -888,8 +888,8 @@ export class HandoffService {
         if (!command || !supportsSessions(command) || await agentError(agent, settings, this.piModels) || !/^[A-Za-z0-9._-]{1,64}$/.test(tmuxSession)) {
           throw new HandoffError(409, "The original Pi launcher or tmux session is unavailable.");
         }
-        // Strip the generated @file argument: never replay a briefing or create a missing session with --session-id.
-        const argv = interactivePiArgv(command, { handoffFile: "" }).slice(0, -1);
+        // Never replay a briefing or create a missing session with --session-id.
+        const argv = interactivePiArgv(command, {});
         if (argv.some((arg) => arg === "--" || /^(?:--(?:session|session-id|no-session|resume|continue|fork)|-c|-r)(?:=|$)|^@/.test(arg))) {
           throw new HandoffError(409, "The configured Pi launcher overrides session selection.");
         }

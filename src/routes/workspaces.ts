@@ -18,8 +18,12 @@ export function workspaceRoutes(ctx: AppContext): Route[] {
   const { store, config: { stateDir }, findJob, runner, scheduler } = ctx;
   return [
     ["GET", /^\/api\/workspace\/findings$/, async () => listFindings(store)],
-    ["GET", /^\/api\/jobs\/(\d+)\/workspace$/, async (_req, [id]) =>
-      workspaceView(store, stateDir, findJob(id))],
+    ["GET", /^\/api\/jobs\/(\d+)\/workspace$/, async (req, [id]) => {
+      const view = workspaceView(store, stateDir, findJob(id));
+      if (ctx.sessions.get(req)?.id) return view;
+      const { notepad: _private, memoryText: _memory, ...visible } = view;
+      return visible;
+    }],
     ["GET", /^\/api\/jobs\/(\d+)\/workspace\/export$/, async (_req, [id]) => {
       const job = findJob(id);
       return {

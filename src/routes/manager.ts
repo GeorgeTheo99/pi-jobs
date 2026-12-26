@@ -1,0 +1,119 @@
+import type { ServerResponse } from "node:http";
+import { HttpError, intParam, readJson } from "../http.ts";
+import { MANAGER_PAGE, type JobManager } from "../manager.ts";
+import type { ManagerAnswer } from "../manager-types.ts";
+import { agentError, MAX_INSTRUCTIONS } from "../validate.ts";
+import type { AppContext, Route } from "./context.ts";
+
+/** Authenticated fetch stream, not an EventSource with a token in the URL. Reconnects start with
+ * the current question, partial text and recent history. No browser owns the underlying turn. */
+export class ManagerStream {
+  readonly #manager: JobManager;
+  readonly #authorized: () => boolean;
+
+  constructor(manager: JobManager, authorized: () => boolean) {
+    this.#manager = manager;
+    this.#authorized = authorized;
+  }
+
+  open(res: ServerResponse) {
+    const manager = this.#manager;
+    let pending: NodeJS.Timeout | undefined;
+    let cursor: number | null = null;
+    let blocked = false;
+    let dirty = false;
+    const close = () => {
+      clearInterval(ping);
+      clearTimeout(pending);
+      manager.off("change", schedule);
+      manager.off("close", close);
+      res.off("drain", drain);
+      if (!res.writableEnded) res.end();
+    };
+    const flush = () => {
+      pending = undefined;
+      if (blocked) return;
+      dirty = false;
+      if (!this.#authorized()) return close();
+      const initial = cursor === null;
+      const history = cursor === null ? manager.history() : { messages: manager.since(cursor) };
+      cursor = history.messages.at(-1)?.id ?? cursor ?? 0;
+      blocked = !res.write(`data: ${JSON.stringify({ ...manager.state(), ...history })}\n\n`);
+      if (!initial && history.messages.length === MANAGER_PAGE) schedule();
+    };
+    // Coalesce fast token bursts; a slow browser can't block Pi or queue unbounded snapshots.
+    const schedule = () => {
+      dirty = true;
+      if (!blocked && !pending) pending = setTimeout(flush, 70);
+    };
+    const drain = () => { blocked = false; if (dirty) schedule(); };
+    const ping = setInterval(() => {
+      if (!this.#authorized()) return close();
+      if (!blocked) blocked = !res.write(": keepalive\n\n");
+    }, 15_000);
+    ping.unref();
+    res.once("close", close);
+    res.on("drain", drain);
+    manager.on("change", schedule);
+    manager.once("close", close);
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "private, no-store, no-transform",
+      "X-Accel-Buffering": "no", "X-Content-Type-Options": "nosniff",
+    });
+    flush();
+  }
+}
+
+function answer(body: Record<string, unknown>): ManagerAnswer {
+  const { value, confirmed, cancelled } = body;
+  if ([value, confirmed, cancelled].filter(v => v !== undefined).length !== 1) throw new HttpError(400, "Send one answer.");
+  if (cancelled === true) return { cancelled };
+  if (typeof confirmed === "boolean") return { confirmed };
+  if (typeof value === "string" && value.trim() && value.length <= MAX_INSTRUCTIONS) return { value };
+  throw new HttpError(400, "Send a choice, a confirmation or text.");
+}
+
+export function managerRoutes(ctx: AppContext, manager: JobManager): Route[] {
+  const routes: Route[] = [
+    ["GET", /^\/api\/manager$/, async (_req, _, url) => {
+      const before = intParam(url, "before");
+      if (before !== undefined && (!Number.isSafeInteger(before) || before <= 0)) throw new HttpError(400, "Invalid message ID.");
+      return { ...manager.state(), ...manager.history(before) };
+    }],
+    ["GET", /^\/api\/manager\/attention$/, async () => manager.attention()],
+    ["GET", /^\/api\/manager\/stream$/, async req => {
+      const id = ctx.sessions.get(req)!.id;
+      return new ManagerStream(manager, () => ctx.store.listTokens().some(t => t.id === id));
+    }],
+    ["PATCH", /^\/api\/manager$/, async req => {
+      const body = await readJson(req);
+      if (Object.keys(body).length !== 1) throw new HttpError(400, "Change one Job Manager setting at a time.");
+      if (typeof body.heartbeat === "boolean") manager.setHeartbeat(body.heartbeat);
+      else if (body.agent === null || typeof body.agent === "string") {
+        const error = body.agent === null ? null : await agentError(body.agent, ctx.store.getSettings(), ctx.runner.piModels);
+        if (error) throw new HttpError(400, error);
+        manager.setAgent(body.agent);
+      } else throw new HttpError(400, "Choose a Pi agent or change the heartbeat.");
+      return { ok: true };
+    }],
+    ["POST", /^\/api\/manager\/messages$/, async req => {
+      const { message, turn, id } = await readJson(req);
+      if (typeof message !== "string" || !message.trim() || message.length > MAX_INSTRUCTIONS) throw new HttpError(400, "Send a message of 1 to 20,000 characters.");
+      await manager.send(message.trim(), turn !== undefined || id !== undefined ? { turn, id } : undefined, ctx.sessions.get(req)!.id);
+      return { ok: true };
+    }],
+    ["POST", /^\/api\/manager\/answer$/, async req => {
+      const body = await readJson(req);
+      manager.answer(body.turn, body.id, answer(body));
+      return { ok: true };
+    }],
+    ["POST", /^\/api\/manager\/cancel$/, async req => {
+      manager.cancel((await readJson(req)).turn);
+      return { ok: true };
+    }],
+  ];
+  return routes.map(([method, pattern, handle]) => [method, pattern, async (req, params, url) => {
+    if ((ctx.sessions.get(req)?.id ?? 0) <= 0) throw new HttpError(403, "Open Job Manager directly with a personal API token.");
+    return handle(req, params, url);
+  }]);
+}

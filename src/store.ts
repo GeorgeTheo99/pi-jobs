@@ -420,6 +420,13 @@ CREATE TABLE IF NOT EXISTS watch_items (
   seen_at TEXT NOT NULL,
   PRIMARY KEY (job_id, item_id)
 );
+-- The one Job Manager conversation. Pi owns the resumable session; only visible messages go here.
+CREATE TABLE IF NOT EXISTS manager_messages (
+  id INTEGER PRIMARY KEY,
+  role TEXT NOT NULL,
+  text TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS chats (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   title TEXT NOT NULL,

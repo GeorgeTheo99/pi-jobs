@@ -5,6 +5,7 @@ import { ChatPage, ChatsPage } from "./pages/ChatPage";
 import { InboxPage } from "./pages/InboxPage";
 import { JobPage } from "./pages/JobPage";
 import { JobsPage } from "./pages/JobsPage";
+import { ManagerPage } from "./pages/ManagerPage";
 import { NotFound } from "./pages/NotFound";
 import { ItemPage } from "./pages/item/ItemPage";
 import { RunsPage } from "./pages/RunsPage";
@@ -22,7 +23,8 @@ export const router = createBrowserRouter([
       </AuthGate>
     ),
     children: [
-      { path: "/", element: <InboxPage /> },
+      { path: "/", element: <ManagerPage /> },
+      { path: "/inbox", element: <InboxPage /> },
       { path: "/sessions", element: <SessionsPage /> },
       { path: "/chats", element: <ChatsPage /> },
       { path: "/chats/:id", element: <ChatPage /> },

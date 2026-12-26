@@ -1,0 +1,251 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { existsSync, readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import path from "node:path";
+import { test, type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
+import { createApp } from "../src/app.ts";
+import { ChatRunner } from "../src/chat.ts";
+import { loadConfig } from "../src/config.ts";
+import { JobManager } from "../src/manager.ts";
+import type { ManagerFrame } from "../src/manager-types.ts";
+import { Scheduler } from "../src/scheduler.ts";
+import { setup } from "./helpers.ts";
+import { databaseBusy } from "../src/update.ts";
+
+const MINUTE = 60_000;
+const launcher = fileURLToPath(new URL("fixtures/pi-manager.mjs", import.meta.url));
+async function until(manager: JobManager, predicate = () => !manager.busyForUpdate()) {
+  while (!predicate()) await once(manager, "change");
+}
+
+function fixture(t: TestContext) {
+  const ctx = setup();
+  const settings = ctx.store.getSettings();
+  settings.agents.pi!.command = `'${launcher}' -p {prompt}`;
+  ctx.store.saveSettings(settings);
+  const calls = path.join(ctx.root, "calls");
+  let clock = Date.parse("2026-01-01T00:00Z");
+  const options = {
+    stateDir: path.join(ctx.root, "state"), store: ctx.store, now: () => clock,
+    serverOrigin: "http://127.0.0.1:1", env: { PATH: process.env.PATH, FIXTURE_CALLS: calls } as NodeJS.ProcessEnv,
+  };
+  const manager = new JobManager(options);
+  t.after(async () => { await manager.shutdown(); await ctx.cleanup(); });
+  return { ...ctx, options, manager, advance: (minutes: number) => clock += minutes * MINUTE,
+    calls: () => existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n").map(line => JSON.parse(line)) : [] };
+}
+
+test("5-minute checks are free when quiet; the 60-minute review survives a restart and is invisible when quiet", async t => {
+  const { manager, advance, options, calls } = fixture(t);
+  manager.check();
+  assert.equal(manager.state().lastCheck, null, "no automatic spend before enabling the heartbeat");
+  manager.setHeartbeat(true);
+  manager.check();
+  assert.ok(manager.busyForUpdate());
+  await until(manager);
+  const first = manager.state().lastReview!;
+  assert.equal(first, options.now());
+  for (let i = 0; i < 11; i++) { advance(5); await manager.check(); }
+  assert.equal(calls().length, 1);
+  await manager.shutdown();
+  const resumed = new JobManager(options);
+  try {
+    advance(4); resumed.check();
+    assert.equal(resumed.busyForUpdate(), false);
+    advance(1); resumed.check(); resumed.check();
+    await until(resumed);
+    assert.equal(resumed.state().lastReview, first + 60 * MINUTE);
+    assert.equal(calls().length, 2);
+    assert.ok(calls().every(c => c.review && !c.id));
+    assert.deepEqual(resumed.history().messages, []);
+    resumed.setHeartbeat(false);
+    advance(120); resumed.check();
+    assert.equal(resumed.busyForUpdate(), false);
+  } finally { await resumed.shutdown(); }
+});
+
+test("changes wake Pi early, failures retain the change for retry, and busy ticks don't stack", async t => {
+  const { manager, options, advance, store, jobInput, calls } = fixture(t);
+  manager.setHeartbeat(true);
+  await until(manager);
+  const first = manager.state().lastReview;
+  const job = store.createJob(jobInput({ approveRuns: true }), null);
+  store.createRun(job.id, "manual", "pi", null, "awaiting_approval");
+  advance(4); manager.check();
+  assert.equal(manager.busyForUpdate(), false);
+  options.env.FIXTURE_REVIEW = "fail";
+  advance(1); manager.check();
+  await until(manager);
+  assert.equal(manager.state().lastReview, first);
+  assert.ok(manager.state().reviewError);
+  options.env.FIXTURE_REVIEW = "One approval needs you.";
+  advance(5); await manager.check();
+  advance(5); await manager.check();
+  await until(manager);
+  await manager.check();
+  assert.equal(calls().length, 3);
+  assert.equal(manager.state().reviewError, null);
+  assert.deepEqual(manager.history().messages.map(m => [m.role, m.text]), [["review", "One approval needs you."]]);
+  assert.equal(manager.busyForUpdate(), false);
+});
+
+test("the owner preempts an automatic review and can redirect a live question without confirming it", async t => {
+  const { manager, options } = fixture(t);
+  options.env.FIXTURE_REVIEW = "busy";
+  manager.setHeartbeat(true);
+  await until(manager, () => manager.state().live?.activity === "Reviewing Inbox");
+  await manager.send("[confirm]");
+  await until(manager, () => !!manager.state().live?.question);
+  const { id: turn, question } = manager.state().live!;
+  const instead = { turn, id: question!.id };
+  await manager.send("Explain the problem first", instead);
+  await assert.rejects(manager.send("Duplicate", instead), /no longer/);
+  await until(manager);
+  assert.equal(manager.state().lastReview, null);
+  const messages = manager.history().messages;
+  assert.equal(messages.at(-1)?.role, "assistant");
+  assert.ok(messages.some(m => m.text === "Explain the problem first"));
+  assert.ok(!messages.some(m => m.text === "Confirmed"));
+});
+
+test("an unanswered Pi question never stalls hourly reviews or counts as authorization", async t => {
+  const { manager, advance, options, calls } = fixture(t);
+  manager.setHeartbeat(true);
+  await until(manager);
+  await manager.send("[confirm]");
+  await until(manager, () => !!manager.state().live?.question);
+  const pending = manager.state().live!;
+  advance(60);
+  await manager.check();
+  await until(manager, () => manager.state().lastReview === options.now());
+  assert.equal(manager.state().live!.id, pending.id);
+  assert.equal(manager.state().live!.question!.id, pending.question!.id);
+  assert.deepEqual(calls().map(c => c.review), [true, false, true]);
+  assert.deepEqual(manager.history().messages.map(m => m.role), ["user"]);
+  manager.answer(pending.id, pending.question!.id, { confirmed: false });
+  await until(manager);
+  assert.equal(manager.history().messages.at(-1)!.text, "Declined.");
+});
+
+test("a restart never replays a pending approval; the visible transcript is paginated", async t => {
+  const { options, manager, calls, store } = fixture(t);
+  for (let i = 0; i < 32; i++) store.db.prepare("INSERT INTO manager_messages(role,text,at) VALUES ('user',?,?)").run(`message ${i}`, i);
+  await manager.send("[confirm]");
+  await until(manager, () => !!manager.state().live?.question);
+  assert.equal(databaseBusy(options.stateDir), true);
+  const saved = store.db.prepare("SELECT value FROM settings WHERE key='jobManager'").get()!;
+  await manager.shutdown();
+  assert.equal(databaseBusy(options.stateDir), false);
+  assert.match(manager.history().messages.at(-1)!.text, /server restart/);
+  store.db.prepare("UPDATE settings SET value=? WHERE key='jobManager'").run(String(saved.value));
+  const next = new JobManager(options);
+  assert.equal(next.state().live, null);
+  assert.equal(next.history().hasEarlier, true);
+  assert.match(next.history().messages.at(-1)!.text, /interrupted/);
+  assert.equal(next.history(next.history().messages[0]!.id).messages[0]?.text, "message 0");
+  assert.equal(calls().length, 1);
+  await next.shutdown();
+});
+
+async function serverFixture(t: TestContext) {
+  const ctx = fixture(t);
+  const { manager, options, runner, store } = ctx;
+  const config = { ...loadConfig({}), stateDir: options.stateDir, repoRoots: [ctx.root] };
+  const scheduler = new Scheduler(() => {});
+  const chats = new ChatRunner({ store, stateDir: config.stateDir, repos: runner.repos });
+  const server = createServer(createApp({ config, manager, runner, chats, scheduler, store }));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const base = options.serverOrigin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const { secret, token } = store.createToken("test");
+  const headers = { authorization: `Bearer ${secret}`, "content-type": "application/json" };
+  const request = (suffix: string, body?: unknown, method = body === undefined ? "GET" : "POST") =>
+    fetch(`${base}/api/manager${suffix}`, { method, headers, body: JSON.stringify(body) });
+  t.after(async () => { server.close(); server.closeAllConnections(); scheduler.stop(); await chats.shutdown(); });
+  return { ...ctx, base, request, token, chats };
+}
+
+test("only personal tokens can see the session or reply; the Pi process gets live jobs access, not the manager API", async t => {
+  const { manager, chats, request, base, jobInput, store } = await serverFixture(t);
+  store.createJob(jobInput(), null);
+  assert.equal((await fetch(`${base}/api/manager/stream`)).status, 401);
+  chats.authenticateTurn = () => ({ chatId: 1, turnId: 1, readOnly: false });
+  assert.equal((await fetch(`${base}/api/manager`, { headers: { authorization: "Bearer test-chat" } })).status, 403);
+  assert.equal((await request("", { agent: "codex" }, "PATCH")).status, 400);
+  assert.equal((await request("", { agent: "pi" }, "PATCH")).status, 200);
+  assert.equal((await request("/messages", { message: "[auth]" })).status, 200);
+  assert.equal((await request("/messages", { message: "second" })).status, 409);
+  await until(manager);
+  assert.equal(manager.history().messages.at(-1)?.text, "jobs: 200; manager: 403; tokens: 403; preview: 200");
+});
+
+test("the manager sees safe workspace fields and can change defaults, not credentials or launch commands", async t => {
+  const { manager, request, jobInput, store } = await serverFixture(t);
+  store.createJob(jobInput(), null);
+  await request("/messages", { message: "[access]" });
+  await until(manager);
+  assert.deepEqual(JSON.parse(manager.history().messages.at(-1)!.text), {
+    allowed: 200, disallowed: 403, report: 403, edit: 403, exportWorkspace: 403, privateFields: false,
+  });
+  assert.equal(store.getSettings().maxConcurrent, 3);
+  assert.ok(store.getSettings().agents.pi!.command.includes("pi-manager"));
+});
+
+test("a settled review survives a nonzero exit during cleanup; a timed out dialog cannot be reused", async t => {
+  const { manager, options } = fixture(t);
+  options.env.FIXTURE_REVIEW = "slow-shutdown";
+  manager.setHeartbeat(true);
+  await until(manager);
+  assert.equal(manager.state().lastReview, options.now());
+  await manager.send("[timeout]");
+  await until(manager);
+  assert.equal(manager.state().live, null);
+  assert.equal(manager.history().messages.at(-1)?.text, "Stopped.");
+});
+
+test("owner turns share a running Pi process; changing token rotates it without losing the session", async t => {
+  const { manager, request, base, store, calls } = await serverFixture(t);
+  for (const message of ["[split]", "Next"]) {
+    assert.equal((await request("/messages", { message })).status, 200);
+    await until(manager);
+  }
+  assert.equal(calls().length, 1);
+  assert.match(manager.history().messages.at(-1)!.text, /latest build/);
+  const other = store.createToken("another browser");
+  const response = await fetch(`${base}/api/manager/messages`, {
+    method: "POST", headers: { authorization: `Bearer ${other.secret}`, "content-type": "application/json" },
+    body: JSON.stringify({ message: "From another device" }),
+  });
+  assert.equal(response.status, 200);
+  await until(manager);
+  assert.equal(calls().length, 2);
+  assert.equal(calls()[0].id, calls()[1].id);
+  assert.equal(manager.history().messages.length, 6);
+});
+
+test("a browser can reconnect to a live confirmation; stale and ambiguous responses never approve", async t => {
+  const { request, manager, store, token } = await serverFixture(t);
+  const first = await request("/stream");
+  assert.match(first.headers.get("content-type")!, /event-stream/);
+  await first.body!.cancel();
+  await request("/messages", { message: "[confirm]" });
+  await until(manager, () => !!manager.state().live?.question);
+  const stream = await request("/stream");
+  const reader = stream.body!.pipeThrough(new TextDecoderStream()).getReader();
+  const frame = JSON.parse((await reader.read()).value!.slice(6)) as ManagerFrame;
+  const question = { turn: frame.live!.id, id: frame.live!.question!.id };
+  assert.equal(frame.live?.question?.method, "confirm");
+  assert.equal((await request("/answer", { ...question, confirmed: true, value: "No" })).status, 400);
+  assert.equal((await request("/answer", { ...question, turn: "stale", confirmed: true })).status, 409);
+  assert.equal((await request("/answer", { ...question, confirmed: false })).status, 200);
+  assert.equal((await request("/answer", { ...question, confirmed: true })).status, 409);
+  await until(manager);
+  assert.equal(manager.history().messages.at(-1)?.text, "Declined.");
+  store.deleteToken(token.id);
+  manager.emit("change");
+  while (!(await reader.read()).done) { /* drain the preceding frames */ }
+  assert.equal(manager.listenerCount("change"), 0);
+});

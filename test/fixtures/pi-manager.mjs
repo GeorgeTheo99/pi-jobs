@@ -1,0 +1,94 @@
+#!/usr/bin/env node
+// Offline RPC peer. No model, filesystem outside the test session, or real pi-jobs credentials.
+import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
+
+const args = process.argv.slice(2);
+const arg = name => args[args.indexOf(name) + 1];
+const review = args.includes("--no-tools");
+const emit = event => process.stdout.write(JSON.stringify(event) + "\n");
+let custom = false;
+const text = content => emit({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: content }] } });
+const ask = (method, title, fields = {}) => emit({ type: "extension_ui_request", id: `dialog-${method}`, method, title, ...fields });
+function done(reply) {
+  text(reply);
+  emit({ type: "agent_end", willRetry: false });
+  if (reply === "Split notification") {
+    process.stdout.write('{"type":"agent_settled","aborted":false}\n{"type":"extension_ui_');
+    setImmediate(() => process.stdout.write('request","method":"notify","message":"idle"}\n'));
+  } else emit({ type: "agent_settled", aborted: false });
+}
+if (arg("--mode") !== "rpc" || args.includes("-p") || args.includes("{prompt}")) process.exit(1);
+if (args.includes("--no-session") !== review || args.includes("--session-id") === review || args.includes("--session-dir") === review) process.exit(1);
+if (review !== args.includes("--no-mcp") || review === !!process.env.PI_JOBS_TOKEN || !!process.env.PI_JOBS_AUTO_APPROVE) process.exit(2);
+if (process.env.FIXTURE_CALLS) appendFileSync(process.env.FIXTURE_CALLS, JSON.stringify(review ? { review } : { id: arg("--session-id"), dir: arg("--session-dir"), review }) + "\n");
+for await (const line of createInterface({ input: process.stdin })) {
+  const command = JSON.parse(line);
+  if (command.type === "get_state") {
+    emit({ type: "response", id: command.id, success: true, data: { sessionId: review ? "temporary" : arg("--session-id") } });
+  } else if (command.type === "prompt") {
+    const message = command.message;
+    emit({ type: "response", id: command.id, success: true, data: { disposition: "started" } });
+    emit({ type: "agent_start" });
+    if (review) {
+      if (process.env.FIXTURE_REVIEW === "fail") process.exit(1);
+      if (process.env.FIXTURE_REVIEW === "slow-shutdown") { done("NO_UPDATE"); process.exitCode = 1; continue; }
+      if (process.env.FIXTURE_REVIEW !== "busy") done(process.env.FIXTURE_REVIEW ?? "NO_UPDATE");
+      continue;
+    }
+    emit({ type: "message_update", assistantMessageEvent: { type: "thinking_delta", delta: "private reasoning" } });
+    const chunk = JSON.stringify({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "Reviewing…\u2028" } });
+    process.stdout.write(chunk.slice(0, 15));
+    process.stdout.write(chunk.slice(15) + "\n");
+    if (message.includes("[hang]")) continue;
+    if (message.includes("[split]")) { done("Split notification"); continue; }
+    if (message.includes("[timeout]")) { ask("select", "Still here?", { options: ["Continue"], timeout: 50 }); continue; }
+    if (message.includes("[access]")) {
+      const call = (route, method = "GET", payload) => fetch(`${process.env.PI_JOBS_URL}/api/${route}`, {
+        method, headers: { authorization: `Bearer ${process.env.PI_JOBS_TOKEN}`, "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const settings = await (await call("settings")).json();
+      const workspace = await (await call("jobs/1/workspace")).json();
+      const allowed = (await call("settings", "PUT", { ...settings, maxConcurrent: 3 })).status;
+      const disallowed = (await call("settings","PUT", { ...settings, notifyCommand: "true" })).status;
+      const report = (await call("items/1/report", "POST", {})).status;
+      const edit = (await call("jobs/1/workspace", "PATCH", {})).status;
+      const exportWorkspace = (await call("jobs/1/workspace/export")).status;
+      const privateFields = !!settings.agents.pi.command || "notepad" in workspace || "memoryText" in workspace;
+      done(JSON.stringify({ allowed, disallowed, report, edit, exportWorkspace, privateFields }));
+      continue;
+    }
+    if (message.includes("[exit]")) { emit({ type: "agent_end", willRetry: true }); process.exit(1); }
+    if (message.includes("[error]")) {
+      emit({ type: "message_end", message: { role: "assistant", stopReason: "error", errorMessage: "sensitive provider error" } });
+      emit({ type: "agent_settled" }); continue;
+    }
+    if (message.includes("[auth]")) {
+      const get = async route => (await fetch(`${process.env.PI_JOBS_URL}/api/${route}`, { headers: { authorization: `Bearer ${process.env.PI_JOBS_TOKEN}` } })).status;
+      const result = await fetch(`${process.env.PI_JOBS_URL}/api/jobs/bulk`, {
+        method: "POST", headers: { authorization: `Bearer ${process.env.PI_JOBS_TOKEN}`, "content-type": "application/json" },
+        body: JSON.stringify({ action: "run", jobIds: [1] }),
+      });
+      done(`jobs: ${await get("jobs")}; manager: ${await get("manager")}; tokens: ${await get("tokens")}; preview: ${result.status}`);
+      continue;
+    }
+    if (process.env.FIXTURE_DELAY) await delay(Number(process.env.FIXTURE_DELAY));
+    emit({ type: "tool_execution_start", toolName: "jobs_runs", args: { command: "sensitive command" } });
+    if (message.includes("[confirm]")) ask("confirm", "Start the two runs?", { message: "Start runs #31 and #35 separately." });
+    else if (message.includes("[custom]")) {
+      custom = true;
+      emit({ type: "tool_execution_start", toolName: "ask_user", args: { allow_custom: true } });
+      ask("select", "Which job?", { options: ["All", "✎ Type something else"] });
+      emit({ type: "tool_execution_end", toolName: "jobs_runs" });
+    }
+    else if (message.includes("[select]")) ask("select", "Which should I investigate first?", { options: ["The failed release", "The slow check", "✎ Type something else"] });
+    else if (message.includes("[editor]")) ask("editor", "Adjust the instructions", { prefill: "Check the client" });
+    else done("The latest build passed. **Two changes** are ready for review.");
+  } else if (command.type === "extension_ui_response") {
+    if (command.cancelled) { emit({ type: "agent_settled", aborted: true }); continue; }
+    if (command.value === "✎ Type something else") { ask("input", custom ? "Which job?" : "What should I review?", { placeholder: "Type your answer" }); continue; }
+    done(command.value ?? (command.confirmed ? "Confirmed." : "Declined."));
+  } else if (command.type === "abort") break;
+}

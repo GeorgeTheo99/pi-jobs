@@ -308,9 +308,12 @@ function apply(ctx: AppContext, plans: Plan[], requestedBy: string) {
 
 function authorize(ctx: AppContext, req: IncomingMessage) {
   const session = ctx.sessions.get(req);
-  if (!session?.id || ctx.chatSessions.has(req)) throw new HttpError(403, "Bulk operations require a personal API token");
+  if (!session || ctx.chatSessions.has(req)) throw new HttpError(403, "Bulk operations require a personal API token");
   const secret = bearerToken(req);
-  if (!secret || ctx.store.authenticate(secret)?.id !== session.id) throw new HttpError(401, "Sign in again");
+  // A native Job Manager preview is bound to its initiating owner, not a shared pseudo-token.
+  const owner = secret && !session.id ? ctx.manager?.authenticate(secret) : null;
+  if (owner) return { ...owner, name: session.name };
+  if (!session.id || !secret || ctx.store.authenticate(secret)?.id !== session.id) throw new HttpError(401, "Sign in again");
   return session;
 }
 

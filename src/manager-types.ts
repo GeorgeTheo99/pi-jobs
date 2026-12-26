@@ -1,0 +1,49 @@
+/** Wire types shared with the browser. No Pi protocol records or tool arguments leave the server. */
+export interface ManagerMessage {
+  id: number;
+  role: "user" | "assistant" | "review" | "notice";
+  text: string;
+  at: number;
+}
+
+export interface ManagerQuestion {
+  id: string;
+  method: "select" | "confirm" | "input" | "editor";
+  title: string;
+  message?: string;
+  options?: string[];
+  allowCustom?: boolean;
+  placeholder?: string;
+  prefill?: string;
+}
+
+export interface ManagerLive {
+  id: string;
+  review: boolean;
+  text: string;
+  activity: string;
+  question: ManagerQuestion | null;
+}
+
+export interface ManagerState {
+  agent: string | null;
+  defaultAgent: string;
+  heartbeat: boolean;
+  lastCheck: number | null;
+  lastReview: number | null;
+  reviewError: string | null;
+  live: ManagerLive | null;
+}
+
+export interface ManagerHistory {
+  messages: ManagerMessage[];
+  hasEarlier: boolean;
+}
+
+export interface ManagerFrame extends ManagerState {
+  /** The latest page on connect, then only newly committed messages. */
+  messages: ManagerMessage[];
+  hasEarlier?: boolean;
+}
+
+export type ManagerAnswer = { value: string } | { confirmed: boolean } | { cancelled: true };

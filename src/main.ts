@@ -5,6 +5,7 @@ import { createApp } from "./app.ts";
 import { ChatRunner } from "./chat.ts";
 import { alive } from "./update.ts";
 import { loadConfig } from "./config.ts";
+import { JobManager } from "./manager.ts";
 import { Notifier, finishedNotification } from "./notify.ts";
 import { summarizePayload, summaryHeadline } from "./report.ts";
 import { Runner } from "./runner.ts";
@@ -46,7 +47,7 @@ runner.on("awaiting", (runs) => {
           event: "approval",
           title: `${runs.length} new: ${job?.name ?? "a job"}`,
           message: runs.map((run) => summarizePayload(run.payload) ?? `run #${run.id}`).join("; ").slice(0, 300),
-          path: "/",
+          path: "/inbox",
           jobId: first.jobId,
         },
   );
@@ -144,7 +145,14 @@ const chats = new ChatRunner({
   piModels: runner.piModels,
   repos: runner.repos,
 });
-const handle = createApp({ config, store, runner, scheduler, chats, notifier });
+const manager = new JobManager({ store, repos: runner.repos, stateDir: config.stateDir, serverOrigin: `http://127.0.0.1:${config.port}` });
+const handle = createApp({ config, store, runner, scheduler, chats, manager, notifier });
+// The manager checks its persisted clock first. Defer new work while an updater waits to drain.
+const checkManager = () => {
+  if (!runner.drained && !drainRequested()) void manager.check().catch(() => console.error("Job Manager check failed"));
+};
+const managerTimer = setInterval(checkManager, 15_000);
+managerTimer.unref();
 let pendingWrites = 0;
 const drainTimer = setInterval(() => {
   if (runner.drained) {
@@ -152,7 +160,7 @@ const drainTimer = setInterval(() => {
       runner.drained = false;
       startWork();
     }
-  } else if (!pendingWrites && drainRequested() && !runner.busyForUpdate() && !chats.busyForUpdate()) {
+  } else if (!pendingWrites && drainRequested() && !runner.busyForUpdate() && !chats.busyForUpdate() && !manager.busyForUpdate()) {
     scheduler.stop();
     runner.drained = true;
   }
@@ -170,14 +178,16 @@ const server = createServer(async (req, res) => {
 });
 server.listen(config.port, config.host, () => {
   console.log(`pi-jobs listening on http://${config.host}:${config.port} (state: ${config.stateDir})`);
+  checkManager();
 });
 
 const shutdown = async () => {
+  clearInterval(managerTimer);
   clearInterval(releaseTimer);
   clearInterval(drainTimer);
   scheduler.stop();
   server.close();
-  await Promise.all([runner.shutdown(), chats.shutdown()]);
+  await Promise.all([runner.shutdown(), chats.shutdown(), manager.shutdown()]);
   store.close();
   process.exit(0);
 };

@@ -6,6 +6,7 @@ import type { CallApi } from "./actions.ts";
 import { ChatBusyError, type ChatRunner } from "./chat.ts";
 import type { Config } from "./config.ts";
 import { HandoffService } from "./handoff.ts";
+import type { JobManager } from "./manager.ts";
 import type { Notifier } from "./notify.ts";
 import { HttpError, bearerToken, proxyPrefix, sendJson } from "./http.ts";
 import { BatchRefusedError, FollowUpRefusedError, JobPausedError, QueueFullError, ReleaseRefusedError, type Runner } from "./runner.ts";
@@ -16,6 +17,7 @@ import { chatRoutes } from "./routes/chats.ts";
 import { createContext, type Route } from "./routes/context.ts";
 import { handoffRoutes } from "./routes/handoffs.ts";
 import { jobRoutes } from "./routes/jobs.ts";
+import { managerRoutes, ManagerStream } from "./routes/manager.ts";
 import { runRoutes } from "./routes/runs.ts";
 import { ArtifactResponse, workspaceRoutes } from "./routes/workspaces.ts";
 
@@ -27,6 +29,7 @@ export interface AppDeps {
   runner: Runner;
   scheduler: Scheduler;
   chats: ChatRunner;
+  manager?: JobManager;
   /** Generates agent prompts and launches bespoke interactive Pi sessions in tmux. */
   handoffs?: HandoffService;
   /** Sends Settings' notifications (a test one from Settings). */
@@ -88,7 +91,10 @@ export function createApp(deps: AppDeps) {
     });
   const ctx = createContext({ ...deps, handoffs }, (deps.env ?? process.env).PATH ?? "");
   const { sessions } = ctx;
-  const routes: Route[] = [...adminRoutes(ctx), ...workspaceRoutes(ctx), ...jobRoutes(ctx), ...runRoutes(ctx), ...chatRoutes(ctx), ...handoffRoutes(ctx)];
+  const routes: Route[] = [
+    ...adminRoutes(ctx), ...workspaceRoutes(ctx), ...jobRoutes(ctx), ...runRoutes(ctx), ...chatRoutes(ctx), ...handoffRoutes(ctx),
+    ...(deps.manager ? managerRoutes(ctx, deps.manager) : []),
+  ];
 
   /**
    * A chat action's API call, made in-process through the same routes (and so the same validation and
@@ -125,6 +131,15 @@ export function createApp(deps: AppDeps) {
       const token = secret ? store.authenticate(secret) : null;
       if (token) {
         sessions.set(req, token);
+      } else if (secret && deps.manager?.authenticate(secret)) {
+        // Native jobs_* tools get an ephemeral credential. They cannot answer their own dialogs,
+        // issue credentials or restart the server that owns the turn.
+        if (/^\/api\/(?:manager|tokens|update|chats)(?:\/|$)/.test(pathname) ||
+            /^\/api\/jobs\/\d+\/(?:webhook-token|workspace\/export)$/.test(pathname) ||
+            (req.method !== "GET" && /^\/api\/jobs\/\d+\/workspace(?:\/|$)/.test(pathname))) {
+          throw new HttpError(403, "This operation requires a personal API token.");
+        }
+        sessions.set(req, { id: 0, name: "Job Manager", createdAt: "", lastUsedAt: null });
       } else {
         const chatTurn = secret ? deps.chats.authenticateTurn(secret) : null;
         if (!chatTurn) throw new HttpError(401, "Sign in with an API token");
@@ -210,6 +225,7 @@ export function createApp(deps: AppDeps) {
       if (!route) throw new HttpError(405, "Method not allowed");
       const params = route[1].exec(url.pathname)!.slice(1);
       const result = await route[2](req, params, url);
+      if (result instanceof ManagerStream) return result.open(res);
       if (result instanceof ArtifactResponse) {
         res.writeHead(200, {
           "content-type": result.type, "cache-control": "private, no-store",
@@ -221,7 +237,7 @@ export function createApp(deps: AppDeps) {
       }
       const created = req.method === "POST" && (url.pathname === "/api/jobs" || url.pathname === "/api/tokens");
       const status = url.pathname.startsWith("/api/hooks/") ? 202 : created ? 201 : 200;
-      sendJson(res, status, ctx.chatSessions.has(req) ? redactWebhookSecrets(result) : result);
+      sendJson(res, status, sessions.get(req)?.id === 0 ? redactWebhookSecrets(result) : result);
     } catch (error) {
       const status = error instanceof HttpError ? error.status : domainStatus(error);
       if (status !== null) {
