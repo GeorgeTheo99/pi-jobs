@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.45.0",
+  "version": "0.46.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Job Manager is the new home page: a continuing Pi session with live replies, clickable choices and typed answers. Inbox stays available at /inbox. Turn on Heartbeat to check for changes locally every five minutes and review with Pi at least hourly."
+    "releaseNotes": "Job Manager’s Factory view shows work and decisions by stage. Add optional flowcharts to agent jobs, review suggested changes, and compare the intended steps with reported paths and repeat visits. Checks and approvals stay independent."
   },
   "private": true,
   "license": "Apache-2.0",

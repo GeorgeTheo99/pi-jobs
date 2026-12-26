@@ -1,8 +1,12 @@
 import { Activity, ArrowDown, ArrowUp, ChevronDown, CirclePause, LoaderCircle, Square } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import type { ManagerAnswer, ManagerMessage, ManagerQuestion } from "../../../src/manager-types";
 import { AgentSelect } from "@/components/AgentSelect";
 import { Markdown } from "@/components/Markdown";
+import { FactoryView } from "@/components/flow/FactoryView";
+import { FlowProposalPreview } from "@/components/flow/FlowProposalPreview";
+import { splitFlowProposal } from "@/lib/flowProposal";
 import { ErrorNote, Skeleton } from "@/components/ui";
 import { agentLabel, api } from "@/lib/api";
 import { getChatDraft, setChatDraft } from "@/lib/chatState";
@@ -14,6 +18,7 @@ const Message = memo(function Message({ message }: { message: ManagerMessage }) 
   const { role, text, at } = message;
   const iso = new Date(at).toISOString();
   const owner = role === "user";
+  const proposal = role === "assistant" ? splitFlowProposal(text) : null;
   if (role === "notice") return <p className="text-sm text-coral" role="status">{text}</p>;
   return (
     <article className={owner ? "ml-auto w-fit max-w-[90%] rounded-2xl rounded-br-md bg-channel px-4 py-3" : "max-w-[72ch]"}>
@@ -22,7 +27,8 @@ const Message = memo(function Message({ message }: { message: ManagerMessage }) 
         <strong className={owner ? "sr-only" : "text-bone"}>{owner ? "You" : role === "review" ? "Inbox review" : "Pi"}</strong>
         <time dateTime={iso} title={dateTime(iso)}>{new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</time>
       </header>
-      {owner ? <p className="text-[15px] leading-relaxed whitespace-pre-wrap wrap-anywhere">{text}</p> : <Markdown text={text} />}
+      {owner ? <p className="text-[15px] leading-relaxed whitespace-pre-wrap wrap-anywhere">{text}</p> : <Markdown text={proposal?.message ?? text} />}
+      {proposal && <FlowProposalPreview draft={proposal.draft} />}
     </article>
   );
 });
@@ -73,6 +79,7 @@ const suggestions = ["What needs my attention?", "What’s ready to release?", "
 
 export function ManagerPage() {
   const { data, offline, loadEarlier } = useManager();
+  const [params, setParams] = useSearchParams();
   const [draft, setDraft] = useState(() => getChatDraft(DRAFT));
   const [reply, setReply] = useState<{ id: string; text: string } | null>(null);
   const [error, setError] = useState<Error | null>(null);
@@ -91,6 +98,14 @@ export function ManagerPage() {
   const messages = data?.messages;
   const disabled = busy || offline;
   const working = live && !question && !live.review;
+  const factory = params.get("view") === "factory" && !question;
+
+  const focusAfterDraft = useRef(false);
+  useEffect(() => {
+    if (factory || !focusAfterDraft.current) return;
+    focusAfterDraft.current = false;
+    if (!question) editor.current?.focus();
+  }, [factory, question]);
 
   useLayoutEffect(() => {
     const node = scroller.current;
@@ -99,7 +114,7 @@ export function ManagerPage() {
       node.scrollTop = beforeLoad.current.top + node.scrollHeight - beforeLoad.current.height;
       beforeLoad.current = null;
     } else if (pin.current) node.scrollTop = node.scrollHeight;
-  }, [messages, live?.text, live?.activity, question?.id]);
+  }, [messages, live?.text, live?.activity, question?.id, factory]);
 
   useEffect(() => {
     if (input && !question?.allowCustom) editor.current?.focus({ preventScroll: true });
@@ -154,8 +169,12 @@ export function ManagerPage() {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <header className="relative flex shrink-0 items-center justify-between gap-2 border-b border-steel/40 pb-3 md:pb-5">
-        <h1 className="page-heading text-xl sm:text-2xl">Job Manager</h1>
+      <header className="relative z-10 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-steel/40 pb-3 md:pb-5">
+        <h1 className="page-heading mr-auto text-xl sm:text-2xl">Job Manager</h1>
+        {!question && <nav aria-label="Manager view" className="order-last flex w-full items-baseline gap-5 text-[13px] font-semibold sm:order-none sm:mr-3 sm:w-auto">
+          <Link to="/" aria-current={!factory ? "page" : undefined} className="py-2 text-fog hover:text-bone aria-[current=page]:text-amber">Conversation</Link>
+          <Link to="/?view=factory" aria-current={factory ? "page" : undefined} className="py-2 text-fog hover:text-bone aria-[current=page]:text-amber">Factory</Link>
+        </nav>}
         <details className="group">
           <summary className="btn btn-ghost list-none px-2.5 [&::-webkit-details-marker]:hidden">
             <Heart aria-hidden className={`size-4 ${data.heartbeat ? "text-green" : ""}`} />
@@ -173,7 +192,18 @@ export function ManagerPage() {
         </details>
       </header>
       {data.heartbeat && data.reviewError && <p className="py-2 text-sm text-coral" role="alert">{data.reviewError}</p>}
-      <div ref={scroller} aria-label="Conversation" role="region" tabIndex={0}
+      {factory && <div className="min-h-0 flex-1 overflow-auto py-4">
+        <FactoryView embedded onAsk={working || disabled ? undefined : (prompt) => {
+          // Never send the question or discard a draft just because a stage was selected.
+          const question = draft.trim() ? `${draft}\n\n${prompt}` : prompt;
+          if (question.length > 20000) {
+            setError(new Error("The question won’t fit alongside your draft. Shorten the draft or choose fewer items."));
+          } else updateDraft(question);
+          focusAfterDraft.current = true;
+          setParams({});
+        }} />
+      </div>}
+      <div ref={scroller} hidden={factory} aria-label="Conversation" role="region" tabIndex={0}
         onScroll={event => {
           const node = event.currentTarget;
           pin.current = node.scrollHeight - node.clientHeight - node.scrollTop < 64;
@@ -199,7 +229,7 @@ export function ManagerPage() {
             <div role="log" aria-label="Messages" aria-live="polite" className="space-y-6">
               {data.messages.map(message => <Message key={message.id} message={message} />)}
             </div>
-            {live?.text && <Markdown text={live.text} className="max-w-[72ch]" />}
+            {live?.text && <Markdown text={live.text.split("```pi-jobs-flow")[0]} className="max-w-[72ch]" />}
             {question ? <Question question={question} onAnswer={answer} busy={disabled} /> : live && (
               <p role="status" className="flex items-center gap-2 text-sm text-fog">
                 <LoaderCircle aria-hidden className="size-4 animate-spin text-amber motion-reduce:animate-none" />
@@ -209,7 +239,7 @@ export function ManagerPage() {
           </div>
         )}
       </div>
-      <div className="relative shrink-0 pt-2">
+      <div hidden={factory} className="relative shrink-0 pt-2">
         {away && <button type="button" className="btn btn-ghost absolute bottom-full left-1/2 mb-2 -translate-x-1/2 bg-inkwell" onClick={bottom}>
           <ArrowDown aria-hidden className="size-4" />Latest
         </button>}

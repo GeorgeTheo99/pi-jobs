@@ -271,9 +271,16 @@ Active, canceled and timed-out attempts do not contribute to totals.
 It counts every visit, including repeats. A branch percentage is its reported transitions
 divided by visits to the source step, including visits where the agent stopped.
 The Inbox, Activity and linked Pi sessions open the corresponding flow when available.
-**Jobs → Factory overview** groups recent items and open findings by recorded state,
-with a repository filter. Its circular arrows illustrate the cycle, not measured transfers
-or connections that start work.
+**Job Manager → Factory** (also under **Jobs → Factory overview**) groups recent items
+and open findings by recorded state, with a repository filter. Its circular arrows
+illustrate the cycle, not measured transfers or connections that start work.
+Choose a stage, then **Ask Manager** to draft a question about the selected runs
+without sending it. **Open in Pi** previews a briefing for that same selection.
+
+Ask Job Manager to draft a flow for an existing job. A proposed diagram opens via
+**Review in job**. Inspect the steps and edit or cancel before saving. Older proposals
+cannot overwrite a changed job. A job's own chat can also suggest a change as a
+separate review card. Manager and Chat API credentials cannot apply flows directly.
 
 ### Flow contract
 

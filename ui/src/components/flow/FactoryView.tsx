@@ -50,7 +50,7 @@ function Cycle({ selected, select, counts }: {
   </div>;
 }
 
-export function FactoryView() {
+export function FactoryView({ embedded = false, onAsk }: { embedded?: boolean; onAsk?: (prompt: string) => void }) {
   const { items, jobs, jobList, error } = useItems(8000);
   const findings = useOutletContext<InboxContext>();
   const [params, setParams] = useSearchParams();
@@ -80,13 +80,16 @@ export function FactoryView() {
   const group = (stage: string) => entries.filter((item) => stage === waiting ? item.waiting : item.stage === stage);
   const counts = new Map([...stages, waiting].map((stage) => [stage, group(stage).length]));
   const visible = group(selected);
+  const runIds = [...new Set(visible.map((entry) => entry.runId))];
   return <>
-    <PageHeader title="Factory" meta={<Link className="hover:text-bone" to="/jobs">← Jobs</Link>} actions={
+    <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+      {!embedded && <PageHeader title="Factory" meta={<Link className="hover:text-bone" to="/jobs">← Jobs</Link>} />}
       <select className="field max-w-[min(20rem,78vw)]" aria-label="Repository" value={repo ? repos.get(repo) : ""} onChange={(e) => select("repo", e.target.value)}>
         <option value="">All repositories</option>
         {[...repos].map(([path, id]) => <option key={path} value={id}>{path}</option>)}
-      </select>} />
-    <div className="grid min-w-0 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+      </select>
+    </div>
+    <div className="grid min-w-0 items-start gap-6 min-[1000px]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
       <div>
         <Cycle counts={counts} selected={selected} select={(stage) => select("stage", stage === waiting ? "" : stage)} />
         <p className="mx-auto max-w-[52ch] text-center text-xs leading-relaxed text-fog">Latest 100 items, older pending work and open findings. Arrows show the typical cycle.</p>
@@ -94,8 +97,13 @@ export function FactoryView() {
       <section aria-label="Stage details" className="min-w-0">
         <div className="flex min-h-12 flex-wrap items-center justify-between gap-2 border-b border-steel/40 pb-2">
           <h2 className="text-lg font-semibold">{selected}</h2>
-          {!!visible.length && visible.length <= 500 && <OpenInPi scope="activity" runIds={[...new Set(visible.map((e) => e.runId))]} title={`${selected} · ${visible.length}`} />}
+          <div className="flex flex-wrap gap-2">
+            {onAsk && runIds.length > 0 && runIds.length <= 500 && <button type="button" className="btn btn-ghost" onClick={() =>
+              onAsk(`Review the Factory stage “${selected}” for run IDs ${runIds.join(", ")}. What needs attention, and why? Recommend only.`)}>Ask Manager</button>}
+            {!!runIds.length && runIds.length <= 500 && <OpenInPi scope="activity" runIds={runIds} title={`${selected} · ${runIds.length} runs`} />}
+          </div>
         </div>
+        {runIds.length > 500 && <p className="py-2 text-sm text-fog">Choose a repository or stage to work with up to 500 runs.</p>}
         {!visible.length ? <p className="py-4 text-sm text-fog">{selected === waiting ? "Nothing needs your attention." : "No items here."}</p> :
           <ul className="max-h-[50vh] divide-y divide-steel/40 overflow-auto">{visible.map((entry, index) => <li key={`${entry.to}:${index}`}>
             <Link to={entry.to} className="block py-3 text-sm font-semibold wrap-anywhere hover:text-amber">{entry.title}

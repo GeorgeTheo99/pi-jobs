@@ -56,8 +56,13 @@ for await (const line of createInterface({ input: process.stdin })) {
       const report = (await call("items/1/report", "POST", {})).status;
       const edit = (await call("jobs/1/workspace", "PATCH", {})).status;
       const exportWorkspace = (await call("jobs/1/workspace/export")).status;
+      const flow = { steps: [{ id: "review", label: "Review" }] };
+      const readFlow = (await call("jobs/1/flow")).status;
+      const writeFlow = (await call("jobs/1", "PATCH", { flow })).status;
+      const importFlow = (await call("jobs/bulk", "POST", { action: "import", jobs: [{ name: "Clone", flow }] })).status;
+      const knowsFlow = message.includes("pi-jobs-flow") && message.includes("pi-jobs job flow");
       const privateFields = !!settings.agents.pi.command || "notepad" in workspace || "memoryText" in workspace;
-      done(JSON.stringify({ allowed, disallowed, report, edit, exportWorkspace, privateFields }));
+      done(JSON.stringify({ allowed, disallowed, report, edit, exportWorkspace, privateFields, readFlow, writeFlow, importFlow, knowsFlow }));
       continue;
     }
     if (message.includes("[exit]")) { emit({ type: "agent_end", willRetry: true }); process.exit(1); }

@@ -112,7 +112,8 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
   const [flowOnly, setFlowOnly] = useState(!!proposal);
   const [reviewing, setReviewing] = useState(!!proposal);
   const reviewState = reviewing ? { reviewKey: location.key } : null;
-  const [flowStep, setFlowStep] = useState<string>();
+  const [flowStep, setFlowStep] = useState(() => proposal?.flow.steps.find((s, i) =>
+    JSON.stringify(s) !== JSON.stringify(job?.flow?.steps[i]))?.id);
   const [params] = useSearchParams();
   const [editBase, setEditBase] = useState(proposal?.updatedAt ?? job?.updatedAt);
   const outdated = !!job && editing && job.updatedAt !== editBase;

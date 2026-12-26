@@ -2,7 +2,14 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type { ManagerFrame, ManagerLive } from "../../../src/manager-types";
 import { api } from "@/lib/api";
 import { setChatDraft } from "@/lib/chatState";
-import { ManagerPage } from "./ManagerPage";
+import { MemoryRouter, Outlet, Route, Routes } from "react-router-dom";
+import { ManagerPage as Manager } from "./ManagerPage";
+
+function ManagerPage() {
+  return <MemoryRouter><Routes>
+    <Route element={<Outlet context={{ data: [] }} />}><Route path="/" element={<Manager />} /></Route>
+  </Routes></MemoryRouter>;
+}
 
 const idle: ManagerFrame = {
   agent: null, defaultAgent: "pi", heartbeat: false, lastReview: null, lastCheck: null, reviewError: null,
@@ -38,6 +45,33 @@ beforeEach(() => {
 });
 
 afterEach(() => { setChatDraft("job-manager", ""); vi.restoreAllMocks(); });
+
+test("Factory reuses the conversation; only final assistant proposals open as drafts", async () => {
+  vi.spyOn(api, "jobs").mockResolvedValue([{ id: 1, name: "Triage", repoPath: "/demo" }] as Awaited<ReturnType<typeof api.jobs>>);
+  const run = { id: 7, jobId: 1, mode: "change", status: "awaiting_approval", payload: null };
+  vi.spyOn(api, "items").mockResolvedValue([{ id: 7, latestWorkId: 7, state: "approval", runs: [run] }] as Awaited<ReturnType<typeof api.items>>);
+  const proposal = "Inspect the cause first.\n\n```pi-jobs-flow\n" +
+    JSON.stringify({ jobId: 1, updatedAt: "revision", flow: { steps: [{ id: "inspect", label: "Inspect" }] } }) + "\n```";
+  render(<ManagerPage />);
+  await act(async () => frame({ messages: [
+    { id: 1, at: 10, role: "user", text: proposal }, { id: 2, at: 20, role: "assistant", text: proposal },
+  ] }));
+  expect(screen.getAllByText("Review in job")).toHaveLength(1);
+  expect(screen.getByText("Review in job").getAttribute("href")).toBe("/jobs/1?view=flow");
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "Keep this note" } });
+  fireEvent.click(screen.getByText("Factory"));
+  await screen.findByRole("group", { name: "Factory stages" });
+  fireEvent.click(screen.getByText("Conversation"));
+  expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Keep this note");
+  fireEvent.click(screen.getByText("Factory"));
+  fireEvent.click(await screen.findByText("Ask Manager"));
+  const editor = screen.getByRole("textbox") as HTMLTextAreaElement;
+  expect(editor.value).toContain("Keep this note\n\nReview the Factory stage");
+  expect(editor.value).toContain("run IDs 7");
+  expect(document.activeElement).toBe(editor);
+  expect(api.tellManager).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "" } });
+});
 
 test("opening the page costs no turn; the owner can enable reviews, type or use a starter", async () => {
   const { unmount } = render(<ManagerPage />);

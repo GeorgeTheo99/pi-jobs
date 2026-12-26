@@ -189,6 +189,7 @@ test("the manager sees safe workspace fields and can change defaults, not creden
   await until(manager);
   assert.deepEqual(JSON.parse(manager.history().messages.at(-1)!.text), {
     allowed: 200, disallowed: 403, report: 403, edit: 403, exportWorkspace: 403, privateFields: false,
+    readFlow: 200, writeFlow: 403, importFlow: 403, knowsFlow: true,
   });
   assert.equal(store.getSettings().maxConcurrent, 3);
   assert.ok(store.getSettings().agents.pi!.command.includes("pi-manager"));
