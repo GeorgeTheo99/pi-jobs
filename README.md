@@ -503,9 +503,10 @@ with the Pi-compatible default in Settings (otherwise Pi). It changes the launch
 session without changing job defaults. Existing Inbox chats and **Open in Pi** handoffs are
 separate. No tmux window is needed for Job Manager.
 
-**Heartbeat** is opt-in. Choose **Start heartbeat** to review now on first use and keep watching
-on the server, even with every browser closed. Choose **Pause heartbeat** to stop automatic
-reviews without disabling the conversation.
+**Inbox reviews** are **On demand** by default. Chat, job schedules and watches work without
+the heartbeat. Choose **Inbox reviews → Start heartbeat** for **Automatic** reviews. Pi reviews
+the Inbox on first use and the server keeps watching even with every browser closed.
+**Pause heartbeat** returns to on-demand reviews without stopping jobs or the conversation.
 
 - Every five minutes, local code checks the Inbox for changed decisions, failures, handoffs,
   pending releases, findings and broken watches. An unchanged check makes **no model call**.

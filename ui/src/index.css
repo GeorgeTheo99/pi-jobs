@@ -693,6 +693,28 @@
   }
 }
 
+/* On a landscape phone, two rows of controls can leave no space for the conversation. */
+@container manager (width >= 30rem) and (height < 19rem) {
+  .manager-composer {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+  }
+  .manager-composer textarea {
+    flex: 1;
+    min-width: 0;
+    min-height: 1lh;
+    padding-inline: 4px;
+  }
+  .manager-composer > div {
+    margin-top: 0;
+  }
+  .manager-composer select {
+    max-width: 24cqw;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

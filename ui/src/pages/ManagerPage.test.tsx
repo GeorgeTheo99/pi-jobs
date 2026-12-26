@@ -79,18 +79,67 @@ test("opening the page costs no turn; the owner can enable reviews, type or use 
   await act(async () => frame());
   expect(api.tellManager).not.toHaveBeenCalled();
   expect(api.changeManager).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByText("Heartbeat off"));
-  expect(screen.getByText(/Reviews use model tokens/)).toBeTruthy();
+  const reviews = screen.getByRole("button", { name: "Inbox reviews: On demand" });
+  expect(reviews.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByRole("button", { name: "Start heartbeat" })).toBeNull();
+  fireEvent.click(reviews);
+  expect(reviews.getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByText(/heartbeat is optional/i)).toBeTruthy();
+  expect(screen.getByText("Every 5 minutes")).toBeTruthy();
+  expect(screen.getByText("On key changes or hourly")).toBeTruthy();
+  expect(screen.getByText(/Reviews use model tokens/).textContent).toContain("24 calls on a quiet day");
+  expect(api.changeManager).not.toHaveBeenCalled();
   await act(async () => fireEvent.click(screen.getByText("Start heartbeat")));
   expect(api.changeManager).toHaveBeenCalledWith({ heartbeat: true });
   await act(async () => frame({ heartbeat: true, lastCheck: Date.now() + 5000, lastReview: Date.now() + 5000 }));
-  expect(screen.getByText("just now", { selector: "time" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Inbox reviews: Automatic" })).toBe(reviews);
+  expect(screen.getAllByText("just now", { selector: "time" })).toHaveLength(2);
   await act(async () => fireEvent.click(screen.getByText("Pause heartbeat")));
   expect(api.changeManager).toHaveBeenCalledWith({ heartbeat: false });
+  await act(async () => frame());
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(document.activeElement).toBe(reviews);
+  expect(reviews.getAttribute("aria-expanded")).toBe("false");
   await act(async () => fireEvent.click(screen.getByText("Find related failures")));
   expect(api.tellManager).toHaveBeenCalledWith("Find related failures", undefined);
   unmount();
   expect(signal.aborted).toBe(true);
+});
+
+test("a background review leaves chat and the starter questions available", async () => {
+  render(<ManagerPage />);
+  await act(async () => frame());
+  const editor = screen.getByRole("textbox") as HTMLTextAreaElement;
+  fireEvent.change(editor, { target: { value: "Keep this draft" } });
+  await act(async () => frame({ heartbeat: true, live: { ...live, review: true } }));
+  expect(screen.getByRole("button", { name: "Inbox reviews: In progress" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "What needs my attention?" })));
+  expect(api.tellManager).toHaveBeenCalledWith("What needs my attention?", undefined);
+  expect(editor.value).toBe("Keep this draft");
+});
+
+test("failed heartbeat changes stay on demand, can be retried, and do not block the draft", async () => {
+  vi.mocked(api.changeManager).mockRejectedValueOnce(new Error("Could not update reviews"));
+  render(<ManagerPage />);
+  await act(async () => frame());
+  const reviews = screen.getByRole("button", { name: "Inbox reviews: On demand" });
+  fireEvent.click(reviews);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Start heartbeat" })));
+  expect(screen.getByRole("alert").textContent).toBe("Could not update reviews");
+  expect(screen.getByRole("button", { name: "Inbox reviews: On demand" })).toBe(reviews);
+  const editor = screen.getByRole("textbox");
+  fireEvent.pointerDown(editor);
+  expect(reviews.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.change(editor, { target: { value: "Continue" } });
+  fireEvent.click(reviews);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Start heartbeat" })));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(api.changeManager).toHaveBeenCalledTimes(2);
+  fireEvent.focus(editor);
+  expect(reviews.getAttribute("aria-expanded")).toBe("false");
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Send" })));
+  expect(api.tellManager).toHaveBeenCalledWith("Continue", undefined);
 });
 
 test("streamed progress, stable history, stop, and the live Pi confirmation all belong to one turn", async () => {

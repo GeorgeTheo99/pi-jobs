@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.47.0",
+  "version": "0.47.1",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Factory maps recorded connections between jobs. Inspect failure references, linked findings and follow-ups, or draw planned routes without changing schedules or approvals. Open the selected work in Pi or ask Job Manager about it."
+    "releaseNotes": "Job Manager now shows whether Inbox reviews are on demand or automatic. See what the optional heartbeat does and how often it uses Pi before turning it on. Starter questions sit beside the message box, and long conversations scroll without blank page space."
   },
   "private": true,
   "license": "Apache-2.0",
