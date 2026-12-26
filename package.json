@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.46.0",
+  "version": "0.47.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Job Manager’s Factory view shows work and decisions by stage. Add optional flowcharts to agent jobs, review suggested changes, and compare the intended steps with reported paths and repeat visits. Checks and approvals stay independent."
+    "releaseNotes": "Factory maps recorded connections between jobs. Inspect failure references, linked findings and follow-ups, or draw planned routes without changing schedules or approvals. Open the selected work in Pi or ask Job Manager about it."
   },
   "private": true,
   "license": "Apache-2.0",

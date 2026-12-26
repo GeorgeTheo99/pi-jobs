@@ -48,6 +48,7 @@ afterEach(() => { setChatDraft("job-manager", ""); vi.restoreAllMocks(); });
 
 test("Factory reuses the conversation; only final assistant proposals open as drafts", async () => {
   vi.spyOn(api, "jobs").mockResolvedValue([{ id: 1, name: "Triage", repoPath: "/demo" }] as Awaited<ReturnType<typeof api.jobs>>);
+  vi.spyOn(api, "factory").mockResolvedValue({ plans: [], evidence: [], truncated: false });
   const run = { id: 7, jobId: 1, mode: "change", status: "awaiting_approval", payload: null };
   vi.spyOn(api, "items").mockResolvedValue([{ id: 7, latestWorkId: 7, state: "approval", runs: [run] }] as Awaited<ReturnType<typeof api.items>>);
   const proposal = "Inspect the cause first.\n\n```pi-jobs-flow\n" +

@@ -271,11 +271,33 @@ Active, canceled and timed-out attempts do not contribute to totals.
 It counts every visit, including repeats. A branch percentage is its reported transitions
 divided by visits to the source step, including visits where the agent stopped.
 The Inbox, Activity and linked Pi sessions open the corresponding flow when available.
-**Job Manager → Factory** (also under **Jobs → Factory overview**) groups recent items
-and open findings by recorded state, with a repository filter. Its circular arrows
-illustrate the cycle, not measured transfers or connections that start work.
-Choose a stage, then **Ask Manager** to draft a question about the selected runs
-without sending it. **Open in Pi** previews a briefing for that same selection.
+**Job Manager → Factory** (also under **Jobs → Factory overview**) maps connections
+between jobs. Jobs without connections are selectable too. No job flow is required.
+Choose a job, arrow or stage to inspect its work. **Ask Manager** drafts a question
+without sending it. **Open in Pi** previews a briefing for the same selection.
+Filtering by repository keeps the other end of a connection visible.
+
+- **Recorded** (solid): a watch item references an earlier failed or timed-out run
+  with matching numeric `job`, `item` and `run` IDs, or a finding was linked to work
+  in another job. A reference isn't proof of causality or a successful fix. The
+  reverse direction needs a later report or verification of the same finding after
+  an unambiguous linked item's completed release or recorded Pi resolution. A due
+  date alone doesn't count. Select an arrow for the underlying records.
+- **Planned** (dashed): **Plan a connection** saves a label between two jobs.
+  A route with both evidence and a plan uses one solid arrow and shows both.
+  Editing or removing a plan never changes the records, the jobs, their prompts,
+  schedules or approvals. Plans are stored separately from job exports; deleting
+  either job removes its plans.
+- **Stages** filter the latest 100 items, older pending work and open findings by
+  current state. Multiple phases of one item are not cross-job transfers.
+
+`GET /api/factory` returns plans and sampled evidence IDs, not report or watch
+payloads. It checks up to 500 recent watch roots (8 MiB payload budget), 500 recent
+finding links and 500 follow-up history rows. `truncated` flags incomplete coverage.
+`POST /api/factory/plan` requires a personal token and `{from, to, label, expectedLabel}`.
+Use job IDs, a single-line label (1–80 characters), and the previous label for edits.
+Use `expectedLabel: null` to create or `label: null` to remove. Up to 500 plans,
+one per directed pair.
 
 Ask Job Manager to draft a flow for an existing job. A proposed diagram opens via
 **Review in job**. Inspect the steps and edit or cancel before saving. Older proposals

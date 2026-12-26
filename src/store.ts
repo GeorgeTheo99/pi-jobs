@@ -381,6 +381,12 @@ CREATE TABLE IF NOT EXISTS jobs (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS factory_plans (
+  from_job INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+  to_job INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+  label TEXT NOT NULL,
+  PRIMARY KEY (from_job, to_job), CHECK (from_job <> to_job)
+);
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
@@ -899,7 +905,13 @@ export class Store {
       `);
     });
     // After the columns exist: databases from before items get item_id from ALTER TABLE above.
-    this.db.exec("CREATE INDEX IF NOT EXISTS runs_by_item ON runs(item_id, id)");
+    this.db.exec(`
+      CREATE INDEX IF NOT EXISTS runs_by_item ON runs(item_id, id);
+      CREATE INDEX IF NOT EXISTS watch_roots ON runs(id) WHERE trigger='watch' AND id=item_id;
+      CREATE INDEX IF NOT EXISTS finding_occurrences ON workspace_finding_history(job_id, key, run_id) WHERE event='found';
+      CREATE INDEX IF NOT EXISTS finding_links ON workspace_finding_actions(id) WHERE action IN ('prepare','link');
+      CREATE INDEX IF NOT EXISTS finding_targets ON workspace_finding_actions(finding_id, target_id) WHERE action IN ('prepare','link');
+    `);
     // A shared transcript covers every original item. Losing or returning one link
     // invalidates resume for the conversation, not ownership of other open items.
     this.db.exec(`

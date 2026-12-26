@@ -161,6 +161,7 @@ test("a proposal for an older job cannot be saved over new settings", async () =
 test("factory counts use server item states and findings; repository selection scopes the list", async () => {
   vi.spyOn(api, "jobs").mockResolvedValue([job, { ...job, id: 2, name: "Elsewhere", repoPath: "/different", flow: null }]);
   vi.spyOn(api, "items").mockResolvedValue([{ id: 3, state: "review", runs: [run], latestWorkId: 3 }] as Awaited<ReturnType<typeof api.items>>);
+  vi.spyOn(api, "factory").mockResolvedValue({ plans: [], evidence: [], truncated: false });
   const finding = { title: "Recurring failure", jobId: 2, id: 11, lastRunId: 4 };
   render(<MemoryRouter initialEntries={["/jobs?view=factory"]}><Routes>
     <Route element={<Outlet context={{ data: [finding] }} />}><Route path="/jobs" element={<JobsPage />} /></Route>

@@ -1,6 +1,7 @@
 import type { JobDefinition, JobOperation } from "../../../src/job-file";
 import type { ManagerAnswer, ManagerFrame } from "../../../src/manager-types";
 import type { FlowReport, JobFlow } from "../../../shared/job-flow";
+import type { FactoryMap } from "../../../shared/factory";
 import type { FlowHistory } from "../../../shared/flow-usage";
 
 /** A built-in agent (pi, claude, codex) or one added in Settings by name, such as "pi-claude". */
@@ -798,6 +799,9 @@ export const api = {
   feedback: (report: { message: string; page: string; route: "triage" | "pi" }) =>
     request<{ runId: number }>("POST", "/api/feedback", report),
   jobs: () => request<Job[]>("GET", "/api/jobs"),
+  factory: () => request<FactoryMap>("GET", "/api/factory"),
+  saveFactoryPlan: (plan: { from: number; to: number; label: string | null; expectedLabel: string | null }) =>
+    request<{ ok: true }>("POST", "/api/factory/plan", plan),
   exportJobs: (jobIds?: number[]) => request<{ schemaVersion: 1; jobs: JobDefinition[] }>("POST", "/api/jobs/export", { jobIds }),
   bulkJobs: (operation: JobOperation, revision?: string) => request<BulkResult>("POST", "/api/jobs/bulk", { ...operation, revision }),
   job: (id: number) => request<Job>("GET", `/api/jobs/${id}`),
