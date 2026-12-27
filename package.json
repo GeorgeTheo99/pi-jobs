@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.48.0",
+  "version": "0.49.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Factory opens on work waiting for you, grouped by the decision needed. Explore job connections and inspect the records behind each link. Compare a job’s guide with individual runs and run patterns, see where agents took detours, and edit branches on mobile."
+    "releaseNotes": "Track outcomes in Factory, from an Inbox selection or with a draft from Job Manager. Set success criteria and follow linked work through retries and batch changes. Record evidence, stop tracking or reopen an outcome without changing the underlying work. Long confirmations now open at the decision."
   },
   "private": true,
   "license": "Apache-2.0",

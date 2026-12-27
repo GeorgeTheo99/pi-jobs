@@ -1,12 +1,13 @@
 import { Activity, ArrowDown, ArrowRight, ArrowUp, LoaderCircle, Square } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import type { ManagerAnswer, ManagerMessage, ManagerQuestion } from "../../../src/manager-types";
 import { AgentSelect } from "@/components/AgentSelect";
 import { ManagerHeader } from "@/components/ManagerHeader";
 import { Markdown } from "@/components/Markdown";
 import { FactoryView } from "@/components/flow/FactoryView";
 import { FlowProposalPreview } from "@/components/flow/FlowProposalPreview";
+import { outcomeView, splitOutcomeProposal } from "@/lib/outcomeProposal";
 import { splitFlowProposal } from "@/lib/flowProposal";
 import { ErrorNote, Skeleton } from "@/components/ui";
 import { agentLabel, api } from "@/lib/api";
@@ -18,6 +19,7 @@ const Message = memo(function Message({ message }: { message: ManagerMessage }) 
   const { role, text, at } = message;
   const iso = new Date(at).toISOString();
   const owner = role === "user";
+  const outcome = role === "assistant" ? splitOutcomeProposal(text) : null;
   const proposal = role === "assistant" ? splitFlowProposal(text) : null;
   if (role === "notice") return <p className="text-sm text-coral" role="status">{text}</p>;
   return (
@@ -27,7 +29,12 @@ const Message = memo(function Message({ message }: { message: ManagerMessage }) 
         <strong className={owner ? "sr-only" : "text-bone"}>{owner ? "You" : role === "review" ? "Inbox review" : "Pi"}</strong>
         <time dateTime={iso} title={dateTime(iso)}>{new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</time>
       </header>
-      {owner ? <p className="text-[15px] leading-relaxed whitespace-pre-wrap wrap-anywhere">{text}</p> : <Markdown text={proposal?.message ?? text} />}
+      {owner ? <p className="text-[15px] leading-relaxed whitespace-pre-wrap wrap-anywhere">{text}</p> : <Markdown text={outcome?.message ?? proposal?.message ?? text} />}
+      {outcome && <div className="mt-3 space-y-2 border-l-2 border-steel pl-3 text-sm wrap-anywhere">
+        <p className="font-semibold">{outcome.draft.goal}</p>
+        <p className="whitespace-pre-wrap">{outcome.draft.success}</p>
+        <Link className="btn btn-ghost" state={{ outcomeDraft: outcome.draft }} to={outcomeView}>Review outcome</Link>
+      </div>}
       {proposal && <FlowProposalPreview draft={proposal.draft} />}
     </article>
   );
@@ -112,8 +119,12 @@ export function ManagerPage() {
     if (beforeLoad.current) {
       node.scrollTop = beforeLoad.current.top + node.scrollHeight - beforeLoad.current.height;
       beforeLoad.current = null;
-    } else if (pin.current) node.scrollTop = node.scrollHeight;
-  }, [messages, live?.text, live?.activity, question?.id, factory]);
+    } else if (pin.current) {
+      // A long confirmation should open on the decision, not the last line and buttons.
+      const decision = question?.method === "confirm" ? node.querySelector<HTMLElement>("#manager-question") : null;
+      node.scrollTop = decision ? Math.max(0, decision.offsetTop - 24) : node.scrollHeight;
+    }
+  }, [messages, live?.text, live?.activity, question?.id, question?.method, factory]);
 
   useEffect(() => {
     if (input && !question?.allowCustom) editor.current?.focus({ preventScroll: true });
@@ -194,7 +205,7 @@ export function ManagerPage() {
           <div role="log" aria-label="Messages" aria-live="polite" className="space-y-6">
             {data.messages.map(message => <Message key={message.id} message={message} />)}
           </div>
-          {live?.text && <Markdown text={live.text.split("```pi-jobs-flow")[0]} className="max-w-[72ch]" />}
+          {live?.text && <Markdown text={live.text.split(/```pi-jobs-(?:flow|outcome)/)[0]} className="max-w-[72ch]" />}
           {question ? <Question question={question} onAnswer={answer} busy={disabled} /> : live && !live.review && (
             <p role="status" className="flex items-center gap-2 text-sm text-fog">
               <LoaderCircle aria-hidden className="size-4 animate-spin text-amber motion-reduce:animate-none" />

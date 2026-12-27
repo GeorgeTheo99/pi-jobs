@@ -9,6 +9,7 @@ import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { flowGuide, parseJobFlow } from "../shared/job-flow.ts";
+import type { Outcome } from "../shared/outcomes.ts";
 import { flowHistory } from "./flow-history.ts";
 import { RepoState } from "./changes.ts";
 import { readJobFile } from "./job-file.ts";
@@ -62,6 +63,7 @@ const USAGE = `Usage:
   pi-jobs workspace report <jobId> <runId>        Inspect a published report and coverage
   pi-jobs workspace run <jobId> --without-memory   One manual run without job memory
 
+  pi-jobs outcomes [<id>] [--json]                Review tracked outcomes and linked work (read only)
   pi-jobs items [--waiting] [--job <id>] [--limit <n>] [--json]
   pi-jobs item get <runId> [--json]
   pi-jobs item report <itemId> <sessionId> '<progress>' [--json]
@@ -745,6 +747,22 @@ async function runApiCommand(argv: string[]): Promise<number> {
     }
   }
 
+  if (command === "outcomes") {
+    if (args.length > 2) throw new Error("Usage: pi-jobs outcomes [<id>] [--json]");
+    const result = await client.request<Outcome | Outcome[]>("GET", sub ? `/api/outcomes/${parseId(sub, "outcomeId")}` : "/api/outcomes");
+    if (asJson) console.log(JSON.stringify(result, null, 2));
+    else {
+      const rows = Array.isArray(result) ? result : [result];
+      if (!rows.length) console.log("No outcomes tracked.");
+      for (const row of rows) {
+        console.log(`#${row.id} [${row.status}] ${row.goal}\n  Success: ${row.success}`);
+        for (const item of row.items) console.log(`  Item #${item.itemId}: ${item.runId ? "run #" + item.runId + " " + item.status : "unavailable"}`);
+        if (sub) for (const event of row.history) console.log(`  ${event.at} [${event.status}] ${event.note}`);
+      }
+    }
+    return 0;
+  }
+
   if (command === "items") {
     const rest = args.slice(1);
     const waiting = takeFlag(rest, "--waiting");
@@ -977,7 +995,7 @@ async function runApiCommand(argv: string[]): Promise<number> {
   return 2;
 }
 
-const API_COMMANDS = new Set(["doctor", "jobs", "job", "watches", "items", "item", "runs", "run", "sessions", "settings", "workspace"]);
+const API_COMMANDS = new Set(["doctor", "jobs", "job", "watches", "outcomes", "items", "item", "runs", "run", "sessions", "settings", "workspace"]);
 
 /** True when `argv` is strictly a read-only inspection query (safe inside unattended runs and Chat). */
 export function isReadOnlyCliInvocation(argv: string[]): boolean {
@@ -1248,7 +1266,7 @@ async function main(argv: string[]): Promise<number> {
       return 1;
     }
   }
-  if (inChat && (command === "workspace" || command === "sessions" || command === "settings" || (command === "jobs" && !isReadOnlyCliInvocation(argv)))) {
+  if (inChat && (command === "outcomes" || command === "workspace" || command === "sessions" || command === "settings" || (command === "jobs" && !isReadOnlyCliInvocation(argv)))) {
     console.error("Use an interactive Pi session for management, or propose a chat action card.");
     return 1;
   }

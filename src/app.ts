@@ -15,6 +15,7 @@ import { ItemHandedOffError, type Store } from "./store.ts";
 import { adminRoutes } from "./routes/admin.ts";
 import { chatRoutes } from "./routes/chats.ts";
 import { createContext, type Route } from "./routes/context.ts";
+import { outcomeRoutes } from "./outcomes.ts";
 import { factoryRoutes } from "./routes/factory.ts";
 import { handoffRoutes } from "./routes/handoffs.ts";
 import { jobRoutes } from "./routes/jobs.ts";
@@ -94,7 +95,7 @@ export function createApp(deps: AppDeps) {
   const { sessions } = ctx;
   const routes: Route[] = [
     ...adminRoutes(ctx), ...workspaceRoutes(ctx), ...jobRoutes(ctx), ...runRoutes(ctx), ...chatRoutes(ctx), ...handoffRoutes(ctx),
-    ...factoryRoutes(ctx), ...(deps.manager ? managerRoutes(ctx, deps.manager) : []),
+    ...factoryRoutes(ctx), ...outcomeRoutes(ctx), ...(deps.manager ? managerRoutes(ctx, deps.manager) : []),
   ];
 
   /**

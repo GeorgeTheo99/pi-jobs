@@ -381,6 +381,24 @@ CREATE TABLE IF NOT EXISTS jobs (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+-- Preserve the intended outcome and the evidence for each decision even if a job is deleted.
+CREATE TABLE IF NOT EXISTS factory_outcomes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  goal TEXT NOT NULL,
+  success TEXT NOT NULL,
+  item_ids TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('open','verified','stopped')),
+  version INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS factory_outcome_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  outcome_id INTEGER NOT NULL REFERENCES factory_outcomes(id),
+  status TEXT NOT NULL,
+  note TEXT NOT NULL,
+  at TEXT NOT NULL,
+  snapshot TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS outcome_events ON factory_outcome_events(outcome_id, id);
 CREATE TABLE IF NOT EXISTS factory_plans (
   from_job INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
   to_job INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,

@@ -143,7 +143,11 @@ test("management previews and global sessions work before the first job", async 
     for (const command of ["jobs export", "jobs bulk --file PATH [--revision VALUE]", "sessions", "settings", "jobs", "items", "runs"]) {
       assert.ok(preview.json.prompt.includes(`pi-jobs ${command}`));
     }
+    assert.match(preview.json.prompt, /Factory Manager.*Lead with the project/);
+    assert.match(preview.json.prompt, /one decision at a time/);
+    assert.match(preview.json.prompt, /affected IDs and what could run automatically/);
     assert.match(preview.json.prompt, /Ask me before any writes/);
+    assert.match(preview.json.prompt, /This session owns no items/);
     assert.equal(existsSync(preview.json.cwd), false);
   }
   for (const body of [{}, { scope: "jobs", jobIds: [] }, { scope: "activity", runIds: [] }, { scope: "constructor" }, { scope: "jobs", jobIds: [1, 1] }, { scope: "activity", runIds: ["1"] }, { scope: "jobs", agent: "codex" }]) {

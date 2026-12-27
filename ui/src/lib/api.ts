@@ -1,6 +1,7 @@
 import type { JobDefinition, JobOperation } from "../../../src/job-file";
 import type { ManagerAnswer, ManagerFrame } from "../../../src/manager-types";
 import type { FlowReport, JobFlow } from "../../../shared/job-flow";
+import type { Outcome, OutcomeChange, OutcomeDraft } from "../../../shared/outcomes";
 import type { FactoryMap } from "../../../shared/factory";
 import type { FlowHistory } from "../../../shared/flow-usage";
 
@@ -799,6 +800,9 @@ export const api = {
   feedback: (report: { message: string; page: string; route: "triage" | "pi" }) =>
     request<{ runId: number }>("POST", "/api/feedback", report),
   jobs: () => request<Job[]>("GET", "/api/jobs"),
+  outcomes: () => request<Outcome[]>("GET", "/api/outcomes"),
+  createOutcome: (draft: OutcomeDraft) => request<Outcome>("POST", "/api/outcomes", draft),
+  changeOutcome: (id: number, change: OutcomeChange) => request<Outcome>("POST", `/api/outcomes/${id}`, change),
   factory: () => request<FactoryMap>("GET", "/api/factory"),
   saveFactoryPlan: (plan: { from: number; to: number; label: string | null; expectedLabel: string | null }) =>
     request<{ ok: true }>("POST", "/api/factory/plan", plan),

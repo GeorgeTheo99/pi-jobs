@@ -13,6 +13,7 @@ import { prepareWorkspace, workspacePolicy, WorkspaceRunError } from "./workspac
 import { NETWORK_TIMEOUT_MS, REMOTE, baseBranch, directoryKey, git, isFetchableBranch, isGitRepo, resolvesToCommit } from "./git.ts";
 import { Wakefulness, awakeTimeout } from "./awake.ts";
 import { headlessEnv, runInGroup, terminate, type ProcessHandle } from "./process.ts";
+import { outcomeContext } from "./outcomes.ts";
 import { PI_NEW_SESSION, agentOutput, buildBatchInstructions, buildPrompt, mergeStillToShip, releaseOutcome, stillToShip, type PreviousRun } from "./prompt.ts";
 import { WAITING_STATES, alreadyReleased, autoReleaseBlocker, checkedAgain, listItems, type Wait } from "./items.ts";
 import { explicitVerdict, extractFailureReason, onlyTimedOut, summarizePayload } from "./report.ts";
@@ -1197,6 +1198,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
             : null;
         const prompt = buildPrompt({ ...job, flow: flowSnapshot }, run, branch, baseCommit, previous, {
           baseLabel: base.label,
+          outcomes: outcomeContext(this.store, [run.itemId]),
           commandRepair: scratch && !!(await repairBase(job, this.store.itemRuns(run.itemId))),
           resumed: session.resumed,
           proposal: earlierProposal,

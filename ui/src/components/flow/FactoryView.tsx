@@ -1,6 +1,6 @@
 import { ArrowLeft, GitFork, ListChecks, Workflow } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
-import { Link, useOutletContext, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useOutletContext, useSearchParams } from "react-router-dom";
 import { type InboxContext } from "../Layout";
 import { OpenInPi } from "../OpenInPi";
 import { ErrorNote, PageHeader, Skeleton } from "../ui";
@@ -11,11 +11,12 @@ import { usePoll } from "@/lib/usePoll";
 import { flowUrl, repoName } from "@/lib/format";
 import { ConnectionSummary, FactoryJobs, FactoryNetwork } from "./FactoryNetwork";
 import { FactoryPlanEditor, type PlanDraft } from "./FactoryPlanEditor";
+import { FactoryOutcomes } from "./FactoryOutcomes";
 import { FactoryWork } from "./FactoryWork";
 
 const waiting = queues[0];
 const workViews: WorkView[] = [...queues, ...stages];
-type View = WorkView | "Jobs" | "Connections";
+type View = WorkView | "Jobs" | "Connections" | "Goals";
 
 function Evidence({ edge }: { edge: Connection }) {
   return <>
@@ -41,7 +42,7 @@ function FactoryNav({ view, counts, jobs, repo, select, filter }: {
 }) {
   const repos = new Map(jobs.map(job => [job.repoPath, job.id]));
   const paths = [...repos.keys()].sort((a, b) => repoName(a).localeCompare(repoName(b)));
-  const work = view !== "Jobs" && view !== "Connections";
+  const work = view !== "Jobs" && view !== "Connections" && view !== "Goals";
   const queuesShown = queues.filter(key => key !== "Partly released" || counts.get(key) || view === key);
   const buttonClass = "flex min-h-11 cursor-pointer items-center justify-between gap-2 rounded-lg px-2 text-left text-[13px] font-medium text-fog hover:bg-channel hover:text-bone aria-pressed:bg-channel aria-pressed:text-amber @3xl:px-3";
   function option(key: View, label: string = key) {
@@ -71,11 +72,11 @@ function FactoryNav({ view, counts, jobs, repo, select, filter }: {
         <div className="grid pl-3">{stages.map(key => option(key))}</div>
       </details>
     </div>
-    <div className="order-first flex w-full min-w-0 items-center justify-between gap-1 @3xl:order-none @3xl:grid @3xl:justify-stretch @3xl:border-t @3xl:border-steel/40 @3xl:pt-3">
+    <div className="order-first flex w-full min-w-0 flex-wrap items-center justify-between gap-1 @3xl:order-none @3xl:grid @3xl:justify-stretch @3xl:border-t @3xl:border-steel/40 @3xl:pt-3">
       <button type="button" className={`${buttonClass} @3xl:hidden`} aria-pressed={work} onClick={() => select(waiting)}>
         <ListChecks aria-hidden className="size-4" /> Work
       </button>
-      {option("Connections")}{option("Jobs", "Jobs & flows")}
+      {option("Goals", "Outcomes")}{option("Connections")}{option("Jobs", "Jobs & flows")}
     </div>
   </div>;
 }
@@ -85,6 +86,7 @@ export function FactoryView({ embedded = false, onAsk }: { embedded?: boolean; o
   const factory = usePoll(api.factory, 15_000);
   const findings = useOutletContext<InboxContext>();
   const [params, setParams] = useSearchParams();
+  const initialDraft = useLocation().state?.outcomeDraft;
   const [draft, setDraft] = useState<PlanDraft | null>(null);
   const [notice, setNotice] = useState("");
   const [jobQuery, setJobQuery] = useState("");
@@ -133,8 +135,8 @@ export function FactoryView({ embedded = false, onAsk }: { embedded?: boolean; o
   const job = jobs.get(Number(selected));
   const stage = params.get("stage");
   const view: View = selected.includes(":") || stage === "Connections" ? "Connections" : selected || stage === "Jobs" ? "Jobs"
-    : stage === "Outcomes" ? "Finished" : workViews.find(key => key === stage) ?? waiting;
-  if (!jobList.length) return <p className="py-4 text-sm text-fog">No jobs yet. <Link className="text-amber hover:underline" to="/jobs">View jobs</Link></p>;
+    : stage === "Goals" ? "Goals" : stage === "Outcomes" ? "Finished" : workViews.find(key => key === stage) ?? waiting;
+  if (!jobList.length && view !== "Goals") return <p className="py-4 text-sm text-fog">No jobs yet. <Link className="text-amber hover:underline" to="/jobs">View jobs</Link> · <Link className="text-amber hover:underline" to="/?view=factory&stage=Goals">Outcomes</Link></p>;
   const entries = factoryWork(items, findings.data, jobs);
   const local = entries.filter(entry => inScope.has(entry.jobId));
   const group = (key: WorkView) => local.filter(entry => entry.queue === key || entry.stage === key);
@@ -161,7 +163,7 @@ export function FactoryView({ embedded = false, onAsk }: { embedded?: boolean; o
     setNotice("");
   }
 
-  const visible = job ? entries.filter(entry => entry.jobId === job.id) : view === "Connections" || view === "Jobs" ? [] : group(view);
+  const visible = job ? entries.filter(entry => entry.jobId === job.id) : view === "Connections" || view === "Jobs" || view === "Goals" ? [] : group(view);
   const jobCount = new Set(visible.map(entry => entry.jobId)).size;
   const title = edge ? `${edge.from.name} → ${edge.to.name}` : job?.name ?? view;
   const jobIds = edge ? [edge.from.id, edge.to.id] : job ? [job.id] : [];
@@ -215,7 +217,8 @@ export function FactoryView({ embedded = false, onAsk }: { embedded?: boolean; o
             </button>)}
           </details>}
           <FactoryWork entries={visible} jobs={jobs} empty="No recent work for this job." />
-        </> : view === "Connections" ? <>
+        </> : view === "Goals" ? <FactoryOutcomes items={items} jobs={jobs} repo={repo ?? null} onAsk={onAsk}
+          initialDraft={initialDraft} /> : view === "Connections" ? <>
           <div className={heading}><h2 className={headingText}>Job connections</h2>{planButton}</div>
           {factory.error ? <><ErrorNote error={factory.error} /><button className="btn btn-ghost" onClick={() => void factory.refresh()}>Retry map</button></> : !network ? <Skeleton /> : !network.size ?
             <p className="py-4 text-sm text-fog">No connections recorded or planned for these jobs.</p> : <>

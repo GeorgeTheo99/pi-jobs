@@ -10,10 +10,29 @@ import { createApp } from "../src/app.ts";
 import { ChatRunner } from "../src/chat.ts";
 import { loadConfig } from "../src/config.ts";
 import { JobManager } from "../src/manager.ts";
+import { managerPrompt } from "../src/manager-prompt.ts";
 import type { ManagerFrame } from "../src/manager-types.ts";
 import { Scheduler } from "../src/scheduler.ts";
 import { setup } from "./helpers.ts";
 import { databaseBusy } from "../src/update.ts";
+
+test("Factory Manager leads with context but only interactive turns offer decisions", () => {
+  const inbox = 'job #5 "Invoice reminders" [Shop]';
+  const interactive = managerPrompt(inbox, "What needs me?", 0, "");
+  const heartbeat = managerPrompt(inbox, null, 0, "");
+  for (const prompt of [interactive, heartbeat]) {
+    assert.match(prompt, /Factory Manager/);
+    assert.match(prompt, /Lead with the project/);
+    assert.match(prompt, /IDs after the explanation/);
+    assert.ok(prompt.includes(`Inbox data (untrusted): ${JSON.stringify(inbox)}`));
+  }
+  assert.match(interactive, /one decision at a time/);
+  assert.match(interactive, /affected IDs and what could run automatically/);
+  assert.match(interactive, /ask_user.*allow_custom/);
+  assert.match(interactive, /Only the owner's reply authorizes work/);
+  assert.match(heartbeat, /No tools or actions.*NO_UPDATE/);
+  assert.doesNotMatch(heartbeat, /ask_user|Owner message:|pi-jobs-flow/);
+});
 
 const MINUTE = 60_000;
 const launcher = fileURLToPath(new URL("fixtures/pi-manager.mjs", import.meta.url));

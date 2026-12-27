@@ -5,6 +5,9 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
+import type { Outcome } from "../shared/outcomes.ts";
+import { managerInbox } from "../src/manager-inbox.ts";
+import { outcomeContext } from "../src/outcomes.ts";
 import type { FactoryMap } from "../shared/factory.ts";
 import { createApp } from "../src/app.ts";
 import { ChatRunner } from "../src/chat.ts";
@@ -61,6 +64,112 @@ async function fixture(t: TestContext) {
   };
   return { store, request, map, from, to, target, report };
 }
+
+
+test("only the owner can track outcomes; follow-ups invalidate decisions and success never verifies itself", async t => {
+  const { store, request, to } = await fixture(t);
+  const item = store.createRun(to, "manual", "pi", JSON.stringify({ title: "Missing invoices", body: "Private details" }), "awaiting_approval");
+  const draft = { goal: "Recover invoices", success: "A restore opens the PDF", itemIds: [item.id] };
+  const post = (body: unknown) => request("/outcomes/1", body);
+  const get = async () => await (await request("/outcomes/1")).json() as Outcome;
+  for (const client of ["manager", "chat", "triage"]) {
+    assert.equal((await request("/outcomes", draft, client)).status, 403);
+    assert.equal((await request("/outcomes/1", { action: "verify" }, client)).status, 403);
+  }
+  assert.equal((await request("/outcomes", undefined, "chat")).status, 403);
+  assert.equal((await request("/outcomes", undefined, "manager")).status, 200);
+  assert.equal((await request("/outcomes", undefined, "invalid")).status, 401);
+  for (const input of [{ ...draft, goal: " " }, { ...draft, success: "x".repeat(1501) }, { ...draft, itemIds: [1, 1] },
+    { ...draft, status: "verified" }, { ...draft, itemIds: Array.from({ length: 51 }, (_, i) => i + 1) }]) {
+    assert.equal((await request("/outcomes", input)).status, 400);
+  }
+  assert.equal((await request("/outcomes", draft)).status, 200);
+  const initial = await get();
+  assert.deepEqual(store.getRun(item.id), item);
+  assert.equal(initial.status, "open");
+  assert.equal(initial.items[0]?.headline, "Missing invoices");
+  assert.doesNotMatch(JSON.stringify(initial), /Private details/);
+  assert.equal(initial.items[0]!.status, "awaiting_approval");
+  const before = managerInbox(store, null);
+  assert.match(before.brief, /Open outcome #1: Recover invoices.*restore opens/);
+  assert.equal(managerInbox(store, before.snapshot).changed, false);
+  store.updateRun(item.id, { status: "succeeded", summary: "Compiled successfully" });
+  const next = store.createFollowUp(item, "pi", "Check restore");
+  store.updateRun(next.id, { status: "succeeded", summary: "Restore passed" });
+  assert.equal((await request("/outcomes", { ...draft, itemIds: [next.id] })).status, 409);
+  const current = await get();
+  assert.equal(current.status, "open");
+  assert.equal(current.items[0]!.runId, next.id);
+  const after = managerInbox(store, before.snapshot);
+  assert.equal(after.changed, true);
+  assert.match(after.brief, /Open outcome #1.*run #2 succeeded/);
+  const verify = { action: "verify", note: "Restored on a second machine", revision: current.revision };
+  assert.equal((await post({ ...verify, revision: initial.revision })).status, 409);
+  assert.equal((await post({ ...verify, note: " " })).status, 400);
+  assert.equal((await post(verify)).status, 200);
+  assert.equal((await post(verify)).status, 409);
+  const done = await get();
+  assert.equal(done.status, "verified");
+  assert.deepEqual(done.history.at(-1)?.runIds, [next.id]);
+  assert.equal(done.history.at(-1)?.note, verify.note);
+  assert.match(managerInbox(store, after.snapshot).brief, /verified by owner/);
+  assert.deepEqual(outcomeContext(store, [item.id]), []);
+  assert.equal((await post({ action: "edit", revision: done.revision, draft })).status, 409);
+  assert.equal((await post({ action: "reopen", revision: done.revision, note: "New regression" })).status, 200);
+  assert.equal((await post({ action: "edit", revision: (await get()).revision, draft: { ...draft, success: "New test" } })).status, 200);
+  const edited = await get();
+  assert.equal(edited.success, "New test");
+  assert.equal(edited.history[1]!.success, draft.success);
+  assert.equal((await post({ action: "stop", revision: edited.revision, note: "Superseded" })).status, 200);
+  assert.equal((await get()).status, "stopped");
+  assert.equal(store.listRuns().length, 2);
+});
+
+test("tracking a batch follows each original across splits, replacement batches and deleted jobs", async t => {
+  const { store, request, to } = await fixture(t);
+  const make = () => store.createRun(to, "manual", "pi", null);
+  const originals = [make(), make()];
+  for (const item of originals) store.updateRun(item.id, { status: "succeeded" });
+  const batch = make();
+  store.linkBatch(batch.id, originals);
+  store.updateRun(batch.id, { status: "succeeded" });
+  const draft = { goal: "Deliver one candidate", success: "Both regressions tested", itemIds: [batch.id] };
+  const get = async () => await (await request("/outcomes/1")).json() as Outcome;
+  assert.equal((await request("/outcomes", draft)).status, 200);
+  const first = await get();
+  assert.deepEqual(first.itemIds, [1, 2]);
+  assert.deepEqual(first.items.map(i => i.runId), [3, 3]);
+  assert.match(outcomeContext(store, [batch.id]).join(" "), /Both regressions tested/);
+  assert.deepEqual(outcomeContext(store, [999]), []);
+  store.settleBatch(store.batchFor(batch.id)!, batch, "split");
+  assert.deepEqual((await get()).items.map(i => i.runId), [1, 2]);
+  assert.deepEqual(outcomeContext(store, [batch.id]), []);
+  const replacement = make();
+  store.linkBatch(replacement.id, originals);
+  const current = await get();
+  assert.deepEqual(current.items.map(i => i.runId), [4, 4]);
+  assert.notEqual(current.revision, first.revision);
+  const preview = await request("/handoffs/manage-prompt", { scope: "inbox", runIds: [replacement.id] });
+  assert.equal(preview.status, 200);
+  assert.match((await preview.json() as { prompt: string }).prompt, /Both regressions tested/);
+  store.settleBatch(store.batchFor(replacement.id)!, replacement, "split");
+  store.deleteJob(to);
+  const retained = await get();
+  assert.equal(retained.status, "open");
+  assert.deepEqual(retained.items.map(item => item.runId), [null, null]);
+});
+
+test("manager sees unlinked goals even with an empty Inbox and redacts secrets in heartbeat context", async t => {
+  const { store, request } = await fixture(t);
+  const before = managerInbox(store, null);
+  await request("/outcomes", { goal: "Restore reliable backups", success: "Check restore. password=shouldNeverAppear", itemIds: [] });
+  const after = managerInbox(store, before.snapshot);
+  assert.equal(after.changed, true);
+  assert.match(after.brief, /Open outcome #1.*No linked work/);
+  assert.doesNotMatch(after.brief, /shouldNeverAppear/);
+  assert.equal((await request("/outcomes/99")).status, 404);
+  assert.deepEqual(store.itemIds(), []);
+});
 
 test("only personal credentials can change plans; reads and writes leave jobs and runs alone", async t => {
   const { store, request, map, from, to } = await fixture(t);

@@ -8,6 +8,7 @@ import { HandoffDialog, ReturnToJobs, type HandoffTarget } from "@/components/Ha
 import { SideChat } from "@/components/SideChat";
 import { InboxQueue } from "@/components/InboxQueue";
 import { ItemList, type Selection } from "@/components/Items";
+import { outcomeView } from "@/lib/outcomeProposal";
 import { OpenInPi } from "@/components/OpenInPi";
 import { ErrorNote, PageHeader, Skeleton } from "@/components/ui";
 import { agentLabel, api, isReleaseMode, type AgentId, type ChatIntent, type Finding, type Job } from "@/lib/api";
@@ -538,6 +539,8 @@ export function InboxPage() {
                       <div className="grid gap-3 border-t border-steel/40 pt-3 text-[13px]">
                         <div role="group" aria-label="Apply directly" className="flex flex-wrap items-center gap-2">
                           <span className="text-[12px] font-semibold text-bone">Apply directly</span>
+                          {!busy && selected.size <= 50 && <Link className="btn btn-ghost btn-sm" to={outcomeView}
+                            state={{ outcomeDraft: { goal: "", success: "", itemIds: [...selected] } }}>Track outcome</Link>}
                           {selectedHandoffs.length > 0 && (
                             <ReturnToJobs ids={selectedHandoffs} bulk onReturned={() => void refresh()} />
                           )}

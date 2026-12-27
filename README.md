@@ -247,6 +247,30 @@ or command. Update it with `pi-jobs job update <id> --description "…"` or the 
 `description` field. Open a job to see its saved schedule, approval and release behavior,
 read its configuration and see recent tasks. **History** shows prior tasks and Pi sessions without entering **Edit job**.
 
+## Outcomes
+
+An outcome describes a result, not an attempt. Go to **Job Manager → Factory → Outcomes**,
+choose **Track outcome** under **Actions** on an Inbox selection, or tell Job Manager
+“Track whether customers receive one receipt per order, even after a retry.” A Manager
+proposal opens an editable draft. Only **Start tracking** saves it.
+
+- Set a goal and observable success criteria. Link up to 50 items, even from different
+  jobs. A batch links its originals, so the outcome follows them through splits, new
+  batches and follow-ups. Missing work stays visible if its job is deleted.
+- Job Manager sees open outcomes in its bounded brief. The existing optional heartbeat
+  can flag changes; it cannot start work. Linked agents receive open goals and criteria
+  on future turns, as do related **Open in Pi** briefings. Use non-sensitive text suitable
+  for all linked jobs. Evidence notes are not added to worker prompts.
+- **Ask Manager** drafts a review request. A successful run, closed item or release
+  does not verify an outcome. **Verify** records your evidence, **Stop** requires
+  a reason, and **Reopen** keeps earlier decisions. None of these actions starts,
+  approves, releases, cancels or closes work. A stale edit or decision is rejected.
+- Read with `pi-jobs outcomes [<id>] [--json]` or `GET /api/outcomes[/<id>]`.
+  Personal-token writes: `POST /api/outcomes` with `{goal,success,itemIds}`, then
+  `POST /api/outcomes/<id>` with `{revision,action:"edit",draft}` or
+  `{revision,action:"verify"|"stop"|"reopen",note}`. These are owner attestations,
+  not independent checks. See [the factory proposal](docs/proposals/outcome-factory.md).
+
 ## Job flows
 
 **Jobs → an agent job → Flow** shows the job settings and the agent’s written instructions,

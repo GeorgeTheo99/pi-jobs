@@ -74,6 +74,31 @@ test("Factory reuses the conversation; only final assistant proposals open as dr
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "" } });
 });
 
+test("a proposed outcome opens an editable draft with the named items, never an automatic write", async () => {
+  vi.spyOn(api, "jobs").mockResolvedValue([{ id: 1, name: "Shop", repoPath: "/shop" }] as Awaited<ReturnType<typeof api.jobs>>);
+  vi.spyOn(api, "items").mockResolvedValue([{ id: 7, latestWorkId: 7, state: "approval", runs: [
+    { id: 7, jobId: 1, mode: "change", status: "awaiting_approval", payload: JSON.stringify({ title: "Receipts" }) },
+  ] }] as Awaited<ReturnType<typeof api.items>>);
+  vi.spyOn(api, "factory").mockResolvedValue({ plans: [], evidence: [], truncated: false });
+  vi.spyOn(api, "outcomes").mockResolvedValue([]);
+  const create = vi.spyOn(api, "createOutcome");
+  const proposal = "Track delivery.\n\n```pi-jobs-outcome\n" + JSON.stringify({
+    goal: "Restore email receipts", success: "One receipt per order", itemIds: [7],
+  }) + "\n```";
+  render(<ManagerPage />);
+  await act(async () => frame({ messages: [
+    { id: 1, role: "user", at: 10, text: proposal }, { id: 2, role: "review", at: 11, text: proposal },
+    { id: 3, role: "assistant", at: 12, text: proposal },
+  ] }));
+  fireEvent.click(screen.getByRole("link", { name: "Review outcome" }));
+  expect(await screen.findByDisplayValue("Restore email receipts")).toBeTruthy();
+  expect(screen.getByDisplayValue("One receipt per order")).toBeTruthy();
+  expect(screen.getByRole("checkbox", { name: /Receipts/, checked: true })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(create).not.toHaveBeenCalled();
+  expect(api.tellManager).not.toHaveBeenCalled();
+});
+
 test("opening the page costs no turn; the owner can enable reviews, type or use a starter", async () => {
   const { unmount } = render(<ManagerPage />);
   await act(async () => frame());
@@ -160,6 +185,29 @@ test("streamed progress, stable history, stop, and the live Pi confirmation all 
   await act(async () => frame({ messages: [{ id: 5, role: "review", text: "See [run #12](/runs/12)", at: 200 }] }));
   expect(screen.queryByText("Confirm")).toBeNull();
   expect(screen.getByRole("link", { name: "run #12" }).getAttribute("href")).toBe("runs/12");
+});
+
+test("long approvals open at the decision, with the run links and full instructions in one question", async () => {
+  render(<ManagerPage />);
+  await act(async () => frame({ live }));
+  const conversation = screen.getByRole("region", { name: "Conversation" });
+  Object.defineProperty(conversation, "scrollHeight", { value: 1800 });
+  Object.defineProperty(conversation, "clientHeight", { value: 400 });
+  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockReturnValue(600);
+  const instructions = "Test both changes. ".repeat(80) + "No deployment.";
+  await act(async () => frame({ live: { ...live, question: {
+    id: "batch", method: "confirm", title: "Start one run for 2 items?",
+    message: "Downloads [Run #7](/runs/7)\nFormatting [Run #8](/runs/8)\n\nInstructions:\n" + instructions,
+  } } }));
+  expect(conversation.scrollTop).toBeLessThanOrEqual(600);
+  expect(conversation.scrollTop + conversation.clientHeight).toBeGreaterThan(600);
+  const decision = screen.getByRole("region", { name: "Start one run for 2 items?" });
+  expect(decision.textContent).toContain(instructions);
+  expect(screen.getByRole("link", { name: "Run #8" }).getAttribute("href")).toBe("runs/8");
+  expect(api.answerManager).not.toHaveBeenCalled();
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Confirm" })));
+  expect(api.answerManager).toHaveBeenCalledTimes(1);
+  expect(api.answerManager).toHaveBeenCalledWith("turn1", "batch", { confirmed: true });
 });
 
 test("clicking a Pi option or typing a custom answer sends only the response to that dialog", async () => {

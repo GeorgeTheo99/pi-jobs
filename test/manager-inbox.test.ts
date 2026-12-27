@@ -251,6 +251,7 @@ test("tracks full item lifecycle: proposal, approval->running resolution, review
   const step3 = managerInbox(store, step2.snapshot);
   assert.equal(step3.changed, true);
   assert.deepEqual(step3.snapshot, {});
+  assert.match(step3.brief, /In progress .*Billing service.*\[my-app\]/);
   assert.match(step3.brief, new RegExp(`- item #${root.itemId}.*was approval -> now running \\(change run #${root.id}\\)`));
 
   // While still running on the next 5-minute heartbeat: no wake.
@@ -399,7 +400,7 @@ test("tracks workspace findings, watch failures/recovery, recurring failure reco
   assert.equal(s1.changed, true);
   assert.match(s1.brief, /1 open finding/);
   assert.match(s1.brief, /1 watch error/);
-  assert.match(s1.brief, /Queue lag above 30s/);
+  assert.match(s1.brief, /finding #1.*Prod monitor.*\[my-app\].*Queue lag above 30s/);
   assert.match(s1.brief, /HTTP 502/);
 
   // 2. Watch error changes to a different error, and finding is linked to a newly created approval item.
