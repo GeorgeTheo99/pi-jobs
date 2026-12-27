@@ -1,40 +1,27 @@
-import { useRef, useState } from "react";
+import { ArrowLeft, GitFork, ListChecks, Workflow } from "lucide-react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Link, useOutletContext, useSearchParams } from "react-router-dom";
 import { type InboxContext } from "../Layout";
 import { OpenInPi } from "../OpenInPi";
 import { ErrorNote, PageHeader, Skeleton } from "../ui";
-import { api } from "@/lib/api";
-import { factoryNetwork, type Connection } from "@/lib/factory";
+import { api, type Job } from "@/lib/api";
+import { factoryNetwork, factoryWork, queues, records, stages, type Connection, type WorkView } from "@/lib/factory";
 import { useItems } from "@/lib/useItems";
 import { usePoll } from "@/lib/usePoll";
-import { ITEM_STATE_LABELS, WAITING_STATES, itemTitle, type Item } from "@/lib/items";
-import { flowUrl } from "@/lib/format";
-import { FactoryNetwork } from "./FactoryNetwork";
+import { flowUrl, repoName } from "@/lib/format";
+import { ConnectionSummary, FactoryJobs, FactoryNetwork } from "./FactoryNetwork";
 import { FactoryPlanEditor, type PlanDraft } from "./FactoryPlanEditor";
+import { FactoryWork } from "./FactoryWork";
 
-const stages = ["Triage", "Work", "Review", "Release", "Outcomes", "Findings"] as const;
-const waiting = "Waiting for you";
-
-/** Map the item's current recorded state, not the path we hope an agent followed. */
-function stageOf(item: Item) {
-  switch (item.state) {
-    case "approval": case "decision": return "Triage";
-    case "review": return "Review";
-    case "partial": return "Release";
-    case "running": case "failed":
-      if (item.latest.mode === "propose") return "Triage";
-      if (item.latestWork.mode === "release") return "Release";
-      if (item.latestWork.checkStatus === "failed" || item.latestWork.live?.phase === "check") return "Review";
-      return "Work";
-    default: return "Outcomes";
-  }
-}
+const waiting = queues[0];
+const workViews: WorkView[] = [...queues, ...stages];
+type View = WorkView | "Jobs" | "Connections";
 
 function Evidence({ edge }: { edge: Connection }) {
   return <>
     {edge.plan && <p className="mt-3 text-sm wrap-anywhere"><span className="text-fog">Planned: </span>{edge.plan.label}</p>}
     {!edge.evidence.length && <p className="py-3 text-sm text-fog">No records in this sample.</p>}
-    <ul className="max-h-[45vh] divide-y divide-steel/40 overflow-auto text-sm">
+    <ul className="divide-y divide-steel/40 text-sm">
       {edge.evidence.map(({ kind, sourceRunId, targetRunId, findingId }) => {
         const source = <Link className="text-amber hover:underline" to={`/runs/${sourceRunId}`}>#{sourceRunId}</Link>;
         const target = <Link className="text-amber hover:underline" to={`/runs/${targetRunId}`}>#{targetRunId}</Link>;
@@ -48,6 +35,51 @@ function Evidence({ edge }: { edge: Connection }) {
   </>;
 }
 
+function FactoryNav({ view, counts, jobs, repo, select, filter }: {
+  view: View; counts: Map<View, number>; jobs: Job[]; repo?: string;
+  select: (view: View) => void; filter: (repo: string) => void;
+}) {
+  const repos = new Map(jobs.map(job => [job.repoPath, job.id]));
+  const paths = [...repos.keys()].sort((a, b) => repoName(a).localeCompare(repoName(b)));
+  const work = view !== "Jobs" && view !== "Connections";
+  const queuesShown = queues.filter(key => key !== "Partly released" || counts.get(key) || view === key);
+  const buttonClass = "flex min-h-11 cursor-pointer items-center justify-between gap-2 rounded-lg px-2 text-left text-[13px] font-medium text-fog hover:bg-channel hover:text-bone aria-pressed:bg-channel aria-pressed:text-amber @3xl:px-3";
+  function option(key: View, label: string = key) {
+    return <button key={key} type="button" className={buttonClass} aria-pressed={view === key} onClick={() => select(key)}>
+      <span className="flex items-center gap-2">
+        {key === "Connections" && <GitFork aria-hidden className="hidden size-4 @3xl:block" />}
+        {key === "Jobs" && <Workflow aria-hidden className="hidden size-4 @3xl:block" />}{label}
+      </span>
+      <span className={`tabular-nums ${key === "Connections" || key === "Jobs" ? "hidden @3xl:inline" : ""}`}>{counts.get(key)}</span>
+    </button>;
+  }
+  return <div role="group" aria-label="Factory stages" className="flex min-w-0 flex-wrap items-center gap-2 @3xl:grid @3xl:gap-4">
+    <select className="field min-w-0 flex-1 truncate" aria-label="Repository" value={repo ? repos.get(repo) : ""} onChange={e => filter(e.target.value)}>
+      <option value="">All repos</option>
+      {paths.map(path => <option value={repos.get(path)} key={path}>
+        {paths.some(other => other !== path && repoName(other) === repoName(path)) ? path : repoName(path)}
+      </option>)}
+    </select>
+    {work && <select aria-label="Work list" className="field min-w-0 flex-1 truncate @3xl:hidden" value={view} onChange={e => select(e.target.value as WorkView)}>
+      <optgroup label="Status">{queuesShown.map(key => <option value={key} key={key}>{key === waiting ? "Waiting" : key === "Partly released" ? "Partial" : key} ({counts.get(key)})</option>)}</optgroup>
+      <optgroup label="By stage">{stages.map(key => <option value={key} key={key}>{key} ({counts.get(key)})</option>)}</optgroup>
+    </select>}
+    <div className="hidden min-w-0 @3xl:grid">
+      {queuesShown.map(key => option(key))}
+      <details open={stages.some(key => key === view) || undefined}>
+        <summary className="cursor-pointer px-3 py-3 text-[13px] font-medium text-fog hover:text-bone">By stage</summary>
+        <div className="grid pl-3">{stages.map(key => option(key))}</div>
+      </details>
+    </div>
+    <div className="order-first flex w-full min-w-0 items-center justify-between gap-1 @3xl:order-none @3xl:grid @3xl:justify-stretch @3xl:border-t @3xl:border-steel/40 @3xl:pt-3">
+      <button type="button" className={`${buttonClass} @3xl:hidden`} aria-pressed={work} onClick={() => select(waiting)}>
+        <ListChecks aria-hidden className="size-4" /> Work
+      </button>
+      {option("Connections")}{option("Jobs", "Jobs & flows")}
+    </div>
+  </div>;
+}
+
 export function FactoryView({ embedded = false, onAsk }: { embedded?: boolean; onAsk?: (prompt: string) => void }) {
   const { items, jobs, jobList, error } = useItems(8000);
   const factory = usePoll(api.factory, 15_000);
@@ -55,123 +87,165 @@ export function FactoryView({ embedded = false, onAsk }: { embedded?: boolean; o
   const [params, setParams] = useSearchParams();
   const [draft, setDraft] = useState<PlanDraft | null>(null);
   const [notice, setNotice] = useState("");
+  const [jobQuery, setJobQuery] = useState("");
+  const root = useRef<HTMLDivElement>(null);
   const details = useRef<HTMLElement>(null);
-  const map = useRef<HTMLDivElement>(null);
-  if (error || findings?.error) return <ErrorNote error={error ?? findings.error} />;
-  if (!items || !jobList || !findings?.data) return <Skeleton rows={5} />;
-  const repos = new Map(jobList.map(job => [job.repoPath, job.id]));
+  const inspector = useRef<HTMLElement>(null);
+  const previous = useRef<{ route: string; selected: string; view: string; repo: string | null } | null>(null);
+
+  // Router transitions can finish after the next animation frame. Restore focus
+  // against the committed destination, never a polling refresh or the old DOM.
+  useLayoutEffect(() => {
+    if (!root.current) return;
+    const selected = params.get("connection") ?? "";
+    const view = params.get("stage") ?? "";
+    const repo = params.get("repo");
+    const route = params.toString() + (draft ? "#plan" : "");
+    const last = previous.current;
+    if (last?.route === route) return;
+    if (!draft && selected.includes(":") && !factory.data && !factory.error) return;
+    previous.current = { route, selected, view, repo };
+    if (inspector.current) {
+      inspector.current.focus({ preventScroll: true });
+      inspector.current.parentElement?.scrollIntoView?.({ block: "nearest" });
+      return;
+    }
+    if (!last && !selected) return;
+    if (!draft && !selected && last?.selected && last.view === view && last.repo === repo) {
+      const key = last.selected;
+      const control = Array.from(details.current?.querySelectorAll<HTMLElement>("[data-factory-key]") ?? [])
+        .find(node => node.dataset.factoryKey === key);
+      if (control) { control.focus(); return; }
+    }
+    if (draft || selected || last?.route.endsWith("#plan")) details.current?.focus({ preventScroll: true });
+    root.current.scrollIntoView?.({ block: "start" });
+  });
+
+  const loadError = error ?? findings?.error;
+  if (!items || !jobList || !findings?.data) return loadError ? <ErrorNote error={loadError} /> : <Skeleton rows={5} />;
+
   const repo = jobs.get(Number(params.get("repo")))?.repoPath;
   const scope = jobList.filter(job => !repo || job.repoPath === repo);
   const inScope = new Set(scope.map(job => job.id));
   const network = factory.data && factoryNetwork(factory.data, jobs, scope);
   const selected = params.get("connection") ?? "";
-  const edge = network?.connections.get(selected);
+  const edge = network?.get(selected);
   const job = jobs.get(Number(selected));
-  const stage = stages.find(key => key === params.get("stage")) ?? waiting;
-  const available = jobList.filter(job => !job.archived);
-  const canPlan = available.length > 1 && factory.data && !factory.error;
+  const stage = params.get("stage");
+  const view: View = selected.includes(":") || stage === "Connections" ? "Connections" : selected || stage === "Jobs" ? "Jobs"
+    : stage === "Outcomes" ? "Finished" : workViews.find(key => key === stage) ?? waiting;
+  if (!jobList.length) return <p className="py-4 text-sm text-fog">No jobs yet. <Link className="text-amber hover:underline" to="/jobs">View jobs</Link></p>;
+  const entries = factoryWork(items, findings.data, jobs);
+  const local = entries.filter(entry => inScope.has(entry.jobId));
+  const group = (key: WorkView) => local.filter(entry => entry.queue === key || entry.stage === key);
+  const counts = new Map<View, number>(workViews.map(key => [key, group(key).length]));
+  counts.set("Jobs", scope.length);
+  if (network) counts.set("Connections", network.size);
+  const waitingByJob = new Map<number, number>();
+  for (const entry of group(waiting)) waitingByJob.set(entry.jobId, (waitingByJob.get(entry.jobId) ?? 0) + 1);
+  const canPlan = factory.data && !factory.error && jobList.filter(job => !job.archived).length > 1;
 
-  function focusDetails() {
-    requestAnimationFrame(() => details.current?.focus());
-  }
-  function select(key: "repo" | "stage" | "connection", value: string) {
-    setNotice("");
+  function navigate(key: View, selection = "", filter = params.get("repo"), replace = false) {
     const query = new URLSearchParams(params);
-    query.delete("connection");
-    if (key === "connection" && value.includes(":") && !value.split(":").some(id => inScope.has(Number(id)))) query.delete("repo");
-    if (value && value !== waiting) query.set(key, value); else query.delete(key);
-    setParams(query, { replace: true });
-    if (key !== "repo") focusDetails();
+    if (filter) query.set("repo", filter); else query.delete("repo");
+    if (key === waiting) query.delete("stage"); else query.set("stage", key);
+    if (selection) query.set("connection", selection); else query.delete("connection");
+    setNotice("");
+    if (query.toString() !== params.toString()) setParams(query, { replace });
+  }
+  function choose(key: string) {
+    navigate(view, key);
   }
   function plan(next: PlanDraft) {
     setDraft(next);
     setNotice("");
-    focusDetails();
   }
 
-  const entries = [
-    ...items.map(item => ({
-      stage: stageOf(item), waiting: WAITING_STATES.includes(item.state), jobId: item.root.jobId, runId: item.latest.id,
-      to: `/runs/${item.id}`, title: itemTitle(item, jobs.get(item.root.jobId)?.name), state: ITEM_STATE_LABELS[item.state],
-    })),
-    ...findings.data.map(f => ({
-      stage: "Findings", waiting: true, jobId: f.jobId, runId: f.lastRunId,
-      to: `/jobs/${f.jobId}?view=workspace`, title: f.title, state: "Finding",
-    })),
-  ];
-  const waitingByJob = new Map<number, number>();
-  for (const entry of entries) if (entry.waiting) waitingByJob.set(entry.jobId, (waitingByJob.get(entry.jobId) ?? 0) + 1);
-  const group = (key: string) => entries.filter(entry => inScope.has(entry.jobId) && (key === waiting ? entry.waiting : entry.stage === key));
-  const visible = job ? entries.filter(entry => entry.jobId === job.id) : selected ? [] : group(stage);
-  const title = edge ? `${edge.from.name} → ${edge.to.name}` : job?.name ?? (selected ? "Connection unavailable" : stage);
+  const visible = job ? entries.filter(entry => entry.jobId === job.id) : view === "Connections" || view === "Jobs" ? [] : group(view);
+  const jobCount = new Set(visible.map(entry => entry.jobId)).size;
+  const title = edge ? `${edge.from.name} → ${edge.to.name}` : job?.name ?? view;
   const jobIds = edge ? [edge.from.id, edge.to.id] : job ? [job.id] : [];
   const runIds = [...new Set(edge ? edge.evidence.flatMap(record => [record.sourceRunId, record.targetRunId]) : visible.map(entry => entry.runId))];
-  const subject = edge ? `connection from job #${edge.from.id} to job #${edge.to.id}` : job ? `job #${job.id}` : `stage “${stage}”`;
-  const crossRepo = edge && edge.from.repoPath !== edge.to.repoPath;
-  return <>
-    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-      {!embedded && <PageHeader title="Factory" meta={<Link className="hover:text-bone" to="/jobs">← Jobs</Link>} />}
-      <select disabled={!!draft} className="field min-w-0 max-w-[20rem] flex-[1_1_10rem]" aria-label="Repository" value={repo ? repos.get(repo) : ""} onChange={e => select("repo", e.target.value)}>
-        <option value="">All repositories</option>
-        {[...repos].map(([path, id]) => <option key={path} value={id}>{path}</option>)}
-      </select>
-      {canPlan && !draft && <button className="btn btn-ghost" onClick={() => plan({ from: job && !job.archived ? job.id : undefined })}>Plan a connection</button>}
-    </div>
-    <div role="group" aria-label="Factory stages" inert={!!draft} className="mb-4 flex flex-wrap gap-x-1 border-b border-steel/50 pb-2">
-      {[waiting, ...stages].map(key => <button key={key} type="button" aria-pressed={!selected && key === stage} onClick={() => select("stage", key)}
-        className="min-h-11 cursor-pointer rounded-lg px-2 text-[13px] font-medium text-fog hover:bg-channel hover:text-bone aria-pressed:bg-channel aria-pressed:text-amber">
-        {key} <span className="font-mono tabular-nums">{group(key).length}</span>
-      </button>)}
-    </div>
-    <div className="grid min-w-0 items-start gap-6 min-[1000px]:grid-cols-2">
-      <div className="min-w-0" ref={map} tabIndex={-1} inert={!!draft}>
-        {factory.error ? <><ErrorNote error={factory.error} /><button className="btn btn-ghost" onClick={() => void factory.refresh()}>Retry map</button></> :
-          !network ? <Skeleton rows={4} /> : !scope.length ? <p className="text-sm text-fog">No jobs here. <Link to="/jobs" className="text-amber">View jobs</Link></p> : <>
-            {factory.data?.truncated && <p className="text-xs text-fog">Only the most recent records are shown.</p>}
-            <FactoryNetwork network={network} selected={selected} choose={key => select("connection", key)} repo={repo} waiting={waitingByJob} />
-          </>}
+  const subject = edge ? `connection from job #${edge.from.id} to job #${edge.to.id}` : job ? `job #${job.id}` : `stage “${view}”`;
+  const actions = runIds.length > 500 ? <p className="text-sm text-fog">Select a smaller group to open it in Pi.</p> :
+    (!!runIds.length || !!jobIds.length) && <div className="flex flex-wrap items-center gap-2">
+      {onAsk && <button type="button" className="btn btn-ghost" onClick={() =>
+        onAsk(`Review the Factory ${subject}${runIds.length ? ` for run IDs ${runIds.join(", ")}` : ""}. What needs attention, and why? Recommend only.`)}>Ask Manager</button>}
+      <OpenInPi scope={runIds.length ? "activity" : "jobs"} jobIds={jobIds.length ? jobIds : undefined} runIds={runIds.length ? runIds : undefined} title={runIds.length ? `${title} · ${runIds.length} runs` : title} />
+    </div>;
+  const planButton = canPlan && <button type="button" className="btn btn-ghost" onClick={() => plan({ from: job && !job.archived ? job.id : undefined })}>Plan a connection</button>;
+  const pairs = network ? [...network.values()] : [];
+  const related = job ? pairs.filter(pair => pair.from.id === job.id || pair.to.id === job.id) : [];
+  const heading = "flex min-w-0 flex-wrap items-center justify-between gap-2";
+  const headingText = "text-lg font-semibold wrap-anywhere";
+
+  return <div ref={root} className="@container relative min-w-0 scroll-mt-4">
+    <ErrorNote error={loadError} />
+    {!embedded && <PageHeader title="Factory" meta={<Link className="hover:text-bone" to="/jobs">← Jobs</Link>} />}
+    <div className="grid min-w-0 items-start gap-4 @3xl:grid-cols-[12.5rem_minmax(0,1fr)] @3xl:gap-9">
+      <div inert={!!draft} className="min-w-0 @3xl:sticky @3xl:top-1 @3xl:max-h-[calc(100dvh-8rem)] @3xl:overflow-y-auto">
+        <FactoryNav view={view} counts={counts} jobs={jobList} repo={repo} select={key => navigate(key)} filter={id => { setJobQuery(""); navigate(view, "", id); }} />
       </div>
-      <section ref={details} tabIndex={-1} aria-label="Factory details" className="order-first min-w-0 scroll-mt-4 min-[1000px]:sticky min-[1000px]:top-2 min-[1000px]:order-last">
+      <section aria-label="Factory details" ref={details} tabIndex={-1} className="min-w-0 scroll-mt-4 outline-none">
+        {notice && <p role="status" className="mb-2 text-sm text-green">{notice}</p>}
+        {selected && !job && !selected.includes(":") && <p role="status" className="mb-3 text-sm text-fog">This job is no longer available.</p>}
         {draft ? <FactoryPlanEditor draft={draft} jobs={jobList} plans={factory.data?.plans ?? []}
-          onCancel={() => { setDraft(null); void factory.refresh(); focusDetails(); }} onSaved={(pair, removed) => {
+          onCancel={() => { setDraft(null); void factory.refresh(); }} onSaved={async (pair, removed) => {
+            await factory.refresh();
             setDraft(null);
-            select("connection", removed ? "" : pair);
+            const keepFilter = pair.split(":").some(id => inScope.has(Number(id)));
+            navigate("Connections", removed ? "" : pair, keepFilter ? params.get("repo") : null, true);
             setNotice(removed ? "Plan removed." : "Plan saved.");
-            void factory.refresh();
-          }} /> : <>
-          {notice && <p role="status" className="mb-2 text-sm text-green">{notice}</p>}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-steel/40 pb-3">
-            <h2 className="text-lg font-semibold wrap-anywhere">{title}</h2>
-            {job && <Link to={`/jobs/${job.id}`} className="text-sm text-amber hover:underline">View job</Link>}
-            {job?.flow && !job.archived && <div className="flex gap-3 text-sm text-amber">
-              <Link to={flowUrl(job.id)}>Flow</Link><Link to={`${flowUrl(job.id)}&mode=aggregate`}>Aggregate</Link>
-            </div>}
-            {edge && factory.data && !factory.error && (edge.plan || (!edge.from.archived && !edge.to.archived)) &&
-              <button className="btn btn-ghost" onClick={() => plan({ from: edge.from.id, to: edge.to.id, original: edge.plan })}>{edge.plan ? "Edit plan" : "Add plan"}</button>}
+          }} /> : job ? <>
+          <button type="button" className="mb-2 flex min-h-10 cursor-pointer items-center gap-1.5 text-[13px] text-fog hover:text-bone" onClick={() => navigate(view, "", params.get("repo"), true)}>
+            <ArrowLeft aria-hidden className="size-4" />Back to {view === "Connections" ? "connections" : "jobs"}
+          </button>
+          <div className={heading}><h2 className={headingText}>{job.name}</h2>{actions}</div>
+          {repo && job.repoPath !== repo && <p className="mt-2 text-sm text-fog">Outside filter: {repoName(job.repoPath)}</p>}
+          <div className="my-3 flex flex-wrap items-center gap-4 text-sm font-medium text-amber">
+            <Link to={`/jobs/${job.id}`}>View job</Link>
+            {job.kind === "agent" && <Link to={flowUrl(job.id)}>Flow</Link>}
+            {job.flow && <Link to={`${flowUrl(job.id)}&mode=aggregate`}>Run patterns</Link>}
+            {planButton}
           </div>
-          {job && repo && job.repoPath !== repo && <p className="mt-2 text-sm text-fog">Outside filter: {job.repoPath}</p>}
-          {crossRepo && <p className="mt-2 text-sm text-fog">This selection includes both repositories.</p>}
-          {(!!runIds.length || !!jobIds.length) && runIds.length <= 500 && <div className="mt-3 flex flex-wrap gap-2">
-            {onAsk && <button type="button" className="btn btn-ghost" onClick={() =>
-              onAsk(`Review the Factory ${subject}${runIds.length ? ` for run IDs ${runIds.join(", ")}` : ""}. What needs attention, and why? Recommend only.`)}>Ask Manager</button>}
-            <OpenInPi scope={runIds.length ? "activity" : "jobs"} jobIds={jobIds.length ? jobIds : undefined} runIds={runIds.length ? runIds : undefined} title={runIds.length ? `${title} · ${runIds.length} runs` : title} />
-          </div>}
-          {runIds.length > 500 && <p className="py-2 text-sm text-fog">Select a job or stage with up to 500 runs.</p>}
-          {edge ? <Evidence edge={edge} /> : selected && !job ? <button className="btn btn-ghost mt-3" onClick={() => select("connection", "")}>Back to stages</button> : <>
-            {!visible.length ? <p className="py-4 text-sm text-fog">{!job && stage === waiting ? "Nothing needs your attention." : "No items here."}</p> :
-              <ul className="max-h-[35vh] divide-y divide-steel/40 overflow-auto min-[1000px]:max-h-[48vh]">{visible.map((entry, index) => <li key={`${entry.to}:${index}`}>
-                <Link to={entry.to} className="block py-3 text-sm font-semibold wrap-anywhere hover:text-amber">{entry.title}
-                  <span className="mt-0.5 block text-xs font-normal text-fog">#{entry.runId} · {entry.state}{!job && ` · ${jobs.get(entry.jobId)?.name}`}</span>
-                </Link>
-              </li>)}</ul>}
-            <p className="mt-2 text-xs text-fog">Latest 100 items, older pending work and open findings.</p>
-          </>}
-          {selected && <button className="btn btn-ghost mt-2 min-[1000px]:hidden" onClick={() => {
-            const active = map.current?.querySelector<HTMLButtonElement>("button[aria-pressed=true]");
-            (active ?? map.current)?.focus();
-          }}>Back to map</button>}
+          {!!related.length && <details className="my-4 border-y border-steel/40 py-2">
+            <summary className="cursor-pointer py-1.5 text-sm font-semibold">Connections{repo && " in this filter"} ({related.length})</summary>
+            {related.map(pair => <button key={pair.key} type="button" className="block min-h-10 w-full cursor-pointer text-left text-sm hover:text-amber" onClick={() => navigate("Connections", pair.key)}>
+              {pair.from.id === job.id ? `To ${pair.to.name}` : `From ${pair.from.name}`} <span className="text-fog">· {records(pair)}</span>
+            </button>)}
+          </details>}
+          <FactoryWork entries={visible} jobs={jobs} empty="No recent work for this job." />
+        </> : view === "Connections" ? <>
+          <div className={heading}><h2 className={headingText}>Job connections</h2>{planButton}</div>
+          {factory.error ? <><ErrorNote error={factory.error} /><button className="btn btn-ghost" onClick={() => void factory.refresh()}>Retry map</button></> : !network ? <Skeleton /> : !network.size ?
+            <p className="py-4 text-sm text-fog">No connections recorded or planned for these jobs.</p> : <>
+              <ConnectionSummary connections={pairs} />
+              {factory.data?.truncated && <p className="mb-3 text-sm text-amber">Only the most recent records are shown.</p>}
+              {selected && !edge && <p role="status" className="my-3 text-sm text-fog">This connection is no longer in the sample.</p>}
+              <FactoryNetwork connections={pairs} selected={selected} choose={choose} repo={repo}>
+                {edge && <section ref={inspector} tabIndex={-1} aria-label="Connection details" className="scroll-mt-3 px-2 py-3 outline-none">
+                  <div className={heading}><h3 className="font-semibold wrap-anywhere">{title}</h3>
+                    {(edge.plan || (!edge.from.archived && !edge.to.archived)) && <button type="button" className="btn btn-ghost" onClick={() => plan({ from: edge.from.id, to: edge.to.id, original: edge.plan })}>{edge.plan ? "Edit plan" : "Add plan"}</button>}
+                  </div>
+                  {edge.from.repoPath !== edge.to.repoPath && <p className="mt-1 text-sm text-fog">This selection includes both repositories.</p>}
+                  <Evidence edge={edge} />{actions}
+                </section>}
+              </FactoryNetwork>
+            </>}
+        </> : view === "Jobs" ? <>
+          <h2 className={`${headingText} sr-only @3xl:not-sr-only`}>Jobs &amp; flows</h2>
+          <FactoryJobs jobs={scope} waiting={waitingByJob} choose={choose} query={jobQuery} setQuery={setJobQuery} />
+        </> : <>
+          <div className={heading}>
+            <h2 className="text-sm font-medium text-fog @max-[20rem]:sr-only @3xl:text-lg @3xl:font-semibold @3xl:text-bone">
+              <span className="sr-only">{view}: </span>{visible.length} {view === waiting && <span className="hidden @sm:inline">Inbox </span>}{visible.length === 1 ? "item" : "items"}
+              {jobCount > 1 && <span className="hidden @lg:inline"> across {jobCount} jobs</span>}
+            </h2>
+            {actions}
+          </div>
+          <FactoryWork entries={visible} jobs={jobs} empty={view === waiting ? "Nothing needs your attention." : "No items here."} />
         </>}
       </section>
     </div>
-  </>;
+  </div>;
 }

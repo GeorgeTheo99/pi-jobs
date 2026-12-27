@@ -249,10 +249,12 @@ read its configuration and see recent tasks. **History** shows prior tasks and P
 
 ## Job flows
 
-**Jobs → an agent job → Flow** shows the job’s preferred approach. Choose **Create flow**,
-start blank or use the repair loop, then select a step to change its name, instruction and paths.
-For a branch, describe when to take each path. Choose an earlier destination to loop back.
-Give each loop a way out. Preview the guidance and save when ready. Clearing a flow keeps past runs.
+**Jobs → an agent job → Flow** shows the job settings and the agent’s written instructions,
+even without a diagram. **Create flow** starts a draft. Start blank or use the repair loop,
+then select a step to edit its name, instruction and paths. On a phone, use the step picker
+or **Show chart**. **Add path** creates another route; **Insert step here** adds a step
+along an existing route. Give each branch a condition and each loop a way out. Preview the
+guidance and save when ready. Clearing a flow keeps past runs.
 
 The written instructions are still the brief. The runner sends the flow as extra guidance
 for agent work, including follow-ups. The agent can skip, repeat or take a different path.
@@ -261,35 +263,48 @@ approvals or release rules. Commands, read-only questions, proposals and release
 receive the flow. The runner takes a snapshot when work starts, so edits can affect queued
 work but cannot rewrite a run already under way.
 
-Switch **Intended flow** to a run to inspect the agent's account against its own snapshot.
-Dashed arrows mark reported detours. Select one and choose **Add to draft** to consider a
-new path on the current flow. You supply the conditions. No agent note becomes instructions.
-Recorded run and check results are separate. Missing or unusable paths stay unknown.
+- **Guide** shows each step once. Follow a branch condition or select **Return to** or
+  **Go to** to jump to a step that’s already on the chart.
+- **Single run** shows the reported visits in order, including repeats. Expand a visit
+  to compare it with the guide saved for that run. The agent’s account is separate from
+  the recorded run and check results. Missing or unusable paths stay unknown.
+- **Run patterns** counts successful and failed work using the current guide among the
+  latest 100 runs. Active, canceled and timed-out attempts do not contribute. Each branch
+  percentage is its reported transitions divided by visits to the source step, including
+  repeats and visits where the agent stopped.
 
-**Aggregate** counts successful and failed work using the current flow among the latest 100 runs.
-Active, canceled and timed-out attempts do not contribute to totals.
-It counts every visit, including repeats. A branch percentage is its reported transitions
-divided by visits to the source step, including visits where the agent stopped.
-The Inbox, Activity and linked Pi sessions open the corresponding flow when available.
-**Job Manager → Factory** (also under **Jobs → Factory overview**) maps connections
-between jobs. Jobs without connections are selectable too. No job flow is required.
-Choose a job, arrow or stage to inspect its work. **Ask Manager** drafts a question
-without sending it. **Open in Pi** previews a briefing for the same selection.
-Filtering by repository keeps the other end of a connection visible.
+**Add to guide draft** lets you consider a reported detour on the current flow. You supply
+the conditions. No agent note becomes instructions. The Inbox, Activity and linked Pi sessions
+open the corresponding flow when available.
 
-- **Recorded** (solid): a watch item references an earlier failed or timed-out run
+### Factory
+
+**Job Manager → Factory** (also **Jobs → Factory overview**) opens on work waiting for you.
+The Inbox remains the queue for individual decisions. Factory groups work across jobs by
+what needs attention, starting with failed releases. The status lists don’t overlap:
+**Waiting for you**, **In progress**, **Partly released** and **Finished**. Use **By stage**
+to see work at a particular stage across statuses. On phones, use the work list selector.
+
+**Jobs & flows** finds jobs by name, ID or repository, including paused jobs and jobs
+without connections. Select a job for its work, or open an agent’s instructions or flow.
+**Connections** shows which jobs referred to other jobs’ work. Read each row from the source
+job to the related job and expand the connection to see the records. Filtering by repository
+keeps the other endpoint visible. **Ask Manager** drafts a question without sending it.
+**Open in Pi** previews a briefing for the same selection.
+
+- **Recorded**: a watch item references an earlier failed or timed-out run
   with matching numeric `job`, `item` and `run` IDs, or a finding was linked to work
   in another job. A reference isn't proof of causality or a successful fix. The
   reverse direction needs a later report or verification of the same finding after
   an unambiguous linked item's completed release or recorded Pi resolution. A due
-  date alone doesn't count. Select an arrow for the underlying records.
-- **Planned** (dashed): **Plan a connection** saves a label between two jobs.
-  A route with both evidence and a plan uses one solid arrow and shows both.
+  date alone doesn't count.
+- **Planned**: **Plan a connection** saves a label between two jobs.
+  A route with both evidence and a plan shows both on the same row.
   Editing or removing a plan never changes the records, the jobs, their prompts,
   schedules or approvals. Plans are stored separately from job exports; deleting
   either job removes its plans.
-- **Stages** filter the latest 100 items, older pending work and open findings by
-  current state. Multiple phases of one item are not cross-job transfers.
+- **Work** includes the latest 100 items, older pending work and open findings.
+  Multiple phases of one item are not cross-job transfers.
 
 `GET /api/factory` returns plans and sampled evidence IDs, not report or watch
 payloads. It checks up to 500 recent watch roots (8 MiB payload budget), 500 recent

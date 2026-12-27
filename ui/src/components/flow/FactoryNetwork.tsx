@@ -1,68 +1,96 @@
+import { ArrowRight, ChevronDown, ChevronRight, Search } from "lucide-react";
+import type { ReactNode } from "react";
+import { Link } from "react-router-dom";
 import type { Job } from "@/lib/api";
-import type { Connection, factoryNetwork } from "@/lib/factory";
-import { repoName } from "@/lib/format";
+import { records, type Connection } from "@/lib/factory";
+import { flowUrl, repoName } from "@/lib/format";
 
-function Arrow({ back, planned }: { back: boolean; planned: boolean }) {
-  return <svg aria-hidden className={`h-3 w-full ${back ? "rotate-180" : ""}`}>
-    <line x1="0" x2="100%" y1="6" y2="6" stroke="currentColor" strokeWidth="1.5" strokeDasharray={planned ? "5 4" : undefined} />
-    <svg viewBox="0 0 9 12" preserveAspectRatio="xMaxYMid meet"><path d="M1 1 L8 6 L1 11" fill="none" stroke="currentColor" strokeWidth="2" /></svg>
-  </svg>;
+function JobName({ job, repo }: { job: Job; repo?: string }) {
+  return <span className="grid min-w-0 gap-0.5 text-left wrap-anywhere">
+    <span className="font-semibold">{job.name}</span>{" "}
+    {(repo !== job.repoPath || job.archived || !job.enabled) && <span className="text-xs font-normal text-fog">
+      {[repo && repo !== job.repoPath && "Outside filter", repo !== job.repoPath && repoName(job.repoPath), job.archived ? "Archived" : !job.enabled && "Paused"].filter(Boolean).join(" · ")}
+    </span>}
+  </span>;
 }
 
-export function FactoryNetwork({ network, selected, choose, repo, waiting }: {
-  network: ReturnType<typeof factoryNetwork>;
+export function ConnectionSummary({ connections }: { connections: Connection[] }) {
+  const target = connections[0]?.to;
+  const sharedWatch = target && connections.every(edge => edge.to.id === target.id && edge.evidence.length && edge.evidence.every(e => e.kind === "reference"));
+  const hasPlans = connections.some(edge => edge.plan);
+  return <p className="my-3 max-w-[70ch] text-sm wrap-anywhere text-fog">
+    {sharedWatch ? <><strong className="font-medium text-bone">{target.name}</strong> referenced failures from {connections.length === 1 ? connections[0].from.name : `${connections.length} jobs`}.</>
+      : connections.some(edge => edge.evidence.length) && "Arrows point from the original job to the job that referenced its work."}
+    {hasPlans && " Plans describe intent only. They don’t start jobs."}
+  </p>;
+}
+
+/** Read every pair in the same direction, including a cycle or many sources with one target. */
+export function FactoryNetwork({ connections, selected, choose, repo, children }: {
+  connections: Connection[];
   selected: string;
   choose: (key: string) => void;
   repo?: string;
-  waiting: Map<number, number>;
+  children?: ReactNode;
 }) {
-  function node(job: Job, standalone = false) {
-    const key = String(job.id);
-    const count = waiting.get(job.id);
-    return <button type="button" key={key} onClick={() => choose(key)} aria-pressed={selected === key}
-      className={`flex min-h-11 min-w-0 cursor-pointer flex-wrap items-center justify-between gap-x-2 px-3 py-2 text-left text-sm font-semibold wrap-anywhere hover:bg-channel aria-pressed:bg-channel aria-pressed:text-amber ${standalone ? "w-full" : "rounded-lg border border-steel/80 bg-inkwell aria-pressed:border-amber"}`}>
-      <span>{job.name}{(job.archived || !job.enabled) && <span className="text-xs font-normal text-fog"> · {job.archived ? "Archived" : "Paused"}</span>}
-        {repo && repo !== job.repoPath && <span className="block text-xs font-normal text-fog">Outside filter · {repoName(job.repoPath)}</span>}
-      </span>
-      {count && <span className="text-xs font-medium text-amber tabular-nums">{count} waiting</span>}
+  function jobLink(job: Job) {
+    return <button type="button" data-factory-key={job.id} onClick={() => choose(String(job.id))}
+      className="flex min-h-11 min-w-0 cursor-pointer items-center rounded-md px-2 py-1 text-sm hover:bg-channel hover:text-amber">
+      <JobName job={job} repo={repo} />
     </button>;
   }
-  function arrow(edge: Connection, hub: Job) {
-    const n = edge.evidence.length;
-    const back = edge.to.id === hub.id;
-    const kinds = new Set(edge.evidence.map(record => record.kind));
-    const noun = kinds.size === 1 ? { reference: "reference", finding: "link", verified: "verification", reported: "repeat" }[edge.evidence[0].kind] : "record";
-    const records = n ? `${n} ${noun}${n === 1 ? "" : "s"}` : "";
-    const planned = edge.plan ? `Planned: ${edge.plan.label}` : "";
-    return <button key={edge.key} type="button" aria-pressed={selected === edge.key} onClick={() => choose(edge.key)}
-      aria-label={`${edge.from.name} to ${edge.to.name}, ${[records, planned].filter(Boolean).join(", ")}`}
-      className="flex min-h-11 w-full min-w-0 cursor-pointer flex-col justify-center rounded px-1 py-1.5 text-xs font-medium wrap-anywhere text-fog hover:bg-channel hover:text-bone aria-pressed:bg-channel aria-pressed:text-amber">
-      <span className="w-full">{edge.plan?.label ?? records}</span>
-      <span aria-hidden className="relative w-full before:absolute before:bottom-1/2 before:-left-1 before:h-[40rem] before:border-l before:border-fog">
-        <Arrow back={back} planned={!n} />
-      </span>
-      {edge.plan && !!n && <span className="w-full">Planned · {records}</span>}
-    </button>;
-  }
-  return <div role="group" aria-label="Factory map">
-    {!!network.groups.length && <div className="flex flex-wrap gap-x-4 py-2 text-xs text-fog">
-      {['Recorded', 'Planned'].map(type => <span className="inline-flex items-center gap-1.5" key={type}>
-        <span className="w-7"><Arrow back={false} planned={type === 'Planned'} /></span>{type}
-      </span>)}
-    </div>}
-    {network.groups.map(group => <div key={group[0].hub.id} className="space-y-4 border-b border-steel/50 py-4">
-      {group.map(({ hub, branches }) => <div key={hub.id}>
-        {node(hub)}
-        {branches.map(({ job, edges }) => <div key={job.id} className="relative ml-4 grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] items-center overflow-clip pt-2 [&_button:focus-visible]:-outline-offset-2">
-          <span aria-hidden className="absolute inset-y-0 left-0 border-l border-fog [div:last-child>&]:hidden" />
-          <div>{edges.map(edge => arrow(edge, hub))}</div>
-          {node(job)}
-        </div>)}
-      </div>)}
-    </div>)}
-    {!!network.standalone.length && <>
-      <h2 className="section-label mt-5 mb-2">{network.groups.length ? "Other jobs" : "Jobs"}</h2>
-      <div className="divide-y divide-steel/40">{network.standalone.map(job => node(job, true))}</div>
-    </>}
+  const columns = "grid min-w-0 grid-cols-[minmax(0,1fr)_1.5rem_minmax(0,1fr)] items-center @lg/map:grid-cols-[minmax(0,1fr)_minmax(10rem,0.86fr)_minmax(0,1fr)] @lg/map:gap-x-4";
+  return <div role="group" aria-label="Factory map" className="@container/map">
+    <div className={`${columns} hidden border-b border-steel/50 px-1 py-2 text-xs font-medium text-fog @lg/map:grid`}>
+      <span className="pl-2">From</span><span className="text-center">Connection</span><span className="pl-2">To</span>
+    </div>
+    {connections.map(edge => {
+      const label = records(edge);
+      const open = selected === edge.key;
+      const planned = edge.evidence.length === 0;
+      return <div key={edge.key} className="border-b border-steel/40 py-1">
+        <div className={`${columns} rounded-lg p-1 ${open ? "bg-channel" : ""}`}>
+          {jobLink(edge.from)}
+          <ArrowRight aria-hidden className="size-4 justify-self-center text-fog @lg/map:hidden" />
+          {jobLink(edge.to)}
+          <button type="button" data-factory-key={edge.key} aria-expanded={open} aria-label={`${edge.from.name} to ${edge.to.name}, ${label}${edge.plan ? `: ${edge.plan.label}` : ""}`}
+            className={`group col-span-full row-start-2 flex min-h-11 min-w-0 cursor-pointer items-center justify-center gap-3 rounded-md px-2 py-1.5 text-xs font-medium hover:bg-inkwell hover:text-amber @lg/map:col-start-2 @lg/map:col-end-3 @lg/map:row-start-1 @lg/map:flex-col @lg/map:justify-center @lg/map:gap-1 ${open ? "text-amber" : "text-bone"}`}
+            onClick={() => choose(open ? "" : edge.key)}>
+            <span className="flex min-w-0 items-center gap-1.5 wrap-anywhere">{label}<ChevronDown aria-hidden className={`size-3.5 shrink-0 ${open ? "rotate-180" : ""}`} /></span>
+            <span aria-hidden className="hidden w-full items-center text-fog group-hover:text-amber @lg/map:flex">
+              <span className={`flex-1 border-t ${planned ? "border-dashed" : ""}`} /><ArrowRight className="-ml-1.5 size-4" />
+            </span>
+            {edge.plan && <span className="min-w-0 wrap-anywhere text-fog">{!planned && "Planned: "}{edge.plan.label}</span>}
+          </button>
+        </div>
+        {open && children}
+      </div>;
+    })}
+  </div>;
+}
+
+export function FactoryJobs({ jobs, waiting, choose, query, setQuery }: {
+  jobs: Job[]; waiting: Map<number, number>; choose: (key: string) => void;
+  query: string; setQuery: (query: string) => void;
+}) {
+  const matches = jobs.filter(job => `${job.name} ${repoName(job.repoPath)} #${job.id}`.toLowerCase().includes(query.trim().toLowerCase()));
+  return <div className="@container/jobs">
+    <label className="relative my-3 block max-w-md">
+      <Search aria-hidden className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-fog" />
+      <input type="search" className="field pl-9" placeholder="Find a job" aria-label="Find a job" value={query} onChange={e => setQuery(e.target.value)} />
+    </label>
+    {!matches.length && <p className="py-3 text-sm text-fog">No matching jobs.</p>}
+    <ul className="divide-y divide-steel/40">
+      {matches.map(job => <li key={job.id} className="flex min-w-0 items-center gap-2 py-1 text-sm">
+        <button type="button" data-factory-key={job.id} onClick={() => choose(String(job.id))} className="flex min-h-12 min-w-0 flex-1 cursor-pointer flex-wrap items-center justify-between gap-x-3 rounded-md px-1.5 py-1 hover:bg-inkwell hover:text-amber">
+          <JobName job={job} />
+          {waiting.has(job.id) && <span className="text-xs text-amber tabular-nums">{waiting.get(job.id)} waiting</span>}
+        </button>
+        {job.kind === "agent" ? <Link to={flowUrl(job.id)}
+          className="flex min-h-11 max-w-[42%] shrink-0 items-center justify-end gap-1 text-right text-[13px] font-medium text-fog hover:text-amber @lg/jobs:w-40">
+          {job.flow ? `Flow · ${job.flow.steps.length} ${job.flow.steps.length === 1 ? "step" : "steps"}` : "Instructions"} <span className="sr-only">for {job.name}</span><ChevronRight aria-hidden className="size-3.5 shrink-0" />
+        </Link> : <span className="pr-4 text-right text-[13px] text-fog @lg/jobs:w-40">Command</span>}
+      </li>)}
+    </ul>
   </div>;
 }

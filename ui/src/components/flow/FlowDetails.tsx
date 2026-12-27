@@ -1,81 +1,87 @@
-import { CornerDownRight } from "lucide-react";
-import { useState } from "react";
-import { FLOW_LIMITS, type FlowReport, type JobFlow } from "../../../../shared/job-flow";
+import { ChevronDown, CornerUpLeft } from "lucide-react";
+import { useRef, useState } from "react";
+import type { FlowReport, JobFlow } from "../../../../shared/job-flow";
 import type { FlowUsage } from "../../../../shared/flow-usage";
-import { FlowChart } from "./FlowChart";
+import { AddDetour, FlowChart, type AddPath } from "./FlowChart";
 
-/** The picture and text share a selection. Every branch, including off-plan
- * detours and self-loops, can be inspected without pointing at a connector. */
+/** A reported path is ordered by visits, not step IDs. In particular the second
+ * visit to a step may have an entirely different next step from the first. */
+function RunPath({ flow, report, add }: { flow: JobFlow; report: FlowReport; add?: AddPath }) {
+  const steps = new Map(flow.steps.map(step => [step.id, step]));
+  const seen = new Map<string, number>();
+  const visits = report.path.map((id, index) => {
+    const step = steps.get(id)!;
+    const next = steps.get(report.path[index + 1]);
+    const visit = (seen.get(id) ?? 0) + 1;
+    seen.set(id, visit);
+    const detour = !!next && !step.next.some(path => path.to === next.id);
+    return { step, next, visit, detour, early: !next && step.next.length > 0, late: !index && step !== flow.steps[0] };
+  });
+  const change = visits.findIndex(v => v.late || v.early || v.detour);
+  const [selected, select] = useState(Math.max(0, change));
+  const firstChange = useRef<HTMLButtonElement>(null);
+  return <div className="grid min-w-0 gap-3">
+    <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+      <h3 className="text-base font-semibold">Agent-reported path</h3>
+      <span className="text-[13px] text-fog">{visits.length} {visits.length === 1 ? "visit" : "visits"} · {change < 0 ? "No detours reported" :
+        <button type="button" className="cursor-pointer font-medium text-coral underline-offset-4 hover:underline" onClick={() => {
+          select(change);
+          firstChange.current?.focus({ preventScroll: true });
+          firstChange.current?.scrollIntoView?.({ block: "start" });
+        }}>First difference at visit {change + 1}</button>}
+      </span>
+    </div>
+    {report.note && <p className="max-w-[70ch] text-sm leading-relaxed wrap-anywhere whitespace-pre-wrap text-fog">{report.note}</p>}
+    <ol className="grid min-w-0 max-w-3xl">
+      {visits.map(({ step, visit, next, detour, early, late }, i) => {
+        const active = selected === i;
+        return <li key={i} className="relative min-w-0 pb-2">
+          {next && <span aria-hidden className={`absolute top-8 bottom-0 left-4 border-l ${detour ? "border-dashed border-coral" : "border-steel"}`} />}
+          <button ref={i === change ? firstChange : undefined} type="button" aria-expanded={active}
+            aria-label={`Visit ${i + 1}: ${step.label}${visit > 1 ? `, time ${visit} at this step` : ""}`} onClick={() => select(active ? -1 : i)}
+            className="group relative flex min-h-11 w-full cursor-pointer scroll-mt-4 items-center gap-3 rounded-lg py-1 pr-2 text-left text-sm hover:bg-inkwell aria-expanded:text-amber">
+            <span className="grid size-8 shrink-0 place-items-center rounded-full border border-steel bg-midnight text-xs tabular-nums group-aria-expanded:border-amber">{i + 1}</span>
+            <span className="min-w-0 flex-1 font-semibold wrap-anywhere">{step.label}
+              {visit > 1 && <span className="ml-2 inline-flex items-center gap-1 text-xs font-medium text-fog"><CornerUpLeft aria-hidden className="size-3" />Visit {visit}</span>}
+            </span>
+            <ChevronDown aria-hidden className="size-4 shrink-0 text-fog group-aria-expanded:rotate-180" />
+          </button>
+          {late && <p className="ml-11 text-[13px] wrap-anywhere text-coral">Started here instead of {flow.steps[0].label}.</p>}
+          {active && <div className="mt-1 mb-2 ml-11 grid gap-2 text-[13px] wrap-anywhere">
+            {step.instruction && <p className="leading-relaxed whitespace-pre-wrap">{step.instruction}</p>}
+            <div className="rounded-lg bg-inkwell px-3 py-2 text-fog">
+              <p className="font-semibold text-bone">{step.next.length ? "Next in the guide" : "End of the guide"}</p>
+              {step.next.map(({ to, when }) => <p key={to} className="mt-1">
+                {when && `If ${when} → `}<span className={next?.id === to ? "text-bone" : ""}>{steps.get(to)?.label}</span>
+              </p>)}
+            </div>
+          </div>}
+          {detour && next && <div className="ml-11 flex flex-wrap items-center gap-2 text-[13px] text-coral">
+            <p className="wrap-anywhere">Reported detour → {next.label}</p>
+            <AddDetour step={step} to={next} add={add} />
+          </div>}
+          {early && <p className="ml-11 text-[13px] text-coral">The reported path ended before the next step.</p>}
+        </li>;
+      })}
+    </ol>
+  </div>;
+}
+
 export function FlowDetails({ flow, usage, report, onSelect, onAddPath }: {
   flow: JobFlow; usage?: FlowUsage; report?: FlowReport; onSelect?: (id: string) => void;
-  onAddPath?: (from: string, to: string) => void;
+  onAddPath?: AddPath;
 }) {
-  const firstDetour = usage?.steps.find((s) => s.paths.some((path) => path.detour));
-  const firstDeparture = firstDetour ?? usage?.steps.find((s, i) =>
-    (i !== 0 && s.starts > 0) || (s.ends > 0 && flow.steps[i].next.length > 0));
+  const departure = usage?.steps.find((step, i) => step.paths.some(path => path.detour)
+    || (i !== 0 && step.starts > 0) || (step.ends > 0 && flow.steps[i].next.length > 0));
   const [selected, setSelected] = useState<string>();
-  const focusId = selected ?? firstDeparture?.id;
-  const select = (id: string) => { setSelected(id); onSelect?.(id); };
-  const step = flow.steps.find((s) => s.id === focusId) ?? flow.steps[0];
-  const index = flow.steps.indexOf(step);
-  const stats = usage?.steps[index];
-  const label = (id: string) => flow.steps.find((s) => s.id === id)?.label;
-  const paths = stats?.paths ?? step.next.map(({ to }) => ({ to, count: 0, detour: false }));
-  return (
-    <div className="@container grid min-w-0 gap-4">
-      {report && <div className="grid min-w-0 gap-1.5">
-        <h3 className="section-label">Agent-reported path</h3>
-        <ol className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-[13px]">
-          {report.path.map((id, i) => <li key={i} className="min-w-0">
-            {i > 0 && <span aria-hidden className="mr-2 text-fog">→</span>}
-            <button type="button" onClick={() => select(id)} className="cursor-pointer py-1 text-left font-semibold wrap-anywhere hover:underline aria-pressed:text-amber" aria-pressed={id === step.id}>{label(id)}</button>
-          </li>)}
-        </ol>
-        {report.note && <p className="max-w-[70ch] text-sm leading-relaxed wrap-anywhere whitespace-pre-wrap text-fog">{report.note}</p>}
-      </div>}
-      <div className="grid min-w-0 items-start gap-5 @2xl:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
-        <div className="grid min-w-0 gap-2">
-          <FlowChart flow={flow} selected={step.id} onSelect={select} usage={usage} aggregate={!!usage && !report} />
-          {usage && <p className="flex flex-wrap items-center gap-1.5 text-xs text-fog">
-            × visits{!report && " · % of visits taking this path"}
-            {firstDetour && <><span className="ml-1 inline-block w-6 border-t border-dashed border-amber" />Detour</>}
-          </p>}
-        </div>
-        <div className="grid min-w-0 gap-3 py-1 text-sm" aria-live="polite">
-          <div className="grid gap-1.5">
-            <p className="section-label">Step {index + 1} of {flow.steps.length}{index === 0 && " · Start"}{step.next.length === 0 && " · End"}</p>
-            <h3 className="text-lg leading-tight font-semibold wrap-anywhere">{step.label}</h3>
-            {step.instruction && <p className="leading-relaxed wrap-anywhere text-bone/90">{step.instruction}</p>}
-          </div>
-          {usage && stats && <p className="text-[13px] text-fog">
-            {stats.visits} {stats.visits === 1 ? "visit" : "visits"}
-            {!report && ` across ${stats.runs} of ${usage.reported} reported runs`}
-            {index > 0 && stats.starts > 0 && ` · ${stats.starts} started here instead`}
-            {stats.ends > 0 && ` · ${stats.ends} ended here${step.next.length ? " before the next step" : ""}`}
-          </p>}
-          {paths.length > 0 && <div>
-            <h4 className="section-label mb-1">Next steps</h4>
-            {paths.map(({ to, count, detour }) => {
-              const when = step.next.find((edge) => edge.to === to)?.when;
-              return <div key={to} className="border-t border-steel/45">
-                <button type="button" className="flex min-h-11 w-full cursor-pointer items-center gap-2 py-2.5 text-left hover:text-amber" onClick={() => select(to)}>
-                  <span className="grid min-w-0 flex-1 gap-0.5 wrap-anywhere">
-                    {detour ? <span className="text-xs text-amber">Reported detour</span> : when && <span className="text-[13px] text-fog">If {when}</span>}
-                    <span className="flex items-center gap-2 font-medium"><CornerDownRight aria-hidden className="size-4 shrink-0 text-fog" />{label(to)}</span>
-                  </span>
-                  {stats && <span className="text-xs tabular-nums text-fog">
-                    {report || stats.visits === 0 ? `×${count}` : `${count} of ${stats.visits} · ${Math.round(count * 100 / stats.visits)}%`}
-                  </span>}
-                </button>
-                {detour && onAddPath && step.next.length > 0 && step.next.length < FLOW_LIMITS.branches && (
-                  <button type="button" className="btn btn-ghost btn-sm mb-3" onClick={() => onAddPath(step.id, to)}
-                    aria-label={`Add path to ${label(to)} to draft`}>Add to draft</button>
-                )}
-              </div>;
-            })}
-          </div>}
-        </div>
-      </div>
-    </div>
-  );
+  const focus = flow.steps.find(step => step.id === selected)?.id ?? departure?.id ?? flow.steps[0].id;
+  const chart = <FlowChart flow={flow} selected={focus} onSelect={id => { setSelected(id); onSelect?.(id); }} usage={usage} onAddPath={onAddPath} />;
+  if (!report) return chart;
+  return <>
+    <RunPath flow={flow} report={report} add={onAddPath} />
+    <details className="border-t border-steel/40 pt-2 text-[13px]">
+      <summary className="cursor-pointer py-2 font-semibold hover:text-amber">Full guide used by this run</summary>
+      {chart}
+    </details>
+  </>;
 }

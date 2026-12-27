@@ -1,0 +1,98 @@
+/* A split responds to its own available space, including inside another branch.
+   The connector lengths follow the text; no SVG coordinates or clipped labels. */
+.guide-node {
+  max-width: 26rem;
+  margin-inline: auto;
+  scroll-margin-block: 5rem;
+}
+.guide-branches {
+  container: branch / inline-size;
+  --wire: 1px solid var(--color-steel);
+}
+.guide-label {
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  padding: 5px 0;
+  font-size: 0.8125rem;
+  text-align: center;
+}
+.guide-paths:not([data-count="1"]) {
+  position: relative;
+  max-width: 28rem;
+  margin-inline: auto;
+  padding-top: 1rem;
+  &::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 50%;
+    height: 1rem;
+    border-left: var(--wire);
+  }
+  & > .guide-path {
+    position: relative;
+    min-width: 0;
+    padding: 0 0 0.5rem min(1.25rem, 5cqw);
+    &::before, &::after {
+      content: "";
+      position: absolute;
+      left: 0;
+    }
+    &::before {
+      top: 0;
+      bottom: 0;
+      border-left: var(--wire);
+    }
+    &:first-child::before {
+      right: 50%;
+      border-top: var(--wire);
+      border-top-left-radius: 0.5rem;
+    }
+    &:last-child::before {
+      bottom: auto;
+      height: 1rem;
+    }
+    &::after {
+      top: 1rem;
+      width: min(0.875rem, 3cqw);
+      border-top: var(--wire);
+    }
+    & > .guide-label {
+      min-height: 2rem;
+      text-align: left;
+      justify-items: start;
+    }
+  }
+}
+@container branch (width >= 43rem) {
+  .guide-paths:is([data-count="2"], [data-count="3"]) {
+    max-width: none;
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    & > .guide-path {
+      padding: 0.75rem 0.5rem 0;
+      &::before {
+        inset: 0 0 auto;
+        height: 0;
+        border: none;
+        border-top: var(--wire);
+        border-radius: 0;
+      }
+      &:first-child::before { left: 50%; right: 0; border-radius: 0; }
+      &:last-child::before { right: 50%; }
+      &::after {
+        top: 0;
+        left: 50%;
+        height: 0.75rem;
+        border: none;
+        border-left: var(--wire);
+      }
+      & > .guide-label {
+        justify-items: center;
+        text-align: center;
+      }
+    }
+  }
+}

@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.47.1",
+  "version": "0.48.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Job Manager now shows whether Inbox reviews are on demand or automatic. See what the optional heartbeat does and how often it uses Pi before turning it on. Starter questions sit beside the message box, and long conversations scroll without blank page space."
+    "releaseNotes": "Factory opens on work waiting for you, grouped by the decision needed. Explore job connections and inspect the records behind each link. Compare a job’s guide with individual runs and run patterns, see where agents took detours, and edit branches on mobile."
   },
   "private": true,
   "license": "Apache-2.0",

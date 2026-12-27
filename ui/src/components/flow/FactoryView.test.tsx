@@ -18,9 +18,9 @@ const data: FactoryMap = {
   truncated: false,
 };
 
-function show(map = data) {
+function show(map = data, items: Awaited<ReturnType<typeof api.items>> = []) {
   vi.spyOn(api, "jobs").mockResolvedValue(jobs);
-  vi.spyOn(api, "items").mockResolvedValue([]);
+  vi.spyOn(api, "items").mockResolvedValue(items);
   const load = vi.spyOn(api, "factory").mockResolvedValue(map);
   const save = vi.spyOn(api, "saveFactoryPlan").mockImplementation(async ({ from, to, label }) => {
     const plans = map.plans.filter(plan => from !== plan.from || to !== plan.to);
@@ -39,15 +39,75 @@ const click = (name: string | RegExp) => fireEvent.click(button(name));
 const details = () => within(screen.getByRole("region", { name: "Factory details" }));
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
-test("a branching cycle draws each directed route once; disconnected jobs stay available", () => {
+test("one status per item; stages and repository filters scope the view and both Pi actions", async () => {
+  const sample = [
+    ["running", "change", 1], ["failed", "change", 1], ["failed", "release", 2],
+    ["decision", "propose", 2], ["partial", "release", 1], ["closed", "change", 3],
+  ].map(([state, mode, jobId], index) => {
+    const id = index + 10;
+    return { id, state, latestWorkId: id, runs: [{ id, jobId, mode, payload: JSON.stringify({ title: `Issue ${id}` }) }] };
+  }) as Awaited<ReturnType<typeof api.items>>;
+  const { ask } = show(data, sample);
+  await screen.findByText("Investigate failures");
+  expect(screen.queryByRole("group", { name: "Factory map" })).toBeNull();
+  expect(details().getAllByRole("link").map(link => link.getAttribute("href"))).toEqual(["/runs/12", "/runs/11", "/runs/13"]);
+  expect(button(/In progress.*1/)).toBeTruthy();
+  expect(button(/Partly released.*1/)).toBeTruthy();
+  expect(button(/Finished.*1/)).toBeTruthy();
+  fireEvent.click(screen.getByText("By stage"));
+  click(/^Release.*2/);
+  expect(details().getAllByRole("link").map(link => link.getAttribute("href"))).toEqual(["/runs/12", "/runs/14"]);
+  fireEvent.change(screen.getByLabelText("Repository"), { target: { value: "2" } });
+  expect(details().getByText("Issue 12")).toBeTruthy();
+  expect(details().queryByText("Issue 14")).toBeNull();
+  click("Ask Manager");
+  expect(ask).toHaveBeenCalledWith(expect.stringContaining("for run IDs 12."));
+  const preview = vi.spyOn(api, "managePrompt").mockRejectedValue(new Error("Stop at preview"));
+  click("Open in Pi");
+  await waitFor(() => expect(preview).toHaveBeenCalledWith({ scope: "activity", runIds: [12], jobIds: undefined }));
+});
+
+test("directory search survives inspecting a job; back restores focus without starting work", async () => {
+  const { ask, save } = show();
+  fireEvent.click(await screen.findByRole("button", { name: /Jobs & flows/ }));
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "watch" } });
+  expect(screen.queryByRole("button", { name: /Backup/ })).toBeNull();
+  expect(screen.getByRole("link", { name: "Instructions for Watch" }).getAttribute("href")).toBe("/jobs/1?view=flow");
+  click(/^Watch/);
+  expect(details().getByText("View job")).toBeTruthy();
+  click("Back to jobs");
+  expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("watch");
+  expect(document.activeElement).toBe(button(/^Watch/));
+  expect(ask).not.toHaveBeenCalled();
+  expect(save).not.toHaveBeenCalled();
+});
+
+test("a single receiving watch gets a plain-language explanation and one row per source", async () => {
+  show({ ...data, evidence: [
+    { from: 1, to: 2, kind: "reference", sourceRunId: 7, targetRunId: 9 },
+    { from: 3, to: 2, kind: "reference", sourceRunId: 8, targetRunId: 10 },
+  ], plans: [] });
+  fireEvent.click(await screen.findByRole("button", { name: /Connections/ }));
+  expect(details().getByText(/referenced failures from 2 jobs/).textContent).toContain("Implement");
+  click(/^Review to Implement/);
+  expect(screen.getByRole("region", { name: "Connection details" })).toBe(document.activeElement);
+  expect(details().queryByText("#7")).toBeNull();
+  expect(details().getByText("#10")).toBeTruthy();
+  click(/^Review to Implement/);
+  expect(screen.queryByRole("region", { name: "Connection details" })).toBeNull();
+});
+
+test("a branching cycle preserves each directed pair once and keeps both its plan and evidence", () => {
   const network = factoryNetwork(data, new Map(jobs.map(job => [job.id, job])), jobs);
-  expect(network.groups).toHaveLength(1);
-  expect(network.groups.flat(1).flatMap(fan => fan.branches.flatMap(branch => branch.edges.map(e => e.key))).sort()).toEqual(["1:2", "2:1", "3:1", "3:2"]);
-  expect(network.standalone).toEqual([jobs[3]]);
+  expect([...network.keys()].sort()).toEqual(["1:2", "2:1", "3:1", "3:2"]);
+  expect(network.get("1:2")?.plan?.label).toBe("Fix");
+  expect(network.get("1:2")?.evidence).toHaveLength(1);
+  expect(network.get("2:1")?.plan).toBeUndefined();
 });
 
 test("selecting a cross-repo connection scopes the actions to that direction, not its reverse", async () => {
   const { ask } = show();
+  fireEvent.click(await screen.findByRole("button", { name: /Connections/ }));
   await screen.findByText("Try again");
   fireEvent.change(screen.getByLabelText("Repository"), { target: { value: "2" } });
   expect(screen.queryByRole("button", { name: /Review to Watch/ })).toBeNull();
@@ -66,6 +126,7 @@ test("selecting a cross-repo connection scopes the actions to that direction, no
 
 test("a canceled or conflicting edit never overwrites a plan; removal leaves the evidence", async () => {
   const { save } = show();
+  fireEvent.click(await screen.findByRole("button", { name: /Connections/ }));
   await screen.findByText("Try again");
   click(/^Watch to Implement/);
   click("Edit plan");
@@ -90,7 +151,7 @@ test("a canceled or conflicting edit never overwrites a plan; removal leaves the
 
 test("an empty map can start from a paused command, with job-only scope and no self links", async () => {
   const { ask, save } = show({ plans: [], evidence: [], truncated: false });
-  await screen.findByText("Backup");
+  fireEvent.click(await screen.findByRole("button", { name: /Jobs & flows/ }));
   click(/Backup.*Paused/);
   click("Ask Manager");
   expect(ask).toHaveBeenCalledWith(expect.stringContaining("Factory job #4."));
@@ -102,7 +163,8 @@ test("an empty map can start from a paused command, with job-only scope and no s
   click("Save plan");
   await screen.findByText("Plan saved.");
   expect(save).toHaveBeenCalledWith({ from: 4, to: 3, label: "Review backup", expectedLabel: null });
-  await details().findByText("Review backup");
+  await screen.findByRole("region", { name: "Connection details" });
+  expect(details().getAllByText("Review backup").length).toBeGreaterThan(0);
   click("Ask Manager");
   expect(ask).toHaveBeenLastCalledWith(expect.stringContaining("connection from job #4 to job #3."));
   const preview = vi.spyOn(api, "managePrompt").mockRejectedValue(new Error("Stopped at preview"));

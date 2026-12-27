@@ -302,6 +302,15 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
     .filter(Boolean)
     .join(" · ");
 
+  const cancelEditing = job && <button type="button" className="btn btn-ghost" disabled={saving} onClick={() => {
+    if (JSON.stringify(draft) !== JSON.stringify(jobToDraft(job)) && !window.confirm("Discard your unsaved job changes?")) return;
+    setEditing(false);
+    if (reviewing) navigate("?view=flow", { replace: true, state: null });
+    setReviewing(false);
+    setError(null);
+    setFields({});
+  }}>Cancel editing</button>;
+
   return (
     <>
       <PageHeader
@@ -330,14 +339,7 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
         actions={
           job && (
             <>
-              {editing && <button type="button" className="btn btn-ghost" disabled={saving} onClick={() => {
-                if (JSON.stringify(draft) !== JSON.stringify(jobToDraft(job)) && !window.confirm("Discard your unsaved job changes?")) return;
-                setEditing(false);
-                if (reviewing) navigate("?view=flow", { replace: true, state: null });
-                setReviewing(false);
-                setError(null);
-                setFields({});
-              }}>Cancel editing</button>}
+              {editing && !flowOnly && cancelEditing}
               {!editing && (
                 <>
                   <button type="button" className="btn btn-pi" onClick={() => setHandoffOpen(true)}>
@@ -449,7 +451,7 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
           </JobViews>
         )}
         {editing && (
-          <form onSubmit={(e) => void submit(e)} className={`grid min-w-0 gap-7 ${flowOnly ? "max-w-[960px]" : "max-w-[760px]"}`} noValidate>
+          <form onSubmit={(e) => void submit(e)} className={`grid min-w-0 ${flowOnly ? "max-w-[1060px] gap-4 [&_fieldset_:is(input,select,textarea,button)]:scroll-mb-40" : "max-w-[760px] gap-7"}`} noValidate>
             {outdated && job && <div className="grid gap-2 text-sm text-amber" role="alert">
               This job changed elsewhere. Copy your edits before reloading the latest settings.
               <button type="button" className="btn btn-ghost justify-self-start" onClick={() => {
@@ -466,7 +468,7 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
                 <h2 className="text-lg font-semibold">{reviewing ? "Review proposed flow" : job?.flow ? "Edit flow" : "Create flow"}</h2>
                 {draft.flow && <button type="button" className="btn btn-ghost btn-sm" disabled={saving} onClick={() => set("flow", null)}>Clear flow</button>}
               </div>
-              <p className="max-w-[68ch] text-sm text-fog">The agent can take a different path. Checks and approvals stay in effect. Changes apply to work that hasn’t started, including queued runs.</p>
+              <p className="max-w-[72ch] text-sm text-fog">This guide applies to future and queued work. The agent may adapt it. Checks and approvals stay in effect.</p>
               {reviewing && job?.flow && <details className="text-sm">
                 <summary className="cursor-pointer font-semibold hover:text-amber">Current flow</summary>
                 <p className="mt-2 leading-relaxed wrap-anywhere whitespace-pre-wrap text-fog">{flowGuide(job.flow)}</p>
@@ -475,11 +477,12 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
                 <FlowEditor initialStep={flowStep} value={draft.flow ?? null} onChange={(flow) => set("flow", flow)} />
               </fieldset>
               {job?.flow && !draft.flow && <p role="status" className="text-sm text-amber">Saving will remove the flow from future runs. Previous runs keep their original flow.</p>}
-              <div className="save-bar flex flex-wrap items-center gap-3">
+              <div className="save-bar flex flex-wrap items-center gap-3 bg-midnight">
                 <button className="btn btn-primary" type="submit" disabled={saving || outdated || invalidFlow || JSON.stringify(draft.flow ?? null) === JSON.stringify(job?.flow ?? null)}>
                   {saving ? "Saving…" : job?.flow && !draft.flow ? "Remove flow" : "Save flow"}
                 </button>
-                <ErrorNote error={fields.flow ?? error} />
+                {cancelEditing}
+                <ErrorNote error={fields.flow ?? (Object.keys(fields).length ? `Check the job settings: ${Object.values(fields).join("; ")}` : error)} />
               </div>
             </> : <>
             <Section title="Task">

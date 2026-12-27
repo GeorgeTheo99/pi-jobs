@@ -51,7 +51,7 @@ export function FactoryPlanEditor({ draft, jobs, plans, onCancel, onSaved }: {
       {selector("From", from, setFrom)}
       {selector("To", to, setTo)}
       {from !== 0 && from === to && <p className="text-sm text-coral">Choose two different jobs.</p>}
-      {duplicate && <p className="text-sm text-coral">This route already has a plan. Select its arrow to edit it.</p>}
+      {duplicate && <p className="text-sm text-coral">This route already has a plan. Open that connection to edit its plan.</p>}
       <label className="control-label">Label<input className="field mt-1" maxLength={80} value={label} onChange={e => setLabel(e.target.value)} /></label>
       {error && <ErrorNote error={error} />}
       {removing ? <>

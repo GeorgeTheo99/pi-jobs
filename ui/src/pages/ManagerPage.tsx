@@ -164,9 +164,9 @@ export function ManagerPage() {
   const confirmation = question?.method === "confirm" ? typedConfirmation(text) : null;
 
   return (
-    <div className="@container-size/manager flex h-full min-h-0 flex-col">
+    <div className={`@container-size/manager mx-auto flex h-full min-h-0 flex-col ${factory ? "" : "max-w-[828px]"}`}>
       <ManagerHeader data={data} factory={factory} busy={busy} offline={offline} />
-      {factory && <div className="min-h-0 flex-1 overflow-auto py-4">
+      {factory && <div className="min-h-0 flex-1 overflow-auto py-3 sm:py-5">
         <FactoryView embedded onAsk={working || disabled ? undefined : (prompt) => {
           // Never send the question or discard a draft just because a stage was selected.
           const question = draft.trim() ? `${draft}\n\n${prompt}` : prompt;

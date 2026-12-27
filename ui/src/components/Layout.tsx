@@ -163,7 +163,7 @@ export function Layout() {
       {/* The page's side panel portals into the dock, so the page itself can be inert under a dialog. */}
       <DockContext value={dock}>
         <main inert={over} className={`mx-auto w-full min-w-0 px-4 sm:px-8 ${home
-          ? "min-h-0 max-w-[892px] flex-1 pt-3 pb-[calc(68px+var(--safe-bottom))] md:pt-8 md:pb-6"
+          ? "min-h-0 max-w-[1216px] flex-1 pt-3 pb-[calc(68px+var(--safe-bottom))] md:pt-8 md:pb-6"
           : "max-w-[1216px] pt-5 pb-[calc(88px+var(--safe-bottom))] md:pt-9 md:pb-12"}`}>
           <Outlet context={findings} />
         </main>

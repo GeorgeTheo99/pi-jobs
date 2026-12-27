@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, CornerDownRight, Plus, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
 import { useRef, useState } from "react";
 import { FLOW_LIMITS, flowGuide, parseJobFlow, type FlowStep, type JobFlow } from "../../../../shared/job-flow";
 import { Field } from "../ui";
@@ -22,8 +22,10 @@ function blankStep(steps: FlowStep[]): FlowStep {
 export function FlowEditor({ value, onChange, initialStep }: { value: JobFlow | null; onChange: (flow: JobFlow | null) => void; initialStep?: string }) {
   const [selected, setSelected] = useState(initialStep);
   const [choosing, setChoosing] = useState(false);
+  const [showChart, setShowChart] = useState(false);
   const select = (id: string | undefined) => { setSelected(id); setChoosing(false); };
   const name = useRef<HTMLInputElement>(null);
+  const picker = useRef<HTMLSelectElement>(null);
   const steps = value?.steps ?? [];
   const step = steps.find((s) => s.id === selected) ?? steps[0];
   const focus = (id: string) => {
@@ -93,10 +95,29 @@ export function FlowEditor({ value, onChange, initialStep }: { value: JobFlow | 
   return (
     <div className="@container grid min-w-0 gap-4">
       <div className="grid min-w-0 items-start gap-5 @2xl:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
-        <FlowChart flow={value} selected={step.id} onSelect={select} />
+        <div className="grid min-w-0 gap-3 @2xl:sticky @2xl:top-4">
+          <div className="flex min-w-0 items-center gap-2 @2xl:hidden">
+            <select ref={picker} className="field min-w-0 flex-1 truncate" aria-label="Step to edit" value={step.id} onChange={e => select(e.target.value)}>
+              {steps.map(s => <option key={s.id} value={s.id}>{s.label || "Untitled step"}</option>)}
+            </select>
+            <button type="button" className="btn btn-ghost" aria-expanded={showChart} onClick={() => setShowChart(!showChart)}>
+              {showChart ? "Hide chart" : "Show chart"}
+            </button>
+          </div>
+          <div className={showChart ? "min-w-0" : "hidden min-w-0 @2xl:block"}>
+            <FlowChart key={String(showChart)} flow={value} selected={step.id} onSelect={id => {
+              select(id);
+              if (showChart) {
+                setShowChart(false);
+                picker.current?.focus();
+              }
+            }} editing />
+          </div>
+        </div>
         <div className="grid min-w-0 gap-3">
+          {error && <p className="text-[13px] text-coral" role="status">{error}</p>}
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="section-label">Step {index + 1} of {steps.length}</span>
+            <span className="text-sm font-semibold">{index === 0 ? "Start step" : step.next.length > 1 ? "Branch" : "Edit step"}</span>
             {step.next.length < 2 && <button type="button" className="btn btn-ghost btn-sm" disabled={full} onClick={() => insert(0)}>
               <ArrowDown aria-hidden className="size-3.5" />{step.next.length ? "Insert after" : "Add step"}
             </button>}
@@ -113,34 +134,38 @@ export function FlowEditor({ value, onChange, initialStep }: { value: JobFlow | 
             </div>
             {choosing && <Field label="New path to">{(props) => <select {...props} className="field" value="" onChange={(e) => link(step.next.length, e.target.value, "")}>
               <option disabled value="">Choose a step</option>
-              {steps.map((s, n) => <option key={s.id} value={s.id} disabled={step.next.some((edge) => edge.to === s.id)}>
-                {n + 1}. {s.label || "Untitled step"}{n <= index ? " ↩" : ""}
+              {steps.map(s => <option key={s.id} value={s.id} disabled={step.next.some((edge) => edge.to === s.id)}>
+                {s.label || "Untitled step"}{s.id === step.id ? " (repeat)" : ""}
               </option>)}
               {!full && <option value="$new">+ New step</option>}
             </select>}</Field>}
             {step.next.map(({ when, to }, i) => (
-              <div key={i} className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-1 gap-y-1.5 py-1">
-                <label className="flex min-w-0 items-center gap-2 text-xs text-fog">If
+              <div key={i} className="grid min-w-0 gap-2 border-t border-steel/30 pt-3">
+                <label className="flex min-w-0 items-center gap-2 text-xs text-fog"><span className="w-8 shrink-0">If</span>
                   <input className="field min-w-0" aria-label={`Condition ${i + 1}`} value={when} maxLength={FLOW_LIMITS.when}
+                    aria-invalid={step.next.length > 1 && !when.trim()}
                     placeholder={step.next.length > 1 ? "Describe the condition" : "Always"} onChange={(e) => link(i, to, e.target.value)} />
                 </label>
-                <button type="button" className="icon-btn" aria-label={`Remove path ${i + 1}`}
-                  onClick={() => update({ next: step.next.filter((_, n) => n !== i) })}><X aria-hidden className="size-4" /></button>
-                <label className="flex min-w-0 items-center gap-2 text-fog"><CornerDownRight className="size-4 shrink-0" aria-hidden />
-                  <select className="field min-w-0" aria-label={`Destination ${i + 1}`} value={to} onChange={(e) => link(i, e.target.value, when)}>
-                    {steps.map((s, n) => <option key={s.id} value={s.id} disabled={s.id !== to && step.next.some((edge) => edge.to === s.id)}>
-                      {n + 1}. {s.label || "Untitled step"}{n <= index ? " ↩" : ""}
+                <label className="flex min-w-0 items-center gap-2 text-xs text-fog"><span className="w-8 shrink-0">Go to</span>
+                  <select className="field min-w-0 truncate" aria-label={`Destination ${i + 1}`} value={to} onChange={(e) => link(i, e.target.value, when)}>
+                    {steps.map(s => <option key={s.id} value={s.id} disabled={s.id !== to && step.next.some((edge) => edge.to === s.id)}>
+                      {s.label || "Untitled step"}{s.id === step.id ? " (repeat)" : ""}
                     </option>)}
                   </select>
                 </label>
-                {step.next.length > 1 && <button type="button" className="icon-btn" aria-label={`Insert step on path ${i + 1}`}
-                  title="Insert step on this path" disabled={full} onClick={() => insert(i)}><Plus aria-hidden className="size-4" /></button>}
+                <div className="flex flex-wrap items-center justify-end gap-4 text-xs font-medium text-fog">
+                  {step.next.length > 1 && <button type="button" className="min-h-9 cursor-pointer hover:text-bone disabled:opacity-50" aria-label={`Insert step on path ${i + 1}`}
+                    disabled={full} onClick={() => insert(i)}>Insert step here</button>}
+                  <button type="button" className="min-h-9 cursor-pointer hover:text-coral" aria-label={`Remove path ${i + 1}`}
+                    onClick={() => update({ next: step.next.filter((_, n) => n !== i) })}>Remove path</button>
+                </div>
               </div>
             ))}
           </div>
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {index === 0 && <button type="button" className="btn btn-ghost btn-sm" disabled={full} onClick={() => insert("before")}>Insert before</button>}
             {steps.length > 2 && index > 0 && <>
+              <span className="text-xs text-fog">Order in brief: {index + 1} of {steps.length}</span>
               <button type="button" className="icon-btn" aria-label="Move step up" title="Move step up" disabled={index < 2} onClick={() => move(-1)}><ArrowUp aria-hidden className="size-4" /></button>
               <button type="button" className="icon-btn" aria-label="Move step down" title="Move step down" disabled={index === steps.length - 1} onClick={() => move(1)}><ArrowDown aria-hidden className="size-4" /></button>
             </>}
@@ -148,7 +173,7 @@ export function FlowEditor({ value, onChange, initialStep }: { value: JobFlow | 
           </div>
         </div>
       </div>
-      {error ? <p className="text-[13px] text-red" role="status">{error}</p> : <details>
+      {!error && <details>
         <summary className="cursor-pointer py-2 text-[13px] font-semibold hover:text-amber">Preview agent guidance</summary>
         <p className="text-[13px] leading-relaxed wrap-anywhere whitespace-pre-wrap text-fog">{preview}</p>
       </details>}

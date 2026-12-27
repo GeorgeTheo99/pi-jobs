@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { MemoryRouter, Outlet, Route, Routes } from "react-router-dom";
 import { parseJobFlow } from "../../../../shared/job-flow";
 import { flowUsage } from "../../../../shared/flow-usage";
-import { api, type Job, type Run } from "@/lib/api";
+import { ApiError, api, type Job, type Run } from "@/lib/api";
 import { JobPage } from "@/pages/JobPage";
 import { splitFlowProposal } from "@/lib/flowProposal";
 import { FlowProposalPreview } from "./FlowProposalPreview";
@@ -45,6 +45,74 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 const chart = () => within(screen.getByRole("group", { name: "Flow steps" }));
 
+test("a guide shows all fork conditions, return paths and shared destinations without duplicating steps", async () => {
+  const branching = parseJobFlow({ steps: [
+    { id: "start", label: "Triage", next: [
+      { to: "repair", when: "the cause is known" }, { to: "repeat", when: "evidence is missing" },
+      { to: "finish", when: "this was fixed earlier" },
+    ] },
+    { id: "repair", label: "Repair", next: [{ to: "finish" }] },
+    { id: "repeat", label: "Reassess", next: [
+      { to: "start", when: "a reply arrives" }, { to: "repeat", when: "still waiting" }, { to: "finish", when: "blocked" },
+    ] },
+    { id: "finish", label: "Finish", instruction: "Report what changed." },
+  ] })!;
+  show("view=flow", { flow: branching });
+  await screen.findByText("Edit flow");
+  for (const step of branching.steps) {
+    expect(chart().getAllByRole("button", { name: step.label })).toHaveLength(1);
+    for (const path of step.next) if (path.when) expect(chart().getByText(`If ${path.when}`)).toBeTruthy();
+  }
+  expect(chart().getByRole("button", { name: "Repeat Reassess" })).toBeTruthy();
+  expect(chart().getByRole("button", { name: "Return to Triage" })).toBeTruthy();
+  fireEvent.click(chart().getAllByRole("button", { name: "Go to Finish" })[0]);
+  expect(chart().getByRole("button", { name: "Finish" }).getAttribute("aria-pressed")).toBe("true");
+  expect(chart().getByText("Report what changed.")).toBeTruthy();
+});
+
+test("the timeline compares each visit with the next step, not a combined tally", async () => {
+  show("view=flow&run=3");
+  await screen.findByText("Agent-reported path");
+  const visits = screen.getAllByRole("listitem");
+  expect(visits.map(visit => within(visit).getByRole("button").getAttribute("aria-label"))).toEqual([
+    "Visit 1: Fix", "Visit 2: Test", "Visit 3: Fix, time 2 at this step", "Visit 4: Test, time 2 at this step", "Visit 5: Report",
+  ]);
+  const secondTest = within(visits[3]).getByRole("button");
+  fireEvent.click(secondTest);
+  expect(secondTest.getAttribute("aria-expanded")).toBe("true");
+  expect(within(visits[3]).getByText("Next in the guide")).toBeTruthy();
+  expect(within(visits[1]).queryByText("Next in the guide")).toBeNull();
+  expect(screen.queryByText(/Reported detour/)).toBeNull();
+});
+
+test("a late start, detour and early stop are explicit; old snapshots cannot modify the current guide", async () => {
+  const patch = show("view=flow&run=3");
+  vi.mocked(api.run).mockResolvedValue({
+    ...run, flowSnapshot: { steps: flow.steps.map(s => ({ ...s, instruction: "Previous rules" })) },
+    structuredResult: { flowReport: { path: ["test", "report", "test"] } },
+  } as Run);
+  await screen.findByText("Agent-reported path");
+  fireEvent.click(screen.getByRole("button", { name: "First difference at visit 1" }));
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Visit 1: Test" }));
+  expect(screen.getByText(/Started here instead of Fix/)).toBeTruthy();
+  expect(screen.getByText(/Reported detour → Test/)).toBeTruthy();
+  expect(screen.getByText(/ended before the next step/)).toBeTruthy();
+  expect(screen.queryByText("Add to guide draft")).toBeNull();
+  expect(patch).not.toHaveBeenCalled();
+});
+
+test("without a guide, job settings and the written brief remain visible", async () => {
+  show("view=flow", { flow: null, watchCommand: "true", approveRuns: true, proposeBeforeApproval: true,
+    releaseInstructions: "Release", autoRelease: false, verifyCommand: "true" });
+  vi.mocked(api.jobFlow).mockResolvedValue({ jobId: 1, flow: null, updatedAt: "revision1", sampled: 0, runs: [], usage: null });
+  await screen.findByText("Create flow");
+  expect(screen.getByText("Fix bugs").closest("details")?.open).toBe(true);
+  expect(screen.getAllByRole("listitem").map(el => el.textContent)).toEqual([
+    "Watch item", "Read-only proposal", "Your approval", "Agent work", "Checks", "Release approval", "Verification",
+  ]);
+  expect(screen.queryByRole("group", { name: "Flow steps" })).toBeNull();
+});
+
 test("the editor keeps the chosen step, inserts on the selected branch and patches only the reviewed flow", async () => {
   const patch = show();
   await screen.findByText("Edit flow");
@@ -82,6 +150,16 @@ test("a new branch has an explicit destination and conditions; clearing a flow i
   expect(patch).toHaveBeenCalledWith(1, { flow: null, expectedUpdatedAt: "revision1" });
 });
 
+test("the flow-only editor explains failures in settings outside the editor and retains the draft", async () => {
+  const patch = show();
+  fireEvent.click(await screen.findByText("Edit flow"));
+  fireEvent.change(screen.getByLabelText("Step name"), { target: { value: "Reproduce" } });
+  patch.mockRejectedValueOnce(new ApiError(400, "Fix the highlighted fields", { repoPath: "Not a git repository" }));
+  fireEvent.click(screen.getByText("Save flow"));
+  expect((await screen.findByRole("alert")).textContent).toContain("Not a git repository");
+  expect((screen.getByLabelText("Step name") as HTMLInputElement).value).toBe("Reproduce");
+});
+
 test("creating a loop, canceling and failed saves never silently replace a draft", async () => {
   const patch = show("view=flow", { flow: null });
   vi.stubGlobal("confirm", () => true);
@@ -103,18 +181,19 @@ test("aggregate counts reports, not guesses; actual displays repeated visits and
   await screen.findByText("2 reported paths");
   expect(screen.getByText(/1 finished without a report/)).toBeTruthy();
   expect(screen.getByText("Reported detour")).toBeTruthy();
-  fireEvent.change(screen.getByLabelText("Flow view"), { target: { value: "3" } });
+  fireEvent.click(screen.getByRole("button", { name: "Single run" }));
   await screen.findByText("Agent-reported path");
   expect(screen.getByText("Needed another attempt.")).toBeTruthy();
   expect(screen.getByText("Checks passed")).toBeTruthy();
-  expect(screen.getByText(/2 visits/)).toBeTruthy();
+  expect(screen.getAllByText("Visit 2")).toHaveLength(2);
+  expect(screen.getByRole("combobox", { name: "Run to inspect" })).toBeTruthy();
   expect(screen.queryByText("Edit flow")).toBeNull();
 });
 
 test("a detour can seed an unsaved branch without turning its note into instructions", async () => {
   const patch = show("view=flow&mode=aggregate");
-  fireEvent.click(await screen.findByText("Add to draft"));
-  expect(screen.getByDisplayValue("Fix")).toBeTruthy();
+  fireEvent.click(await screen.findByText("Add to guide draft"));
+  expect((screen.getByLabelText("Step name") as HTMLInputElement).value).toBe("Fix");
   expect(screen.getByRole("status").textContent).toContain("Condition");
   expect((screen.getByLabelText("Instruction") as HTMLTextAreaElement).value).toBe("");
   fireEvent.change(screen.getByLabelText("Condition 1"), { target: { value: "ready" } });

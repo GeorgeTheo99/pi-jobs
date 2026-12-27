@@ -1,122 +1,139 @@
-import { useEffect, useId, useRef } from "react";
-import type { JobFlow } from "../../../../shared/job-flow";
+import { ArrowDown, ArrowRight, CornerUpLeft, Flag, GitFork, Milestone } from "lucide-react";
+import { useEffect, useId, useRef, type ReactNode } from "react";
+import { FLOW_LIMITS, type FlowStep, type JobFlow } from "../../../../shared/job-flow";
 import type { FlowUsage } from "../../../../shared/flow-usage";
+import "./flow-chart.css";
 
-// Each step is an HTML button, not text baked into the SVG. Paths to the next
-// row run down the centre, skips run on the right, returns on the left.
-const pitch = 96;
-const y = (index: number) => 42 + index * pitch;
-const rem = (n: number) => `${n / 16}rem`;
-
-function connectors(flow: JobFlow, usage?: FlowUsage, aggregate = false) {
-  const steps = flow.steps;
-  const lanes: number[][] = [[], []];
-  const edges = steps.flatMap(({ next }, from) => {
-    const counts = usage?.steps[from];
-    const paths = counts?.paths ?? next.map(({ to }) => ({ to, count: 0, detour: false }));
-    return paths.flatMap(({ to, count, detour }) => {
-      const dest = steps.findIndex((s) => s.id === to);
-      if (dest === -1) return [];
-      const when = next.find((edge) => edge.to === to)?.when;
-      const label = !counts ? when : !count ? "" : aggregate
-        ? `${Math.round(100 * count / counts.visits)}%` : count > 1 ? `×${count}` : "";
-      return [{ from, dest, count, detour, label, when }];
-    });
-  });
-  // Reuse each side lane as soon as its previous path has finished.
-  edges.sort((a, b) => Math.min(a.from, a.dest) - Math.min(b.from, b.dest));
-  const grouped = new Map<string, number>();
-  const laneKey = ({ from, dest }: typeof edges[number]) => `${from}:${dest <= from ? "back" : dest === from + 1 ? "down" : "skip"}`;
-  for (const edge of edges) grouped.set(laneKey(edge), 1 + (grouped.get(laneKey(edge)) ?? 0));
-  return edges.map((edge) => {
-    const { from, dest } = edge;
-    const direct = dest === from + 1;
-    const back = dest <= from;
-    const side = back ? -1 : 1;
-    const left = direct ? 50 : back ? 11 : 89;
-    // A single label on a shared rail would misrepresent the other paths.
-    const label = grouped.get(laneKey(edge)) === 1 ? edge.label : null;
-    let d = `M250 ${y(from) + 24} V${y(dest) - 26}`;
-    if (!direct) {
-      const slots = lanes[back ? 0 : 1];
-      const free = slots.findIndex((end) => end < Math.min(from, dest));
-      const lane = free === -1 ? slots.length : free;
-      slots[lane] = Math.max(from, dest);
-      const endX = 250 + side * 140;
-      const railX = 250 + side * (192 + (lane % 4) * 14);
-      const a = y(from) + (back ? 10 : -10);
-      const b = y(dest) + (back ? -10 : 10);
-      const bend = (from === dest ? 10 : 24) * (back ? -1 : 1);
-      d = `M${endX} ${a} Q${railX} ${a} ${railX} ${a + bend} V${b - bend} Q${railX} ${b} ${endX + side * 2} ${b}`;
+// Show each step once, below the first shortest route to it. Further routes point
+// at that step by name, rather than drawing overlapping wires or repeating subtrees.
+// Drafts can also contain disconnected steps. Keep those selectable for repair.
+function outline(steps: FlowStep[]) {
+  const parent = new Map<string, string | null>();
+  const nodes = new Map(steps.map(step => [step.id, step]));
+  const roots: FlowStep[] = [];
+  for (const root of steps) {
+    if (parent.has(root.id)) continue;
+    roots.push(root);
+    parent.set(root.id, null);
+    const queue = [root];
+    for (const step of queue) {
+      for (const { to } of step.next) {
+        const target = nodes.get(to);
+        if (target && !parent.has(to)) {
+          parent.set(to, step.id);
+          queue.push(target);
+        }
+      }
     }
-    const top = direct ? y(from) + pitch / 2 : from === dest ? y(from) : y(from) + (back ? -1 : 1) * 28;
-    return { ...edge, d, left, top, label };
-  });
+  }
+  return { nodes, roots, parent };
 }
 
-export function FlowChart({ flow, selected, onSelect, usage, aggregate }: {
+export type AddPath = (from: string, to: string) => void;
+
+export function AddDetour({ step, to, add }: { step: FlowStep; to: FlowStep; add?: AddPath }) {
+  if (!add || !step.next.length || step.next.length >= FLOW_LIMITS.branches) return null;
+  return <button type="button" className="btn btn-ghost btn-sm" onClick={() => add(step.id, to.id)}
+    aria-label={`Add to guide draft: ${step.label} to ${to.label}`}>Add to guide draft</button>;
+}
+
+export function FlowChart({ flow, selected, onSelect, usage, onAddPath, editing = false }: {
   flow: JobFlow;
   selected: string;
   onSelect: (id: string) => void;
   usage?: FlowUsage;
-  aggregate?: boolean;
+  onAddPath?: AddPath;
+  editing?: boolean;
 }) {
-  const uid = useId();
-  const scroll = useRef<HTMLDivElement>(null);
-  const edges = connectors(flow, usage, aggregate);
-  const selectedIndex = flow.steps.findIndex((s) => s.id === selected);
+  const chart = useRef<HTMLDivElement>(null);
+  const prefix = useId();
+  const { nodes, roots, parent } = outline(flow.steps);
+  const counts = new Map(usage?.steps.map(step => [step.id, step]));
+  const selectedIndex = flow.steps.findIndex(step => step.id === selected);
+
   useEffect(() => {
-    const area = scroll.current;
-    const node = area?.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
-    if (!area || !node) return;
-    const top = node.offsetTop;
-    if (top < area.scrollTop || top + node.offsetHeight > area.scrollTop + area.clientHeight) {
-      area.scrollTop = top - (area.clientHeight - node.offsetHeight) / 2;
-    }
-  }, [selected, selectedIndex]);
-  const height = y(flow.steps.length - 1) + 42;
-  const active = (edge: typeof edges[number]) => usage ? edge.count > 0 : flow.steps[edge.from].id === selected;
-  return (
-    <div ref={scroll} className="max-h-[min(60vh,48rem)] min-w-0 overflow-auto rounded-xl border border-steel/45 bg-abyss/55">
-      <div role="group" aria-label="Flow steps" className="relative mx-auto w-full max-w-[34rem]" style={{ height: rem(height) }}>
-        <svg aria-hidden="true" viewBox={`0 0 500 ${height}`} preserveAspectRatio="none" className="pointer-events-none absolute inset-0 size-full">
-          <defs>
-            {(["fog", "amber"] as const).map((color) => (
-              <marker key={color} id={`${uid}-${color}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-                <path d="M1,1 L9,5 L1,9" fill="none" stroke={`var(--color-${color})`} strokeWidth="1.8" strokeLinejoin="round" />
-              </marker>
-            ))}
-          </defs>
-          {edges.map((edge) => {
-            const color = active(edge) ? "amber" : "fog";
-            return <path key={`${edge.from}:${edge.dest}`} d={edge.d} fill="none" stroke={`var(--color-${color})`}
-              opacity={active(edge) ? 1 : usage ? 0.35 : 0.72} strokeWidth={active(edge) ? 2 : 1.5}
-              strokeDasharray={edge.detour ? "5 4" : undefined} markerEnd={`url(#${uid}-${color})`} />;
+    const area = chart.current;
+    const active = area?.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
+    if (!editing || !area || !active) return;
+    const box = area.getBoundingClientRect(), rect = active.getBoundingClientRect();
+    if (rect.top < box.top || rect.bottom > box.bottom) area.scrollTop += rect.top - box.top - 12;
+  }, [selected, selectedIndex, editing]);
+
+  function jump(id: string) {
+    onSelect(id);
+    requestAnimationFrame(() => {
+      if (chart.current?.getClientRects().length) chart.current.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus();
+    });
+  }
+
+  function draw(step: FlowStep, ancestors: string[]): ReactNode {
+    const start = step === flow.steps[0];
+    const active = selected === step.id;
+    const stats = counts.get(step.id);
+    const paths = step.next;
+    const Icon = start ? Milestone : !step.next.length ? Flag : step.next.length > 1 ? GitFork : null;
+    const label = step.label || "Untitled step";
+    const hint = `${prefix}-${step.id}`;
+    return <div className="guide-step" key={step.id}>
+      <button type="button" aria-pressed={active} onClick={() => onSelect(step.id)} aria-label={label}
+        aria-describedby={`${hint}-role${!editing && active && step.instruction ? ` ${hint}-instruction` : ""}${stats ? ` ${hint}-usage` : ""}`}
+        className="guide-node grid min-h-11 w-full cursor-pointer gap-1.5 rounded-xl border border-steel/80 bg-inkwell px-3 py-2.5 text-left text-sm hover:border-fog aria-pressed:border-amber aria-pressed:bg-channel">
+        <span className="flex min-w-0 items-center gap-2">
+          {Icon && <Icon aria-hidden className={`size-4 shrink-0 ${active ? "text-amber" : "text-fog"}`} />}
+          <span className="min-w-0 flex-1 font-semibold wrap-anywhere">{label}</span>
+          <span id={`${hint}-role`} className="text-xs text-fog">{start ? "Start" : !step.next.length ? "End" : step.next.length > 1 ? `${step.next.length} paths` : null}</span>
+        </span>
+        {!editing && active && step.instruction && <span id={`${hint}-instruction`} className="text-[13px] leading-relaxed whitespace-pre-wrap wrap-anywhere text-bone/90">{step.instruction}</span>}
+        {usage && stats && <span id={`${hint}-usage`} className="text-xs leading-5 text-fog tabular-nums">
+          {stats.visits} {stats.visits === 1 ? "visit" : "visits"} in {stats.runs} of {usage.reported} runs
+          {!start && stats.starts > 0 && ` · ${stats.starts} started here instead`}
+          {!!step.next.length && stats.ends > 0 && ` · ${stats.ends} ended here early`}
+        </span>}
+      </button>
+      {stats?.paths.filter(path => path.detour).map(path => {
+        const target = nodes.get(path.to)!;
+        return <div key={path.to} className="mx-auto mt-2 flex max-w-[26rem] flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-coral/60 px-3 py-2 text-[13px]">
+          <div className="grid min-w-0 gap-0.5">
+            <span className="text-coral">Reported detour</span>
+            <button type="button" className="cursor-pointer text-left font-semibold wrap-anywhere hover:underline" onClick={() => jump(path.to)}>→ {target.label}</button>
+            <span className="text-xs text-fog">{path.count} of {stats.visits} visits · {Math.round(100 * path.count / stats.visits)}%</span>
+          </div>
+          <AddDetour step={step} to={target} add={onAddPath} />
+        </div>;
+      })}
+      {paths.length > 0 && <div className="guide-branches">
+        <div className="guide-paths" data-count={paths.length}>
+          {paths.map(({ to, when }) => {
+            const target = nodes.get(to);
+            if (!target) return null;
+            const count = stats?.paths.find(path => path.to === to)?.count ?? 0;
+            const child = parent.get(to) === step.id;
+            const returning = step.id === to || ancestors.includes(to);
+            const destination = target.label || "Untitled step";
+            const condition = when ? `If ${when}` : step.next.length > 1 ? "Condition needed" : "";
+            return <div key={to} className="guide-path">
+              <div className="guide-label text-fog">
+                {condition && <span className="wrap-anywhere">{condition}</span>}
+                {stats && (paths.length > 1 || stats.visits !== count) && <span className="font-semibold tabular-nums">{stats.visits ? `${count} of ${stats.visits} · ${Math.round(count * 100 / stats.visits)}%` : "No visits"}</span>}
+                {child && <ArrowDown aria-hidden className="size-4 shrink-0" />}
+              </div>
+              {child ? draw(target, [...ancestors, step.id]) : <div className="grid min-w-0 justify-items-center gap-1.5">
+                <button type="button" onClick={() => jump(to)}
+                  className="flex min-h-11 max-w-full cursor-pointer items-center gap-2 rounded-lg px-2 text-left text-[13px] font-medium hover:bg-channel hover:text-amber">
+                  {returning ? <CornerUpLeft aria-hidden className="size-4 shrink-0" /> : <ArrowRight aria-hidden className="size-4 shrink-0" />}
+                  <span className="wrap-anywhere">{step.id === to ? "Repeat" : returning ? "Return to" : "Go to"} {destination}</span>
+                </button>
+              </div>}
+            </div>;
           })}
-        </svg>
-        {flow.steps.map((step, index) => {
-          const count = usage?.steps[index]?.visits;
-          return <button key={step.id} type="button" aria-pressed={selected === step.id} onClick={() => onSelect(step.id)}
-            className="absolute left-[22%] flex h-12 w-[56%] cursor-pointer items-center gap-2 rounded-[10px] border border-steel bg-inkwell px-2.5 text-left text-[13px] font-semibold hover:border-bone focus-visible:z-10 aria-pressed:border-amber aria-pressed:bg-channel"
-            style={{ top: rem(y(index) - 24) }} title={step.label}>
-            <span aria-hidden className={`shrink-0 font-mono text-xs font-normal ${selected === step.id ? "text-amber" : "text-fog"}`}>{index + 1}</span>
-            <span className="line-clamp-2 min-w-0 leading-tight wrap-anywhere">{step.label || "Untitled step"}</span>
-            {count !== undefined && <span className={`ml-auto shrink-0 text-xs tabular-nums ${count ? "text-amber" : "text-fog"}`}>
-              <span className="sr-only">Visits: </span>×{count}
-            </span>}
-          </button>;
-        })}
-        {edges.map((edge) => {
-          if (!edge.label) return null;
-          const source = flow.steps[edge.from];
-          const description = `${source.label} → ${flow.steps[edge.dest].label}${edge.when ? `: ${edge.when}` : ""}${edge.detour ? " (detour)" : ""}`;
-          return <button type="button" key={`${edge.from}:${edge.dest}`} title={description} aria-label={`Inspect ${description}`}
-            className={`absolute grid min-h-11 min-w-8 -translate-x-1/2 -translate-y-1/2 cursor-pointer place-items-center text-xs font-semibold hover:text-bone ${edge.left === 50 ? "max-w-[58%]" : "max-w-[21%]"} ${active(edge) ? "text-amber" : "text-fog"}`}
-            style={{ top: rem(edge.top), left: `${edge.left}%` }} onClick={() => onSelect(source.id)}>
-            <span className="line-clamp-2 max-w-full min-w-0 rounded-md bg-midnight px-1 py-0.5 leading-tight wrap-anywhere">{edge.label}</span>
-          </button>;
-        })}
-      </div>
-    </div>
-  );
+        </div>
+      </div>}
+    </div>;
+  }
+  return <div ref={chart} role="group" aria-label="Flow steps" className={`min-w-0 p-1 ${editing ? "max-h-[min(62dvh,40rem)] overflow-auto overscroll-contain" : ""}`}>
+    {roots.map((root, index) => <div key={root.id}>
+      {index > 0 && <p className="mt-3 mb-2 text-[13px] text-coral">Not connected to the start</p>}
+      {draw(root, [])}
+    </div>)}
+  </div>;
 }
