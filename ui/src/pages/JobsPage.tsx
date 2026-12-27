@@ -22,7 +22,7 @@ import {
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type DragEvent, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { AgentSelect } from "@/components/AgentSelect";
-import { FactoryView } from "@/components/flow/FactoryView";
+import { LegacyFactory } from "./WorkspacePage";
 import { OpenInPi } from "@/components/OpenInPi";
 import { ExportJobs, JobBatch, type BatchAction } from "@/components/JobBatch";
 import { SideChat } from "@/components/SideChat";
@@ -115,7 +115,7 @@ function writeSavedSort(sort: JobSortOrder): void {
 
 export function JobsPage() {
   const [params] = useSearchParams();
-  return params.get("view") === "factory" ? <FactoryView /> : <JobList />;
+  return params.get("view") === "factory" ? <LegacyFactory /> : <JobList />;
 }
 
 function JobList() {
@@ -871,15 +871,14 @@ function JobList() {
     <>
       <PageHeader
         title="Jobs"
-        meta={<Link to="/jobs?view=factory" className="hover:text-bone">Factory overview →</Link>}
         actions={
           <>
             {!selectedJobs.length && jobs && (!hasAnyFilter || !!visibleJobs.length) &&
               <OpenInPi scope="jobs" jobIds={hasAnyFilter ? visibleJobs.map((j) => j.id) : undefined}
                 title={hasAnyFilter ? `${visibleJobs.length} matching ${visibleJobs.length === 1 ? "job" : "jobs"}` : "All jobs"} />}
-            <button type="button" className="btn btn-ghost" onClick={() => startBatch("import")}>
+            {!jobs?.length && <button type="button" className="btn btn-ghost" onClick={() => startBatch("import")}>
               <Upload aria-hidden className="size-4" />Import
-            </button>
+            </button>}
             <Link to={newJobHref} className="btn btn-primary">
               <Plus aria-hidden className="size-4" />
               New job
@@ -1071,7 +1070,10 @@ function JobList() {
                 <Sparkles aria-hidden className="size-3.5" />
                 {aiPanelOpen ? "Hide AI organize" : aiChatId !== null ? "Resume AI organize" : "AI organize"}
               </button>
-              {!selectedJobs.length && <ExportJobs onError={setActionError} />}
+              {!selectedJobs.length && <>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => startBatch("import")}><Upload aria-hidden className="size-3.5" />Import</button>
+                <ExportJobs onError={setActionError} />
+              </>}
             </div>
           </div>
         )}

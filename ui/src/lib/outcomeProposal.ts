@@ -1,6 +1,6 @@
 import type { OutcomeDraft } from "../../../shared/outcomes";
 
-export const outcomeView = "/?view=factory&stage=Goals";
+export const outcomeView = "/outcomes";
 
 // This is an editable suggestion, never a write or an approval.
 export function splitOutcomeProposal(text: string) {

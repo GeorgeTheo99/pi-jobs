@@ -1,4 +1,4 @@
-import { ArrowUpRight, Check, ChevronDown, ChevronRight, CornerDownRight, ExternalLink, LoaderCircle, Sparkles, Terminal } from "lucide-react";
+import { AlertTriangle, ArrowUpRight, Check, ChevronDown, ChevronRight, CornerDownRight, ExternalLink, LoaderCircle, Sparkles, Terminal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { FlowLink } from "./flow/FlowLink";
@@ -63,11 +63,11 @@ function ItemMeta({ item, job, now, title }: { item: Item; job: Job | undefined;
   const changes = item.withChanges?.commits ?? 0;
   const delay = runDelaySummary(item.latest, now);
   return (
-    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] text-fog">
-      {reference && <span className="chip chip-mono whitespace-normal wrap-anywhere">{reference}</span>}
+    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-fog">
+      {reference && <span className="font-mono text-xs wrap-anywhere text-bone">{reference}</span>}
       <span className="wrap-anywhere">{title && title === job?.name ? `#${item.id}` : job?.name ?? "Deleted job"}</span>
       <span aria-hidden>·</span>
-      <span className="whitespace-nowrap" title={dateTime(item.latest.createdAt)}>{relativeTime(item.latest.createdAt, now)}</span>
+      <time dateTime={item.latest.createdAt} title={dateTime(item.latest.createdAt)}>{relativeTime(item.latest.createdAt, now)}</time>
       {delay && (
         <>
           <span aria-hidden>·</span>
@@ -115,26 +115,27 @@ export function ReleaseChecks({ item, job, now }: { item: Item; job?: Job | null
 /** A compact, linked row for an item. */
 export function ItemRow({ item, job }: { item: Item; job: Job | undefined }) {
   const now = useNow(30_000);
+  const title = itemTitle(item, job?.name);
   const liveHeadline =
     item.state === "running"
       ? item.runs.find((r) => r.status === "running")?.live?.headline ?? null
       : null;
   return (
-    <li className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 sm:grid-cols-[230px_minmax(0,1fr)_auto]">
+    <li className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 wrap-anywhere @2xl:grid-cols-[13rem_minmax(0,1fr)_auto]">
       <Link
         to={`/runs/${item.id}`}
-        className="col-span-full grid grid-cols-subgrid items-center gap-y-1.5 px-4 py-3 transition-colors duration-150 hover:bg-inkwell/70 sm:px-5"
+        className="col-span-full grid grid-cols-subgrid items-center gap-y-1.5 px-3 py-3 outline-offset-[-2px] transition-colors hover:bg-inkwell/70 @2xl:px-4"
       >
-        <span className="col-span-2 sm:col-span-1">
+        <span className="col-span-2 @2xl:col-span-1">
           <ItemPill item={item} />
         </span>
         <span className="grid min-w-0 gap-1">
-          <span className="line-clamp-2 text-[14px] leading-snug font-semibold wrap-anywhere text-bone sm:truncate">{itemTitle(item, job?.name)}</span>
+          <span className="line-clamp-2 text-sm leading-snug font-semibold text-bone">{title}</span>
           {liveHeadline && <span className="truncate font-mono text-[12px] text-amber/90">{liveHeadline}</span>}
-          <ItemMeta item={item} job={job} now={now} title={itemTitle(item, job?.name)} />
+          <ItemMeta item={item} job={job} now={now} title={title} />
           {isPendingRelease(item) && (
             <>
-              <span className="line-clamp-2 text-[13px] break-words text-bone">
+              <span className="text-sm text-bone">
                 {item.latestWork.stillToShip?.split("\n").join(" · ") ?? "Waiting for verification"}
               </span>
               <ReleaseChecks item={item} job={job} now={now} />
@@ -143,7 +144,7 @@ export function ItemRow({ item, job }: { item: Item; job: Job | undefined }) {
         </span>
         <ChevronRight aria-hidden className="size-4 text-fog" />
       </Link>
-      <Submission payload={item.root.payload} inboxItem={item.id} className="col-span-full -mt-2 px-4 pb-2 sm:col-start-2 sm:pr-5 sm:pl-0" />
+      <Submission payload={item.root.payload} inboxItem={item.id} className="col-span-full -mt-2 px-3 pb-2 @2xl:col-start-2 @2xl:pr-4 @2xl:pl-0" />
     </li>
   );
 }
@@ -151,7 +152,7 @@ export function ItemRow({ item, job }: { item: Item; job: Job | undefined }) {
 /** Items as linked rows; a job's past failures, folded into a group, take one row. */
 export function ItemList({ items, jobs }: { items: (Item | ItemGroup)[]; jobs: Map<number, Job> }) {
   return (
-    <ul className="divide-y divide-steel/30 overflow-hidden rounded-[12px] border border-steel/30 bg-inkwell/30">
+    <ul className="@container divide-y divide-steel/40 border-y border-steel/40">
       {items.map((entry) =>
         isGroup(entry) ? (
           <PastFailuresRow key={`past-${entry.jobId}`} group={entry} job={jobs.get(entry.jobId)} jobs={jobs} />
@@ -199,21 +200,21 @@ function ReportBody({ run }: { run: Run }) {
   );
 }
 
-function InboxReport({ run, detail }: { run: Run; detail: boolean }) {
+function InboxReport({ run, detail, title }: { run: Run; detail: boolean; title: string }) {
   const [open, setOpen] = useState(detail);
   return (
-    <div className="grid min-w-0 grid-cols-1 gap-1 text-[13px]">
+    <div className="grid min-w-0 grid-cols-1 gap-1 text-sm">
       <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
-        className="flex min-h-8 cursor-pointer items-center gap-1 font-semibold text-fog hover:text-bone">
+        className="flex min-h-9 cursor-pointer items-center gap-1 justify-self-start text-[13px] font-semibold text-fog hover:text-bone">
         <ChevronRight aria-hidden className={`size-3.5 ${open ? "rotate-90" : ""}`} />
         {run.mode === "propose" ? "Agent proposal" : "Agent report"} · #{run.id}
       </button>
-      {open ? <ReportBody run={run} /> : <p className="line-clamp-2 text-fog">{run.summaryHeadline}</p>}
+      {open ? <ReportBody run={run} /> : run.summaryHeadline !== title && <p className="line-clamp-2 text-fog">{run.summaryHeadline}</p>}
     </div>
   );
 }
 
-/** A card for an item waiting on the owner, with the decision's buttons on it. */
+/** A waiting item, either in the detail pane or inline with the queue. */
 export function WaitingCard({ item, job, onChanged, selection, inTriage = false, detail = false }: {
   item: Item;
   job: Job | undefined;
@@ -257,7 +258,7 @@ export function WaitingCard({ item, job, onChanged, selection, inTriage = false,
   return (
     <li
       aria-busy={busy !== null}
-      className={`grid min-w-0 grid-cols-1 gap-2 wrap-anywhere ${detail ? "px-5 py-4" : "px-3.5 py-3"} ${inTriage ? "border-t" : "rounded-[10px] border"} ${selected ? "border-amber/70 bg-amber/5" : "border-steel/45 bg-inkwell/40"} ${selection?.pointed.has(item.id) ? "pointed" : ""}`}
+      className={`grid min-w-0 grid-cols-1 gap-2 wrap-anywhere ${detail ? "gap-y-3 p-5" : "px-3 py-4"} ${inTriage ? "border-t border-steel/40" : ""} ${selected ? "bg-amber/5" : ""} ${selection?.pointed.has(item.id) ? "pointed pointed-inside" : ""}`}
     >
       <div className="flex flex-wrap items-center gap-2">
         {selection && !detail && (
@@ -265,18 +266,16 @@ export function WaitingCard({ item, job, onChanged, selection, inTriage = false,
         )}
         <ItemPill item={item} inTriage={inTriage} />
         <FlowLink run={item.latestWork} />
-        {kind && <span className="chip whitespace-normal capitalize">{kind}</span>}
-        <span className="text-[12px] text-bone/70">
-          {item.state === "approval"
-            ? paused
+        {kind && <span className="text-[13px] text-fog capitalize">{kind}</span>}
+        {item.state === "approval" && (
+          <span className={`text-[13px] ${paused ? "text-amber" : "text-fog"}`}>
+            {paused
               ? "Job is paused. Resume it to start."
               : run.mode === "command"
                 ? `Command in ${job ? repoName(job.repoPath) : "directory"}`
-                : `${agentLabel(run.agentOverride ? run.agent : (job?.effectiveAgent ?? run.agent))} · ${job ? repoName(job.repoPath) : "repo"}`
-            : failedRelease
-              ? "Check live state before releasing again"
-              : null}
-        </span>
+                : `${agentLabel(run.agentOverride ? run.agent : (job?.effectiveAgent ?? run.agent))} · ${job ? repoName(job.repoPath) : "repo"}`}
+          </span>
+        )}
       </div>
       <Link to={`/runs/${item.id}`} className="group col-start-1 grid min-w-0 gap-1">
         <span className={`leading-snug font-semibold wrap-anywhere text-bone group-hover:text-amber ${detail ? "text-[18px]" : "line-clamp-2 text-[15px]"}`}>
@@ -284,7 +283,12 @@ export function WaitingCard({ item, job, onChanged, selection, inTriage = false,
         </span>
         <ItemMeta item={item} job={job} now={now} title={title} />
       </Link>
-      {failure && <p className={`text-[13px] leading-relaxed text-red ${detail ? "" : "line-clamp-2"}`}>{failure}</p>}
+      {failedRelease && (
+        <p className="flex items-center gap-2 text-sm font-medium text-amber">
+          <AlertTriangle aria-hidden className="size-4 shrink-0" /> Check live state before releasing again
+        </p>
+      )}
+      {failure && failure !== title && <p className={`text-sm leading-relaxed text-coral ${detail ? "max-w-[72ch]" : "line-clamp-2"}`}>{failure}</p>}
       {isPendingRelease(item) && <ReleaseChecks item={item} job={job} now={now} />}
       {item.withChanges && (
         <p className={`font-mono text-[12px] ${checks === "passed" ? "text-green" : checks === "failed" ? "text-red" : "text-fog"}`}>
@@ -294,7 +298,7 @@ export function WaitingCard({ item, job, onChanged, selection, inTriage = false,
       {item.latestWork.autoReleaseNote && <p className="text-[13px] text-amber">{item.latestWork.autoReleaseNote}</p>}
       <Submission payload={item.root.payload} inboxItem={detail ? undefined : item.id} className="-my-1" />
       {report?.summaryHeadline && report.mode !== "command" && (
-        <InboxReport key={report.id} run={report} detail={detail} />
+        <InboxReport key={report.id} run={report} detail={detail} title={title} />
       )}
       {proposalFailed && !handedOff && (
         <p className="text-[12.5px] text-fog">
@@ -302,14 +306,14 @@ export function WaitingCard({ item, job, onChanged, selection, inTriage = false,
         </p>
       )}
       {!handedOff && item.state === "approval" && run.mode === "command" && job?.command && (
-        <code className="block text-[12px]">{job.command}</code>
+        <code className="block rounded-lg bg-abyss px-3 py-2 text-[13px] whitespace-pre-wrap">{job.command}</code>
       )}
-      <div hidden={Boolean(selection?.selected.size)} className={detail ? "sticky bottom-0 -mx-5 -mb-4 border-t border-steel/40 bg-inkwell px-5 py-3" : ""}>
+      <div hidden={Boolean(selection?.selected.size)} className={detail ? "sticky bottom-0 -mx-5 -mb-5 border-t border-steel/40 bg-inkwell px-5 py-3" : "pt-1"}>
         <ErrorNote error={error} />
         {!handedOff && item.state === "approval" && job?.autoRelease && (
           <p className="mb-2 text-[13px] text-amber">This job can release automatically after checks pass.</p>
         )}
-        <div className="flex flex-wrap justify-end gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-1.5">
           {!handedOff && !inTriage && !heldByBatch && selection?.openPi && !selection.selected.size && (
             <button className="btn btn-pi btn-sm mr-auto" type="button" disabled={busy !== null}
               aria-label={`Open ${title} in Pi`} onClick={() => selection.openPi?.(item, title)}>
@@ -418,8 +422,8 @@ export function TriageCard({ group, jobs, selection, onChanged, detail = false }
   const ticked = items.filter((item) => selection.selected.has(item.id)).length;
   const failures = items.filter((item) => item.state === "failed");
   return (
-    <li className={`min-w-0 rounded-[10px] border ${ticked ? "border-amber/70 bg-amber/5" : "border-steel/30 bg-inkwell/40"} ${!open && items.some((item) => selection.pointed.has(item.id)) ? "pointed" : ""}`}>
-      <div className="flex flex-wrap items-center gap-2 px-4 py-3">
+    <li className={`min-w-0 ${ticked ? "bg-amber/5" : ""} ${!open && items.some((item) => selection.pointed.has(item.id)) ? "pointed pointed-inside" : ""}`}>
+      <div className={`flex flex-wrap items-center gap-3 ${detail ? "p-5" : "px-3 py-4"}`}>
         {!detail && <Tick
           checked={ticked === items.length}
           partial={ticked > 0}
@@ -427,7 +431,7 @@ export function TriageCard({ group, jobs, selection, onChanged, detail = false }
           onChange={(on) => selection.select(items, on)}
         />}
         <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
-          className="grid min-w-0 flex-1 basis-48 grid-cols-[auto_minmax(0,1fr)] items-start gap-x-2 gap-y-1 text-left hover:text-amber">
+          className="grid min-w-0 flex-1 basis-48 cursor-pointer grid-cols-[auto_minmax(0,1fr)] items-start gap-x-2 gap-y-1 text-left hover:text-amber">
           <ChevronRight aria-hidden className={`mt-1 row-span-3 size-4 transition-transform motion-reduce:transition-none ${open ? "rotate-90" : ""}`} />
           <span className="flex flex-wrap items-center gap-2 text-[15px] font-semibold">
             Held by interactive Pi · {items.length} items
@@ -487,7 +491,7 @@ export function FailingCard({
   return (
     <li
       aria-busy={closing}
-      className={`grid min-w-0 grid-cols-1 gap-2 rounded-[10px] border p-3.5 ${ticked ? "border-amber/70 bg-amber/5" : "border-steel/45 bg-inkwell/40"} ${items.some((item) => selection.pointed.has(item.id)) ? "pointed" : ""}`}
+      className={`grid min-w-0 grid-cols-1 gap-2 ${detail ? "gap-y-3 p-5" : "px-3 py-4"} ${ticked ? "bg-amber/5" : ""} ${items.some((item) => selection.pointed.has(item.id)) ? "pointed pointed-inside" : ""}`}
     >
       <div className="flex flex-wrap items-center gap-2">
         {!detail && <Tick
@@ -502,19 +506,19 @@ export function FailingCard({
         </span>
       </div>
       <div className="grid gap-1.5">
-        <span className="text-[15px] leading-snug font-semibold text-bone">{name}</span>
-        <span className="text-[12px] text-fog">
+        <span className={`leading-snug font-semibold text-bone ${detail ? "text-[18px]" : "text-[15px]"}`}>{name}</span>
+        <span className="text-[13px] text-fog">
           First {relativeTime(items[0]!.latest.createdAt, now)} · latest {relativeTime(newest.latest.createdAt, now)}
         </span>
       </div>
       {common && (
-        <p className="line-clamp-2 text-[13px] leading-relaxed text-red">
+        <p className={`text-sm leading-relaxed text-coral ${detail ? "max-w-[72ch]" : "line-clamp-2"}`}>
           {common.text}
           {common.count < items.length && <span className="text-fog"> · {common.count} of them</span>}
         </p>
       )}
-      <div className="flex flex-wrap items-center justify-end gap-2">
-        <button type="button" className="btn btn-ghost btn-sm" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1">
+        <button type="button" className="btn btn-sm mr-auto px-0 text-fog hover:text-bone" aria-expanded={open} onClick={() => setOpen(!open)}>
           <ChevronDown aria-hidden className={`size-3.5 transition-transform duration-150 ${open ? "rotate-180" : ""}`} />
           {open ? "Hide them" : `Show all ${items.length}`}
         </button>
@@ -536,9 +540,9 @@ export function FailingCard({
         </Link>
       </div>
       {open && (
-        <ul className="divide-y divide-steel/30 overflow-hidden rounded-[10px] border border-steel/30 bg-midnight/40">
+        <ul className="divide-y divide-steel/40 border-t border-steel/40">
           {[...items].reverse().map((item) => (
-            <li key={item.id} className={`flex flex-wrap items-center gap-3 px-3 py-2 ${selection.pointed.has(item.id) ? "pointed pointed-inside" : ""}`}>
+            <li key={item.id} className={`flex flex-wrap items-center gap-3 px-3 py-2 ${selection.selected.has(item.id) ? "bg-amber/5" : ""} ${selection.pointed.has(item.id) ? "pointed pointed-inside" : ""}`}>
               <Tick
                 checked={selection.selected.has(item.id)}
                 label={`Select run #${itemRun(item).id}`}
@@ -546,7 +550,7 @@ export function FailingCard({
               />
               {item.latestHandoff && <HandoffChip handoff={item.latestHandoff} />}
               <Link to={`/runs/${itemRun(item).id}`} className="grid min-w-0 flex-1 gap-0.5 hover:text-amber">
-                <span className="truncate text-[13px] text-bone">{failureText(item) ?? "Failed"}</span>
+                <span className="line-clamp-2 text-sm">{failureText(item) ?? "Failed"}</span>
                 <span className="text-[12px] text-fog">
                   Run #{itemRun(item).id} · {relativeTime(item.latest.createdAt, now)}
                   {item.runs.length > 1 && ` · ${item.runs.length} runs`}
@@ -573,9 +577,9 @@ function PastFailuresRow({ group, job, jobs }: { group: ItemGroup; job: Job | un
         type="button"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
-        className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 px-4 py-3 text-left transition-colors duration-150 hover:bg-inkwell/70 sm:grid-cols-[210px_minmax(0,1fr)_auto] sm:px-5"
+        className="grid w-full cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 px-3 py-3 text-left transition-colors hover:bg-inkwell/70 @2xl:grid-cols-[13rem_minmax(0,1fr)_auto] @2xl:px-4"
       >
-        <span className="col-span-2 sm:col-span-1">
+        <span className="col-span-2 @2xl:col-span-1">
           <span className="pill pill-muted">
             <span aria-hidden className="size-1.5 rounded-full bg-current" />
             {items.length} past failures

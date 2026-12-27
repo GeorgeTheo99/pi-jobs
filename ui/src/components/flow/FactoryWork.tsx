@@ -17,11 +17,11 @@ function Rows({ entries, jobs }: { entries: WorkEntry[]; jobs: Map<number, Job> 
       const job = jobs.get(jobId);
       const detail = !reasons.some(reason => reason.state === state) || (state === "failed" && status !== "Failed");
       return <li key={`${to}:${runId}:${i}`}>
-        <Link to={to} className="group grid min-h-12 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2 gap-y-0.5 rounded py-2.5 text-sm hover:bg-inkwell @xl/work:px-2">
-          <span className="col-span-2 font-semibold wrap-anywhere group-hover:text-amber @xl/work:col-span-1">{title}</span>
-          <span className="col-start-1 row-start-2 text-xs wrap-anywhere text-fog">{job && job.name !== title && `${job.name} · `}<span className="whitespace-nowrap">Run #{runId}</span></span>
-          {detail && <span className={`col-start-2 row-start-2 text-xs font-medium @xl/work:row-span-2 @xl/work:row-start-1 ${state === "failed" ? "text-coral" : "text-fog"}`}>{status}</span>}
-          <ChevronRight aria-hidden className="col-start-3 row-span-2 row-start-1 size-4 text-fog group-hover:text-amber" />
+        <Link to={to} className="group grid min-h-12 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2 gap-y-1 rounded-lg py-2.5 text-sm hover:bg-inkwell @xl/work:px-2 @3xl/work:grid-cols-[minmax(0,1fr)_minmax(0,28%)_10rem_auto] @3xl/work:gap-x-4">
+          <span className="col-span-2 font-medium wrap-anywhere group-hover:text-amber @3xl/work:col-span-1">{title}</span>
+          <span className="col-start-1 row-start-2 text-[13px] wrap-anywhere text-fog @3xl/work:col-start-2 @3xl/work:row-start-1">{job && job.name !== title && `${job.name} · `}<span className="whitespace-nowrap">Run #{runId}</span></span>
+          {detail && <span className={`col-start-2 row-start-2 text-right text-[13px] font-medium @3xl/work:col-start-3 @3xl/work:row-start-1 ${state === "failed" ? "text-coral" : "text-fog"}`}>{status}</span>}
+          <ChevronRight aria-hidden className="col-start-3 row-span-2 row-start-1 size-4 text-fog group-hover:text-amber @3xl/work:col-start-4 @3xl/work:row-span-1" />
         </Link>
       </li>;
     })}

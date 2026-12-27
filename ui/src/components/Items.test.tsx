@@ -112,6 +112,28 @@ test("every waiting card has a tick (including approvals and failed releases), a
     </MemoryRouter>,
   );
   expect(screen.getAllByRole("checkbox")).toHaveLength(2);
+  expect(screen.getByText("Check live state before releasing again")).toBeTruthy();
+  expect(screen.getByRole("link", { name: "Check release" }).getAttribute("href")).toBe("/runs/7");
+  expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+});
+
+test("a paused approval shows the auto-release warning and previews Pi without starting work", () => {
+  const approval = item(5, "approval", { mode: "change", status: "awaiting_approval", error: null });
+  const openPi = vi.fn();
+  const onChanged = vi.fn();
+  render(
+    <MemoryRouter>
+      <ul>
+        <WaitingCard item={approval} job={{ ...job, enabled: false, autoRelease: true }} onChanged={onChanged} selection={selection({ openPi })} />
+      </ul>
+    </MemoryRouter>,
+  );
+  expect(screen.getByText(/Job is paused/)).toBeTruthy();
+  expect(screen.getByText(/can release automatically/)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Start" }).hasAttribute("disabled")).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Open Site sync in Pi" }));
+  expect(openPi).toHaveBeenCalledWith(approval, "Site sync");
+  expect(onChanged).not.toHaveBeenCalled();
 });
 
 test("reading an approval in place does not select, navigate, or start work, and stays open across refreshes", () => {

@@ -10,7 +10,7 @@ import { FlowLink } from "./flow/FlowLink";
 export function RunList({ runs, jobNames, compact = false }: { runs: Run[]; jobNames?: Map<number, string>; compact?: boolean }) {
   const now = useNow(1000);
   return (
-    <ul className="divide-y divide-steel/35 overflow-hidden rounded-[14px] border border-steel/40 bg-inkwell/40">
+    <ul className="divide-y divide-steel/35 border-y border-steel/40">
       {runs.map((run) => {
         // What a webhook or watch run is about, so a list of them (or of runs to approve) says more than "Watch".
         const { headline } = summarizePayload(run.payload);
@@ -33,7 +33,7 @@ export function RunList({ runs, jobNames, compact = false }: { runs: Run[]; jobN
                 <StatusPill run={run} />
               </span>
               <div className="min-w-0">
-                <div className="truncate text-[14px] font-semibold">
+                <div className="line-clamp-2 text-[14px] font-semibold wrap-anywhere">
                   <span className="font-mono text-fog">#{run.id}</span>{" "}
                   {/* What the run was about leads; the job's name follows below. */}
                   {headline ?? (jobNames ? (jobNames.get(run.jobId) ?? "Deleted job") : TRIGGER_LABELS[run.trigger])}
@@ -48,12 +48,12 @@ export function RunList({ runs, jobNames, compact = false }: { runs: Run[]; jobN
                   {compact && (run.commits ?? 0) > 0 && <span className="text-bone"> · +{run.commits}</span>}
                 </div>
               </div>
-              <div className={`min-w-0 break-words font-mono text-[12.5px] text-fog ${compact ? "hidden" : ""}`}>
-                {failed && failText ? (
+              <div className={`min-w-0 break-words font-mono max-sm:empty:hidden text-[12.5px] text-fog ${compact ? "hidden" : ""}`}>
+                {failed && failText && failText !== headline ? (
                   <span className="line-clamp-2 font-sans text-red" title={failText}>
                     {failText}
                   </span>
-                ) : run.summaryHeadline && !compact && run.mode !== "command" ? (
+                ) : run.summaryHeadline && run.summaryHeadline !== headline && !compact && run.mode !== "command" ? (
                   <span className="line-clamp-2 font-sans text-bone/90" title={run.summaryHeadline}>
                     {run.summaryHeadline}
                   </span>
@@ -64,12 +64,12 @@ export function RunList({ runs, jobNames, compact = false }: { runs: Run[]; jobN
                     {run.commits !== null && <span className="shrink-0 text-bone">+{run.commits}</span>}
                   </span>
                 ) : run.status === "succeeded" ? (
-                  run.mode === "command" ? (run.summaryHeadline ? <span className="line-clamp-2 font-sans text-bone/90">{run.summaryHeadline}</span> : "Succeeded") : "No changes"
+                  run.mode === "command" ? (run.summaryHeadline && run.summaryHeadline !== headline && <span className="line-clamp-2 font-sans text-bone/90">{run.summaryHeadline}</span>) : "No changes"
                 ) : (
-                  failText
+                  failText !== headline && failText
                 )}
               </div>
-              <div className={`text-[12.5px] tabular-nums sm:text-right ${dur.slept ? "text-amber" : "text-fog"}`}>
+              <div className={`text-[12.5px] tabular-nums ${dur.text === "—" ? "max-sm:hidden" : ""} sm:text-right ${dur.slept ? "text-amber" : "text-fog"}`}>
                 {dur.text}
               </div>
             </Link>

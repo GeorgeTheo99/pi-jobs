@@ -2,13 +2,22 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type { ManagerFrame, ManagerLive } from "../../../src/manager-types";
 import { api } from "@/lib/api";
 import { setChatDraft } from "@/lib/chatState";
-import { MemoryRouter, Outlet, Route, Routes } from "react-router-dom";
+import { Link, MemoryRouter, Outlet, Route, Routes } from "react-router-dom";
+import { WorkspacePage } from "./WorkspacePage";
 import { ManagerPage as Manager } from "./ManagerPage";
 
-function ManagerPage() {
-  return <MemoryRouter><Routes>
-    <Route element={<Outlet context={{ data: [] }} />}><Route path="/" element={<Manager />} /></Route>
-  </Routes></MemoryRouter>;
+function ManagerPage({ initial = "/" }: { initial?: string }) {
+  return <MemoryRouter initialEntries={[initial]}>
+    <Link to="/">Manager</Link>
+    <Link to="/factory">Factory</Link>
+    <Routes>
+      <Route element={<Outlet context={{ data: [] }} />}>
+        <Route path="/" element={<Manager />} />
+        <Route path="/factory" element={<WorkspacePage />} />
+        <Route path="/outcomes" element={<WorkspacePage outcomes />} />
+      </Route>
+    </Routes>
+  </MemoryRouter>;
 }
 
 const idle: ManagerFrame = {
@@ -62,16 +71,47 @@ test("Factory reuses the conversation; only final assistant proposals open as dr
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "Keep this note" } });
   fireEvent.click(screen.getByText("Factory"));
   await screen.findByRole("group", { name: "Factory stages" });
-  fireEvent.click(screen.getByText("Conversation"));
+  fireEvent.click(screen.getByRole("link", { name: "Manager" }));
+  await act(async () => frame());
   expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Keep this note");
   fireEvent.click(screen.getByText("Factory"));
   fireEvent.click(await screen.findByText("Ask Manager"));
+  await act(async () => frame());
   const editor = screen.getByRole("textbox") as HTMLTextAreaElement;
   expect(editor.value).toContain("Keep this note\n\nReview the Factory stage");
   expect(editor.value).toContain("run IDs 7");
   expect(document.activeElement).toBe(editor);
   expect(api.tellManager).not.toHaveBeenCalled();
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "" } });
+});
+
+test("an old Outcomes bookmark opens without the conversation or any message", async () => {
+  vi.spyOn(api, "jobs").mockResolvedValue([]);
+  vi.spyOn(api, "items").mockResolvedValue([]);
+  vi.spyOn(api, "outcomes").mockResolvedValue([]);
+  render(<ManagerPage initial="/?view=factory&stage=Goals" />);
+  await screen.findByRole("heading", { name: "Outcomes" });
+  expect(api.managerStream).not.toHaveBeenCalled();
+  expect(api.tellManager).not.toHaveBeenCalled();
+});
+
+test("the work summary links to decisions, open outcomes and active work without sending a message", async () => {
+  vi.spyOn(api, "jobs").mockResolvedValue([{ id: 4, name: "Shop" }] as Awaited<ReturnType<typeof api.jobs>>);
+  const rows = [["failed", "Restore check"], ["running", "Check receipts"]].map(([state, title], i) => ({
+    id: i + 1, state, latestWorkId: i + 1, runs: [{ id: i + 1, jobId: 4, mode: "change", payload: JSON.stringify({ title }) }],
+  }));
+  vi.spyOn(api, "outcomes").mockResolvedValue([
+    { id: 6, goal: "Reliable receipts", status: "open" }, { id: 7, goal: "Retired goal", status: "stopped" },
+  ] as Awaited<ReturnType<typeof api.outcomes>>);
+  render(<MemoryRouter><Routes>
+    <Route element={<Outlet context={{ data: [], work: { data: rows } }} />}><Route path="/" element={<Manager />} /></Route>
+  </Routes></MemoryRouter>);
+  await act(async () => frame());
+  expect((await screen.findByRole("link", { name: /Restore check/ })).getAttribute("href")).toBe("/runs/1");
+  expect(screen.getByRole("link", { name: /Check receipts/ }).getAttribute("href")).toBe("/runs/2");
+  expect(screen.getByRole("link", { name: "Reliable receipts" }).getAttribute("href")).toBe("/outcomes?id=6");
+  expect(screen.queryByText("Retired goal")).toBeNull();
+  expect(api.tellManager).not.toHaveBeenCalled();
 });
 
 test("a proposed outcome opens an editable draft with the named items, never an automatic write", async () => {

@@ -8,7 +8,7 @@ session, [pi-shared](https://github.com/GeorgeTheo99/pi-shared)'s `jobs_*` tools
 run and inspect jobs in natural language. [Command jobs](#command-jobs) run any shell command on
 the same triggers, in place of cron or launchd jobs.
 
-[**Job Manager**](#job-manager) is the home page: one continuing Pi session with live replies
+[**Manager**](#job-manager) is the home page: one continuing Pi session with live replies
 and clickable decisions. The [**Inbox**](#the-inbox) is still the queue, available with or
 without Pi.
 
@@ -186,7 +186,8 @@ propose lasting fixes for repeated problems. See
 **Inbox** is for decisions. On a wide screen, use the arrow keys to move between reports,
 Enter to focus the detail and Escape to return to the list. Use the checkboxes to act on a group.
 **Activity** shows individual runs, including retries. **Sessions** lists Pi windows alongside
-in-app chats and shows which items Pi owns. Use **Quick find** (⌘K or Ctrl+K) to open a job or page.
+in-app chats and shows which items Pi owns. Use **Quick find** (⌘K or Ctrl+K) to open a job, outcome or page.
+On phones, use **More** for Jobs, Activity, Sessions, Settings and Feedback.
 
 On **Jobs**, select a row, a folder or all matching jobs. A filter doesn't silently clear your
 selection: **Exclude N hidden** drops the jobs outside the current results. Select **Run**,
@@ -249,8 +250,8 @@ read its configuration and see recent tasks. **History** shows prior tasks and P
 
 ## Outcomes
 
-An outcome describes a result, not an attempt. Go to **Job Manager → Factory → Outcomes**,
-choose **Track outcome** under **Actions** on an Inbox selection, or tell Job Manager
+An outcome describes a result, not an attempt. Go to **Outcomes** (`/outcomes`),
+choose **Track outcome** on an Inbox selection or unlinked run, or tell Job Manager
 “Track whether customers receive one receipt per order, even after a retry.” A Manager
 proposal opens an editable draft. Only **Start tracking** saves it.
 
@@ -303,7 +304,7 @@ open the corresponding flow when available.
 
 ### Factory
 
-**Job Manager → Factory** (also **Jobs → Factory overview**) opens on work waiting for you.
+**Factory** (`/factory`) opens on work waiting for you. Existing Factory bookmarks still work.
 The Inbox remains the queue for individual decisions. Factory groups work across jobs by
 what needs attention, starting with failed releases. The status lists don’t overlap:
 **Waiting for you**, **In progress**, **Partly released** and **Finished**. Use **By stage**
@@ -527,8 +528,11 @@ deployment or verification didn't finish.
 
 ### Job Manager
 
-Open **Job Manager** (`/`) and ask “Which failures are related?” or “What's ready to release?”
-The same conversation follows you across devices. Pi streams its reply and current activity;
+Open **Manager** (`/`) and ask “Which failures are related?” or “What's ready to release?”
+The same conversation follows you across devices. On wide screens, the work summary links
+to waiting items, open outcomes and recent work in progress. **Ask Manager** in Factory or
+Outcomes adds a question to your draft without sending it or answering any pending confirmation.
+Pi streams its reply and current activity;
 choose an option or type your own answer. **Confirm** and **Decline** answer the pending
 confirmation, as do an unqualified “yes” or “no”. **Send instead** stops that request and gives Pi new instructions, never an
 implicit approval. **Stop** interrupts Pi, not any jobs it already started. Leaving the tab

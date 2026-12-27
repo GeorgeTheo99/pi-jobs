@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.49.0",
+  "version": "0.50.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Track outcomes in Factory, from an Inbox selection or with a draft from Job Manager. Set success criteria and follow linked work through retries and batch changes. Record evidence, stop tracking or reopen an outcome without changing the underlying work. Long confirmations now open at the decision."
+    "releaseNotes": "Manager, Inbox, Outcomes and Factory now have their own navigation. Review waiting work beside the Manager conversation on wide screens, find goals with Quick find and follow linked runs back to their success criteria. The new Outcomes workspace keeps evidence, decisions and history together. Existing Factory bookmarks still work."
   },
   "private": true,
   "license": "Apache-2.0",

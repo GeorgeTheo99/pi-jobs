@@ -1,7 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes } from "react-router-dom";
 import { Layout } from "@/components/Layout";
 import { CHANGED_EVENT, type Finding, type ItemData, type ItemState, type Run } from "@/lib/api";
+import { outcomeView } from "@/lib/outcomeProposal";
 import { InboxPage } from "./InboxPage";
 
 const run = (overrides: Partial<Run>): Run => ({
@@ -414,6 +415,45 @@ test("Select all sends one Pi triage prompt, including grouped failures, the not
   expect(server.posts).toHaveLength(2);
 });
 
+test("Track outcome opens a draft for the selected items without opening Actions, chat or starting work", async () => {
+  const server = serve(false);
+  // A later run must not replace the root item ID in the draft.
+  server.items[1].runs.push(run({ id: 17, itemId: 4 }));
+  const router = createMemoryRouter([
+    { element: <Layout />, children: [{ path: "/inbox", element: <InboxPage /> }] },
+    { path: "*", element: null },
+  ], { initialEntries: ["/inbox"] });
+  render(<RouterProvider router={router} />);
+  fireEvent.click(await screen.findByRole("checkbox", { name: /Select all 3 failures/ }));
+  const bar = within(screen.getByRole("region", { name: "Selected items" }));
+  expect(bar.getByRole("button", { name: "Actions", expanded: false })).toBeTruthy();
+  const track = bar.getByRole("link", { name: "Track outcome" });
+  expect(track.getAttribute("href")).toBe(outcomeView);
+  await act(async () => fireEvent.click(track));
+  expect(router.state.location.state).toEqual({ outcomeDraft: { goal: "", success: "", itemIds: [2, 6, 4] } });
+  expect(server.posts).toEqual([]);
+});
+
+test("selection limits and keyboard dismissal leave the draft and selection intact", async () => {
+  const server = serve(true);
+  server.items = Array.from({ length: 51 }, (_, i) => item(i + 1, "failed"));
+  renderInbox();
+  fireEvent.click(await screen.findByRole("button", { name: "Select all" }));
+  const bar = within(screen.getByRole("region", { name: "Selected items" }));
+  expect(bar.queryByRole("link", { name: "Track outcome" })).toBeNull();
+  expect(bar.getByText(/up to 50 items/)).toBeTruthy();
+  const note = bar.getByLabelText("Note for selected items");
+  fireEvent.change(note, { target: { value: "Investigate" } });
+  const toggle = bar.getByRole("button", { name: "Actions" });
+  fireEvent.click(toggle);
+  fireEvent.keyDown(bar.getByRole("button", { name: "Close 51" }), { key: "Escape" });
+  expect(document.activeElement).toBe(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(bar.getByDisplayValue("Investigate")).toBe(note);
+  expect(bar.getByText("51 selected")).toBeTruthy();
+  expect(server.posts).toEqual([]);
+});
+
 test("a single selection prioritizes Pi and retains the item composer", async () => {
   const server = serve(true);
   server.items = [server.items.at(-1)!];
@@ -538,8 +578,9 @@ test("selecting multiple items lets you pick an agent/model (e.g. pi:agy), give 
     await screen.findByText("Failed 3 times");
 
     // Per-repo quick-select filter appears in Waiting for you (`my-ai · 2`, `repo · 4`).
-    const myaiChip = screen.getByRole("button", { name: "my-ai · 2" });
+    const myaiChip = screen.getByRole("button", { name: "Select my-ai · 2", pressed: false });
     fireEvent.click(myaiChip);
+    expect(myaiChip.getAttribute("aria-pressed")).toBe("true");
     const bar = screen.getByRole("region", { name: "Selected items" });
     expect(bar.textContent).toContain("2 selected");
     expect(bar.textContent).toContain("my-ai");

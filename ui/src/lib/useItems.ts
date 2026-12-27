@@ -18,5 +18,6 @@ export function useItems(interval = 4000, jobId?: number) {
     jobList: jobs.data,
     error: runs.error ?? jobs.error,
     refresh: runs.refresh,
+    refreshJobs: jobs.refresh,
   };
 }

@@ -1,6 +1,5 @@
-import { ChevronDown } from "lucide-react";
+import { Activity, ChevronDown } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
 import type { ManagerState } from "../../../src/manager-types";
 import { api } from "@/lib/api";
 import { dateTime, relativeTime } from "@/lib/format";
@@ -16,11 +15,8 @@ function ReviewTime({ label, at, now }: { label: string; at: number | null; now:
   </div>;
 }
 
-const viewLink = "-mb-px flex min-h-11 items-center border-b-2 border-transparent text-fog hover:text-bone aria-[current=page]:border-amber aria-[current=page]:text-amber";
-
-export function ManagerHeader({ data, factory, busy, offline }: {
+export function ManagerHeader({ data, busy, offline }: {
   data: ManagerState;
-  factory: boolean;
   busy: boolean;
   offline: boolean;
 }) {
@@ -64,17 +60,14 @@ export function ManagerHeader({ data, factory, busy, offline }: {
   }
 
   return <>
-    <header className="relative z-10 flex shrink-0 flex-wrap items-center gap-x-3 border-b border-steel/40 @min-[32rem]:min-h-13">
-      <h1 className="page-heading text-xl @min-[34rem]:mr-5 @min-[34rem]:text-2xl">Job Manager</h1>
-      {!live?.question && <nav aria-label="Manager view" className="order-last flex w-full gap-5 self-stretch text-[13px] font-semibold @min-[32rem]:order-none @min-[32rem]:w-auto">
-        <Link to="/" aria-current={!factory ? "page" : undefined} className={viewLink}>Conversation</Link>
-        <Link to="/?view=factory" aria-current={factory ? "page" : undefined} className={viewLink}>Factory</Link>
-      </nav>}
+    <header className="relative z-10 flex shrink-0 flex-wrap items-center gap-x-2 border-b border-steel/40 pb-1 sm:pb-3">
+      <h1 className="page-heading">Manager</h1>
       <div className="ml-auto" ref={reviews}>
-        <button ref={trigger} type="button" aria-expanded={open} aria-controls="manager-reviews"
+        <button ref={trigger} type="button" aria-expanded={open} aria-controls="manager-reviews" aria-label={`Inbox reviews: ${mode}`}
           className="group flex min-h-11 cursor-pointer items-center gap-1 rounded-md text-[13px] text-fog hover:text-bone aria-expanded:text-bone"
           onClick={() => setOpen(!open)}>
-          <span className="first-letter:uppercase"><span className="@max-[21rem]:sr-only">Inbox</span> reviews: <strong aria-live="polite" className="font-semibold text-bone">{mode}</strong></span>
+          <Activity aria-hidden className={`size-4 ${heartbeat ? "text-green" : ""}`} />
+          <span className="@max-[28rem]:sr-only">Inbox reviews:</span> <strong aria-live="polite" className="font-medium text-bone">{mode}</strong>
           <ChevronDown aria-hidden className="size-3.5 group-aria-expanded:rotate-180" />
         </button>
         <div id="manager-reviews" hidden={!open}

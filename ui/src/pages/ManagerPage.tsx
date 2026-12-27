@@ -1,11 +1,13 @@
-import { Activity, ArrowDown, ArrowRight, ArrowUp, LoaderCircle, Square } from "lucide-react";
+import { Activity, ArrowDown, ArrowRight, ArrowUp, CircleHelp, FileCheck, LoaderCircle, Square } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useOutletContext, useSearchParams } from "react-router-dom";
 import type { ManagerAnswer, ManagerMessage, ManagerQuestion } from "../../../src/manager-types";
 import { AgentSelect } from "@/components/AgentSelect";
 import { ManagerHeader } from "@/components/ManagerHeader";
 import { Markdown } from "@/components/Markdown";
-import { FactoryView } from "@/components/flow/FactoryView";
+import { LegacyFactory } from "./WorkspacePage";
+import type { InboxContext } from "@/components/Layout";
+import { ManagerBrief } from "@/components/ManagerBrief";
 import { FlowProposalPreview } from "@/components/flow/FlowProposalPreview";
 import { outcomeView, splitOutcomeProposal } from "@/lib/outcomeProposal";
 import { splitFlowProposal } from "@/lib/flowProposal";
@@ -23,14 +25,16 @@ const Message = memo(function Message({ message }: { message: ManagerMessage }) 
   const proposal = role === "assistant" ? splitFlowProposal(text) : null;
   if (role === "notice") return <p className="text-sm text-coral" role="status">{text}</p>;
   return (
-    <article className={owner ? "ml-auto w-fit max-w-[90%] rounded-2xl rounded-br-md bg-channel px-4 py-3" : "max-w-[72ch]"}>
-      <header className="mb-1.5 flex items-center gap-2 text-xs text-fog">
-        {role === "review" && <Activity aria-hidden className="size-3.5 text-amber" />}
-        <strong className={owner ? "sr-only" : "text-bone"}>{owner ? "You" : role === "review" ? "Inbox review" : "Pi"}</strong>
+    <article className={owner ? "ml-auto w-fit max-w-[90%] rounded-xl rounded-br-sm bg-channel/85 px-4 py-3"
+      : role === "review" ? "max-w-[72ch] border-y border-steel/40 py-3 text-bone/90" : "max-w-[72ch]"}>
+      <header className={`mb-1.5 flex items-center gap-2 text-xs text-fog ${owner ? "justify-end" : ""}`}>
+        {role === "review" && <Activity aria-hidden className="size-4" />}
+        {role === "assistant" && <img alt="" src={`${import.meta.env.BASE_URL}favicon.svg`} className="size-[18px]" />}
+        <strong className={owner ? "sr-only" : "text-[13px] font-semibold text-bone"}>{owner ? "You" : role === "review" ? "Inbox review" : "Pi"}</strong>
         <time dateTime={iso} title={dateTime(iso)}>{new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</time>
       </header>
       {owner ? <p className="text-[15px] leading-relaxed whitespace-pre-wrap wrap-anywhere">{text}</p> : <Markdown text={outcome?.message ?? proposal?.message ?? text} />}
-      {outcome && <div className="mt-3 space-y-2 border-l-2 border-steel pl-3 text-sm wrap-anywhere">
+      {outcome && <div className="mt-4 space-y-2 rounded-lg border border-steel/60 bg-inkwell p-4 text-sm wrap-anywhere">
         <p className="font-semibold">{outcome.draft.goal}</p>
         <p className="whitespace-pre-wrap">{outcome.draft.success}</p>
         <Link className="btn btn-ghost" state={{ outcomeDraft: outcome.draft }} to={outcomeView}>Review outcome</Link>
@@ -46,8 +50,11 @@ function Question({ question, onAnswer, busy }: {
   busy: boolean;
 }) {
   return (
-    <section aria-labelledby="manager-question" className="space-y-3 rounded-xl border border-steel/70 bg-inkwell p-4">
-      <h2 id="manager-question" className="text-[15px] font-semibold whitespace-pre-wrap wrap-anywhere">{question.title}</h2>
+    <section aria-labelledby="manager-question" className="space-y-4 rounded-xl border border-amber/45 bg-inkwell p-4 sm:p-5">
+      <h2 id="manager-question" className="flex items-start gap-2.5 text-[17px] font-semibold tracking-tight whitespace-pre-wrap wrap-anywhere">
+        {question.method === "confirm" ? <FileCheck aria-hidden className="mt-0.5 size-5 shrink-0 text-amber" /> : <CircleHelp aria-hidden className="mt-0.5 size-5 shrink-0 text-amber" />}
+        {question.title}
+      </h2>
       {question.message && <p className="text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere">
         {/* Keep confirmation text literal, including commands and newlines. Only link exact local IDs. */}
         {question.message.split(/(\[(?:Run|Job) #\d+\]\(\/(?:runs|jobs)\/\d+\))/).map((part, index) => {
@@ -57,7 +64,7 @@ function Question({ question, onAnswer, busy }: {
             : part;
         })}
       </p>}
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap gap-2 border-t border-steel/40 pt-4">
         {question.method === "confirm" ? <>
           <button type="button" className="btn btn-primary" disabled={busy} onClick={() => onAnswer({ confirmed: true })}>Confirm</button>
           <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => onAnswer({ confirmed: false })}>Decline</button>
@@ -85,8 +92,14 @@ const DRAFT = "job-manager";
 const suggestions = ["What needs my attention?", "What’s ready to release?", "Find related failures"];
 
 export function ManagerPage() {
+  const [params] = useSearchParams();
+  return params.get("view") === "factory" ? <LegacyFactory /> : <Conversation />;
+}
+
+function Conversation() {
   const { data, offline, loadEarlier } = useManager();
-  const [params, setParams] = useSearchParams();
+  const inbox = useOutletContext<InboxContext>();
+  const { state } = useLocation();
   const [draft, setDraft] = useState(() => getChatDraft(DRAFT));
   const [reply, setReply] = useState<{ id: string; text: string } | null>(null);
   const [error, setError] = useState<Error | null>(null);
@@ -104,14 +117,12 @@ export function ManagerPage() {
   const messages = data?.messages;
   const disabled = busy || offline;
   const working = live && !question && !live.review;
-  const factory = params.get("view") === "factory" && !question;
-
-  const focusAfterDraft = useRef(false);
+  const focusAfterDraft = useRef(!!state?.focusDraft);
   useEffect(() => {
-    if (factory || !focusAfterDraft.current) return;
+    if (!data || question || !focusAfterDraft.current) return;
     focusAfterDraft.current = false;
-    if (!question) editor.current?.focus();
-  }, [factory, question]);
+    editor.current?.focus();
+  }, [data, question]);
 
   useLayoutEffect(() => {
     const node = scroller.current;
@@ -124,7 +135,7 @@ export function ManagerPage() {
       const decision = question?.method === "confirm" ? node.querySelector<HTMLElement>("#manager-question") : null;
       node.scrollTop = decision ? Math.max(0, decision.offsetTop - 24) : node.scrollHeight;
     }
-  }, [messages, live?.text, live?.activity, question?.id, question?.method, factory]);
+  }, [messages, live?.text, live?.activity, question?.id, question?.method]);
 
   useEffect(() => {
     if (input && !question?.allowCustom) editor.current?.focus({ preventScroll: true });
@@ -175,20 +186,10 @@ export function ManagerPage() {
   const confirmation = question?.method === "confirm" ? typedConfirmation(text) : null;
 
   return (
-    <div className={`@container-size/manager mx-auto flex h-full min-h-0 flex-col ${factory ? "" : "max-w-[828px]"}`}>
-      <ManagerHeader data={data} factory={factory} busy={busy} offline={offline} />
-      {factory && <div className="min-h-0 flex-1 overflow-auto py-3 sm:py-5">
-        <FactoryView embedded onAsk={working || disabled ? undefined : (prompt) => {
-          // Never send the question or discard a draft just because a stage was selected.
-          const question = draft.trim() ? `${draft}\n\n${prompt}` : prompt;
-          if (question.length > 20000) {
-            setError(new Error("The question won’t fit alongside your draft. Shorten the draft or choose fewer items."));
-          } else updateDraft(question);
-          focusAfterDraft.current = true;
-          setParams({});
-        }} />
-      </div>}
-      {!empty && <div ref={scroller} hidden={factory} aria-label="Conversation" role="region" tabIndex={0}
+    <div className={inbox.work ? "grid h-full min-h-0 grid-cols-[minmax(0,1fr)_minmax(18rem,28%)] gap-9" : "h-full min-h-0"}>
+      <div className="@container-size/manager mx-auto flex h-full min-h-0 w-full max-w-[52rem] flex-col">
+      <ManagerHeader data={data} busy={busy} offline={offline} />
+      {!empty && <div ref={scroller} aria-label="Conversation" role="region" tabIndex={0}
         onScroll={event => {
           const node = event.currentTarget;
           pin.current = node.scrollHeight - node.clientHeight - node.scrollTop < 64;
@@ -214,23 +215,23 @@ export function ManagerPage() {
           )}
         </div>
       </div>}
-      <div hidden={factory} className={empty
+      <div className={empty
         ? "my-auto min-h-0 w-full max-w-xl self-center overflow-y-auto overscroll-contain px-1 py-2"
         : "relative shrink-0 pt-2"}>
         {empty && <>
-          <h2 className="mb-1.5 text-[23px] leading-tight font-bold tracking-tight sm:text-[32px]">What should we work on?</h2>
+          <h2 className="mb-2 text-2xl leading-tight font-semibold tracking-[-0.035em] sm:text-[32px]">What outcome are we aiming for?</h2>
           <p className="mb-3 text-sm text-fog sm:mb-5">Pi can manage jobs, run commands and edit files on this server.</p>
         </>}
         {!empty && away && <button type="button" className="btn btn-ghost absolute bottom-full left-1/2 mb-2 -translate-x-1/2 bg-inkwell" onClick={bottom}>
           <ArrowDown aria-hidden className="size-4" />Latest
         </button>}
         <ErrorNote error={error} />
-        <form onSubmit={submit} className="manager-composer rounded-2xl border border-steel/70 bg-inkwell px-3 pt-3 pb-2 focus-within:border-amber/70 sm:px-4 sm:pb-3">
+        <form onSubmit={submit} className="manager-composer rounded-xl border border-steel/65 bg-inkwell px-3 pt-3 pb-2 transition-colors focus-within:border-amber/70 sm:px-4 sm:pb-3">
           <textarea ref={editor} rows={1} maxLength={20000} value={text} readOnly={busy}
             onChange={e => replyId ? setReply({ id: replyId, text: e.target.value }) : updateDraft(e.target.value)}
             aria-label={question ? "Reply to Pi" : "Message Job Manager"}
             aria-describedby={question ? "manager-question" : undefined}
-            placeholder={input ? question.placeholder || "Type your answer" : question?.method === "confirm" ? "Yes, no, or different instructions" : question ? "Type a different instruction" : "Ask Pi or give instructions"}
+            placeholder={input ? question.placeholder || "Type your answer" : question?.method === "confirm" ? "Yes, no, or different instructions" : question ? "Type a different instruction" : "Ask Pi or describe a goal"}
             onKeyDown={event => {
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && !working) {
                 event.preventDefault();
@@ -260,6 +261,8 @@ export function ManagerPage() {
           </button>)}
         </div>}
       </div>
+      </div>
+      {inbox.work && <ManagerBrief inbox={inbox} />}
     </div>
   );
 }

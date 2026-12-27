@@ -6,6 +6,7 @@ import { ApiError, api, type Job, type Run } from "@/lib/api";
 import { JobPage } from "@/pages/JobPage";
 import { splitFlowProposal } from "@/lib/flowProposal";
 import { FlowProposalPreview } from "./FlowProposalPreview";
+import { WorkspacePage } from "@/pages/WorkspacePage";
 import { JobsPage } from "@/pages/JobsPage";
 
 const flow = parseJobFlow({ steps: [
@@ -243,7 +244,7 @@ test("factory counts use server item states and findings; repository selection s
   vi.spyOn(api, "factory").mockResolvedValue({ plans: [], evidence: [], truncated: false });
   const finding = { title: "Recurring failure", jobId: 2, id: 11, lastRunId: 4 };
   render(<MemoryRouter initialEntries={["/jobs?view=factory"]}><Routes>
-    <Route element={<Outlet context={{ data: [finding] }} />}><Route path="/jobs" element={<JobsPage />} /></Route>
+    <Route element={<Outlet context={{ data: [finding] }} />}><Route path="/jobs" element={<JobsPage />} /><Route path="/factory" element={<WorkspacePage />} /></Route>
   </Routes></MemoryRouter>);
   await screen.findByText("Recurring failure");
   expect(screen.getByRole("button", { name: /Waiting for you.*2/ })).toBeTruthy();

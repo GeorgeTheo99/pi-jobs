@@ -1,6 +1,6 @@
-import { ArrowLeft, GitFork, ListChecks, Workflow } from "lucide-react";
+import { ArrowLeft, ChevronDown, GitFork, ListChecks, Workflow } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
-import { Link, useLocation, useOutletContext, useSearchParams } from "react-router-dom";
+import { Link, useOutletContext, useSearchParams } from "react-router-dom";
 import { type InboxContext } from "../Layout";
 import { OpenInPi } from "../OpenInPi";
 import { ErrorNote, PageHeader, Skeleton } from "../ui";
@@ -11,12 +11,11 @@ import { usePoll } from "@/lib/usePoll";
 import { flowUrl, repoName } from "@/lib/format";
 import { ConnectionSummary, FactoryJobs, FactoryNetwork } from "./FactoryNetwork";
 import { FactoryPlanEditor, type PlanDraft } from "./FactoryPlanEditor";
-import { FactoryOutcomes } from "./FactoryOutcomes";
 import { FactoryWork } from "./FactoryWork";
 
 const waiting = queues[0];
 const workViews: WorkView[] = [...queues, ...stages];
-type View = WorkView | "Jobs" | "Connections" | "Goals";
+type View = WorkView | "Jobs" | "Connections";
 
 function Evidence({ edge }: { edge: Connection }) {
   return <>
@@ -42,20 +41,30 @@ function FactoryNav({ view, counts, jobs, repo, select, filter }: {
 }) {
   const repos = new Map(jobs.map(job => [job.repoPath, job.id]));
   const paths = [...repos.keys()].sort((a, b) => repoName(a).localeCompare(repoName(b)));
-  const work = view !== "Jobs" && view !== "Connections" && view !== "Goals";
+  const work = view !== "Jobs" && view !== "Connections";
+  const byStage = stages.some(key => key === view);
+  const [showStages, setShowStages] = useState(byStage);
   const queuesShown = queues.filter(key => key !== "Partly released" || counts.get(key) || view === key);
-  const buttonClass = "flex min-h-11 cursor-pointer items-center justify-between gap-2 rounded-lg px-2 text-left text-[13px] font-medium text-fog hover:bg-channel hover:text-bone aria-pressed:bg-channel aria-pressed:text-amber @3xl:px-3";
-  function option(key: View, label: string = key) {
-    return <button key={key} type="button" className={buttonClass} aria-pressed={view === key} onClick={() => select(key)}>
-      <span className="flex items-center gap-2">
-        {key === "Connections" && <GitFork aria-hidden className="hidden size-4 @3xl:block" />}
-        {key === "Jobs" && <Workflow aria-hidden className="hidden size-4 @3xl:block" />}{label}
-      </span>
-      <span className={`tabular-nums ${key === "Connections" || key === "Jobs" ? "hidden @3xl:inline" : ""}`}>{counts.get(key)}</span>
+  const tabs = [
+    { key: waiting, label: "Work", icon: ListChecks, active: work },
+    { key: "Jobs", label: "Jobs & flows", icon: Workflow, active: view === "Jobs" },
+    { key: "Connections", label: "Connections", icon: GitFork, active: view === "Connections" },
+  ] as const;
+  function option(key: WorkView) {
+    return <button key={key} type="button" aria-pressed={view === key} onClick={() => select(key)}
+      className="flex min-h-10 cursor-pointer items-center gap-2 rounded-lg px-3 text-sm font-medium text-fog hover:bg-channel hover:text-bone aria-pressed:bg-channel aria-pressed:text-amber">
+      {key} <span className="tabular-nums">{counts.get(key)}</span>
     </button>;
   }
-  return <div role="group" aria-label="Factory stages" className="flex min-w-0 flex-wrap items-center gap-2 @3xl:grid @3xl:gap-4">
-    <select className="field min-w-0 flex-1 truncate" aria-label="Repository" value={repo ? repos.get(repo) : ""} onChange={e => filter(e.target.value)}>
+  return <div role="group" aria-label="Factory stages" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-3">
+    <div className="flex w-full flex-wrap justify-between gap-x-2 @sm:justify-start @sm:gap-x-5 @3xl:w-auto @3xl:flex-1">
+      {tabs.map(({ key, label, icon: Icon, active }) => <button key={key} type="button" aria-pressed={active} onClick={() => select(key)}
+        className="flex min-h-11 cursor-pointer items-center gap-2 border-b-2 border-transparent text-sm font-medium text-fog hover:text-bone aria-pressed:border-amber aria-pressed:text-bone">
+        <Icon aria-hidden className="hidden size-4 @sm:block" />{label}
+        {key !== waiting && <span className="hidden text-fog tabular-nums @lg:inline">{counts.get(key)}</span>}
+      </button>)}
+    </div>
+    <select className="field min-w-0 flex-1 truncate @3xl:max-w-52" aria-label="Repository" value={repo ? repos.get(repo) : ""} onChange={e => filter(e.target.value)}>
       <option value="">All repos</option>
       {paths.map(path => <option value={repos.get(path)} key={path}>
         {paths.some(other => other !== path && repoName(other) === repoName(path)) ? path : repoName(path)}
@@ -65,28 +74,30 @@ function FactoryNav({ view, counts, jobs, repo, select, filter }: {
       <optgroup label="Status">{queuesShown.map(key => <option value={key} key={key}>{key === waiting ? "Waiting" : key === "Partly released" ? "Partial" : key} ({counts.get(key)})</option>)}</optgroup>
       <optgroup label="By stage">{stages.map(key => <option value={key} key={key}>{key} ({counts.get(key)})</option>)}</optgroup>
     </select>}
-    <div className="hidden min-w-0 @3xl:grid">
-      {queuesShown.map(key => option(key))}
-      <details open={stages.some(key => key === view) || undefined}>
-        <summary className="cursor-pointer px-3 py-3 text-[13px] font-medium text-fog hover:text-bone">By stage</summary>
-        <div className="grid pl-3">{stages.map(key => option(key))}</div>
-      </details>
-    </div>
-    <div className="order-first flex w-full min-w-0 flex-wrap items-center justify-between gap-1 @3xl:order-none @3xl:grid @3xl:justify-stretch @3xl:border-t @3xl:border-steel/40 @3xl:pt-3">
-      <button type="button" className={`${buttonClass} @3xl:hidden`} aria-pressed={work} onClick={() => select(waiting)}>
-        <ListChecks aria-hidden className="size-4" /> Work
+    {work && <div className="hidden w-full flex-wrap items-center gap-1 border-y border-steel/40 py-2 @3xl:flex">
+      <div role="group" aria-label="Status" className="flex flex-wrap items-center gap-1">
+        <span className="mr-2 hidden text-sm text-fog @4xl:inline">Status</span>
+        {queuesShown.map(option)}
+      </div>
+      <button type="button" aria-expanded={showStages} onClick={() => setShowStages(!showStages)}
+        className="ml-auto flex min-h-10 cursor-pointer items-center gap-2 rounded-lg px-3 text-sm font-medium text-fog hover:bg-channel hover:text-bone">
+        By stage{byStage && !showStages && <span className="text-amber">{view}</span>}
+        <ChevronDown aria-hidden className={`size-4 ${showStages ? "rotate-180" : ""}`} />
       </button>
-      {option("Goals", "Outcomes")}{option("Connections")}{option("Jobs", "Jobs & flows")}
-    </div>
+      <div role="group" aria-label="Stage" className={showStages ? "flex w-full flex-wrap items-center gap-1" : "hidden"}>
+        <span className="mr-2 hidden text-sm text-fog @4xl:inline">Stage</span>
+        {stages.map(option)}
+      </div>
+    </div>}
   </div>;
 }
 
-export function FactoryView({ embedded = false, onAsk }: { embedded?: boolean; onAsk?: (prompt: string) => void }) {
+export function FactoryView({ onAsk }: { onAsk?: (prompt: string) => void }) {
   const { items, jobs, jobList, error } = useItems(8000);
   const factory = usePoll(api.factory, 15_000);
   const findings = useOutletContext<InboxContext>();
   const [params, setParams] = useSearchParams();
-  const initialDraft = useLocation().state?.outcomeDraft;
+  const header = <PageHeader title="Factory" />;
   const [draft, setDraft] = useState<PlanDraft | null>(null);
   const [notice, setNotice] = useState("");
   const [jobQuery, setJobQuery] = useState("");
@@ -124,7 +135,7 @@ export function FactoryView({ embedded = false, onAsk }: { embedded?: boolean; o
   });
 
   const loadError = error ?? findings?.error;
-  if (!items || !jobList || !findings?.data) return loadError ? <ErrorNote error={loadError} /> : <Skeleton rows={5} />;
+  if (!items || !jobList || !findings?.data) return <>{header}{loadError ? <ErrorNote error={loadError} /> : <Skeleton rows={5} />}</>;
 
   const repo = jobs.get(Number(params.get("repo")))?.repoPath;
   const scope = jobList.filter(job => !repo || job.repoPath === repo);
@@ -135,8 +146,8 @@ export function FactoryView({ embedded = false, onAsk }: { embedded?: boolean; o
   const job = jobs.get(Number(selected));
   const stage = params.get("stage");
   const view: View = selected.includes(":") || stage === "Connections" ? "Connections" : selected || stage === "Jobs" ? "Jobs"
-    : stage === "Goals" ? "Goals" : stage === "Outcomes" ? "Finished" : workViews.find(key => key === stage) ?? waiting;
-  if (!jobList.length && view !== "Goals") return <p className="py-4 text-sm text-fog">No jobs yet. <Link className="text-amber hover:underline" to="/jobs">View jobs</Link> · <Link className="text-amber hover:underline" to="/?view=factory&stage=Goals">Outcomes</Link></p>;
+    : stage === "Outcomes" ? "Finished" : workViews.find(key => key === stage) ?? waiting;
+  if (!jobList.length) return <>{header}<p className="text-sm text-fog">No jobs yet. <Link className="text-amber hover:underline" to="/jobs">View jobs</Link></p></>;
   const entries = factoryWork(items, findings.data, jobs);
   const local = entries.filter(entry => inScope.has(entry.jobId));
   const group = (key: WorkView) => local.filter(entry => entry.queue === key || entry.stage === key);
@@ -163,7 +174,7 @@ export function FactoryView({ embedded = false, onAsk }: { embedded?: boolean; o
     setNotice("");
   }
 
-  const visible = job ? entries.filter(entry => entry.jobId === job.id) : view === "Connections" || view === "Jobs" || view === "Goals" ? [] : group(view);
+  const visible = job ? entries.filter(entry => entry.jobId === job.id) : view === "Connections" || view === "Jobs" ? [] : group(view);
   const jobCount = new Set(visible.map(entry => entry.jobId)).size;
   const title = edge ? `${edge.from.name} → ${edge.to.name}` : job?.name ?? view;
   const jobIds = edge ? [edge.from.id, edge.to.id] : job ? [job.id] : [];
@@ -179,13 +190,13 @@ export function FactoryView({ embedded = false, onAsk }: { embedded?: boolean; o
   const pairs = network ? [...network.values()] : [];
   const related = job ? pairs.filter(pair => pair.from.id === job.id || pair.to.id === job.id) : [];
   const heading = "flex min-w-0 flex-wrap items-center justify-between gap-2";
-  const headingText = "text-lg font-semibold wrap-anywhere";
+  const headingText = "text-base font-semibold wrap-anywhere";
 
   return <div ref={root} className="@container relative min-w-0 scroll-mt-4">
+    {header}
     <ErrorNote error={loadError} />
-    {!embedded && <PageHeader title="Factory" meta={<Link className="hover:text-bone" to="/jobs">← Jobs</Link>} />}
-    <div className="grid min-w-0 items-start gap-4 @3xl:grid-cols-[12.5rem_minmax(0,1fr)] @3xl:gap-9">
-      <div inert={!!draft} className="min-w-0 @3xl:sticky @3xl:top-1 @3xl:max-h-[calc(100dvh-8rem)] @3xl:overflow-y-auto">
+    <div className="grid min-w-0 gap-4">
+      <div hidden={!!draft} className="min-w-0">
         <FactoryNav view={view} counts={counts} jobs={jobList} repo={repo} select={key => navigate(key)} filter={id => { setJobQuery(""); navigate(view, "", id); }} />
       </div>
       <section aria-label="Factory details" ref={details} tabIndex={-1} className="min-w-0 scroll-mt-4 outline-none">
@@ -199,12 +210,12 @@ export function FactoryView({ embedded = false, onAsk }: { embedded?: boolean; o
             navigate("Connections", removed ? "" : pair, keepFilter ? params.get("repo") : null, true);
             setNotice(removed ? "Plan removed." : "Plan saved.");
           }} /> : job ? <>
-          <button type="button" className="mb-2 flex min-h-10 cursor-pointer items-center gap-1.5 text-[13px] text-fog hover:text-bone" onClick={() => navigate(view, "", params.get("repo"), true)}>
+          <button type="button" className="mb-2 flex min-h-11 cursor-pointer items-center gap-1.5 text-sm text-fog hover:text-bone" onClick={() => navigate(view, "", params.get("repo"), true)}>
             <ArrowLeft aria-hidden className="size-4" />Back to {view === "Connections" ? "connections" : "jobs"}
           </button>
           <div className={heading}><h2 className={headingText}>{job.name}</h2>{actions}</div>
           {repo && job.repoPath !== repo && <p className="mt-2 text-sm text-fog">Outside filter: {repoName(job.repoPath)}</p>}
-          <div className="my-3 flex flex-wrap items-center gap-4 text-sm font-medium text-amber">
+          <div className="my-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm font-medium text-amber [&>a]:inline-flex [&>a]:min-h-11 [&>a]:items-center [&>a]:hover:underline">
             <Link to={`/jobs/${job.id}`}>View job</Link>
             {job.kind === "agent" && <Link to={flowUrl(job.id)}>Flow</Link>}
             {job.flow && <Link to={`${flowUrl(job.id)}&mode=aggregate`}>Run patterns</Link>}
@@ -217,8 +228,7 @@ export function FactoryView({ embedded = false, onAsk }: { embedded?: boolean; o
             </button>)}
           </details>}
           <FactoryWork entries={visible} jobs={jobs} empty="No recent work for this job." />
-        </> : view === "Goals" ? <FactoryOutcomes items={items} jobs={jobs} repo={repo ?? null} onAsk={onAsk}
-          initialDraft={initialDraft} /> : view === "Connections" ? <>
+        </> : view === "Connections" ? <>
           <div className={heading}><h2 className={headingText}>Job connections</h2>{planButton}</div>
           {factory.error ? <><ErrorNote error={factory.error} /><button className="btn btn-ghost" onClick={() => void factory.refresh()}>Retry map</button></> : !network ? <Skeleton /> : !network.size ?
             <p className="py-4 text-sm text-fog">No connections recorded or planned for these jobs.</p> : <>
@@ -236,12 +246,12 @@ export function FactoryView({ embedded = false, onAsk }: { embedded?: boolean; o
               </FactoryNetwork>
             </>}
         </> : view === "Jobs" ? <>
-          <h2 className={`${headingText} sr-only @3xl:not-sr-only`}>Jobs &amp; flows</h2>
+          <h2 className="sr-only">Jobs &amp; flows</h2>
           <FactoryJobs jobs={scope} waiting={waitingByJob} choose={choose} query={jobQuery} setQuery={setJobQuery} />
         </> : <>
           <div className={heading}>
-            <h2 className="text-sm font-medium text-fog @max-[20rem]:sr-only @3xl:text-lg @3xl:font-semibold @3xl:text-bone">
-              <span className="sr-only">{view}: </span>{visible.length} {view === waiting && <span className="hidden @sm:inline">Inbox </span>}{visible.length === 1 ? "item" : "items"}
+            <h2 className="text-sm font-medium text-fog @max-[20rem]:sr-only">
+              <span className="sr-only">{view}: </span>{visible.length} {visible.length === 1 ? "item" : "items"}
               {jobCount > 1 && <span className="hidden @lg:inline"> across {jobCount} jobs</span>}
             </h2>
             {actions}

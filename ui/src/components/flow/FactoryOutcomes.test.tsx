@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import type { Outcome } from "../../../../shared/outcomes";
 import { api, CHANGED_EVENT, type Job } from "@/lib/api";
 import type { Item } from "@/lib/items";
@@ -23,8 +23,14 @@ const outcome: Outcome = {
   ],
   history: [{ status: "open", note: "First report", at: "2026-01-01T00:00:00Z" }],
 };
-function view(initialIds?: number[], repo: string | null = null, onAsk?: (prompt: string) => void) {
-  return <MemoryRouter><FactoryOutcomes jobs={jobs} items={items} initialDraft={initialIds ? { itemIds: initialIds, goal: "", success: "" } : undefined} repo={repo} onAsk={onAsk} /></MemoryRouter>;
+function Location() {
+  return <output aria-label="Location">{useLocation().search}</output>;
+}
+function view(initialIds?: number[], repo: string | null = null, onAsk?: (prompt: string) => void, route = "/outcomes") {
+  return <MemoryRouter initialEntries={[route]}>
+    <FactoryOutcomes jobs={jobs} items={items} initialDraft={initialIds ? { itemIds: initialIds, goal: "", success: "" } : undefined} repo={repo} onAsk={onAsk} />
+    <Location />
+  </MemoryRouter>;
 }
 const button = (name: string) => screen.getByRole("button", { name });
 const click = (name: string) => fireEvent.click(button(name));
@@ -48,7 +54,8 @@ test("Inbox opens a draft once, without saving; search adds work and preserves m
   fill("Search work", "fix");
   fireEvent.click(screen.getByRole("checkbox", { name: /Exports/ }));
   click("Start tracking");
-  await screen.findByText(outcome.goal);
+  await screen.findByRole("heading", { name: outcome.goal });
+  await waitFor(() => expect(screen.getByLabelText("Location").textContent).toBe("?id=4"));
   expect(api.createOutcome).toHaveBeenCalledWith({ goal: outcome.goal, success: outcome.success, itemIds: [1, 8, 2] });
   rerender(view([8]));
   expect(screen.queryByLabelText("Goal")).toBeNull();
@@ -75,7 +82,9 @@ test("one matching job shows all linked work, history, and both review paths wit
   render(view(undefined, "/app", ask));
   expect((await screen.findByRole("link", { name: /PDF rendering/ })).getAttribute("href")).toBe("/runs/21");
   expect(screen.queryByText(other.goal)).toBeNull();
-  expect(screen.getAllByText(/Batch #5 · Run awaiting approval/)).toHaveLength(2);
+  expect(screen.getAllByText(/Batch #5 · Run #21/)).toHaveLength(2);
+  expect(screen.getAllByText("Needs approval")).toHaveLength(2);
+  expect(screen.getByText("Unavailable")).toBeTruthy();
   fireEvent.click(screen.getByText("History"));
   expect(screen.getByText("First report")).toBeTruthy();
   click("Ask Manager");
@@ -88,20 +97,91 @@ test("a refresh never rebases an edit or drops older links; a rejected draft sta
   vi.mocked(api.outcomes).mockResolvedValue([outcome]);
   vi.mocked(api.changeOutcome).mockRejectedValue(new Error("Stale revision"));
   render(view());
-  fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  fireEvent.click(await screen.findByText("Manage outcome"));
+  click("Edit");
   fill("Goal", "New draft");
-  vi.mocked(api.outcomes).mockResolvedValue([{ ...outcome, goal: "Other edit", revision: "two" }]);
-  window.dispatchEvent(new Event(CHANGED_EVENT));
-  await screen.findByText("Other edit");
   click("Save changes");
   await screen.findByText(/Stale revision/);
   expect(api.changeOutcome).toHaveBeenCalledWith(4, { action: "edit", revision: "one", draft: {
     goal: "New draft", success: outcome.success, itemIds: [1, 7, 8],
   } });
   expect(screen.getByDisplayValue("New draft")).toBeTruthy();
+  vi.mocked(api.outcomes).mockResolvedValue([{ ...outcome, goal: "Other edit", revision: "two" }]);
+  window.dispatchEvent(new Event(CHANGED_EVENT));
+  await screen.findByRole("heading", { name: "Other edit" });
+  expect(screen.getByDisplayValue("New draft")).toBeTruthy();
+  expect(button("Save changes").hasAttribute("disabled")).toBe(true);
+  expect(screen.queryByRole("button", { name: "I reviewed the changes" })).toBeNull();
   click("Cancel");
+  fireEvent.click(screen.getByText("Manage outcome"));
   click("Edit");
   expect(screen.getByDisplayValue("Other edit")).toBeTruthy();
+});
+
+test("the goal list, archived deep link and back preserve other filters and keyboard focus", async () => {
+  const verified: Outcome = { ...outcome, id: 5, goal: "Receipts", status: "verified", history: [
+    { status: "open", note: "Original scope", at: "2026-01-01T00:00:00Z", goal: "Earlier goal", runIds: [11] },
+    { status: "verified", note: "Receipt arrived once", at: "2026-01-02T00:00:00Z" },
+  ] };
+  vi.mocked(api.outcomes).mockResolvedValue([outcome, verified]);
+  render(view(undefined, null, undefined, "/outcomes?repo=1&id=5"));
+  expect(screen.getByRole("heading", { level: 1, name: "Outcomes" })).toBeTruthy();
+  await screen.findByRole("heading", { name: verified.goal });
+  expect(screen.getByText(/Verified & stopped/).closest("details")?.open).toBe(true);
+  expect(screen.getByRole("heading", { name: /Evidence of success/ }).nextElementSibling?.textContent).toBe("Receipt arrived once");
+  fireEvent.click(screen.getByText("History"));
+  expect(screen.getByText("Goal: Earlier goal")).toBeTruthy();
+  expect(screen.getByRole("link", { name: "#11" }).getAttribute("href")).toBe("/runs/11");
+  click("Back to outcomes");
+  await waitFor(() => expect(screen.getByLabelText("Location").textContent).toBe("?repo=1"));
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: /Receipts/ }));
+  fireEvent.click(screen.getByRole("button", { name: /Reliable invoices/ }));
+  await waitFor(() => expect(screen.getByLabelText("Location").textContent).toBe("?repo=1&id=4"));
+  expect(document.activeElement).toBe(screen.getByRole("article", { name: "Outcome details" }));
+  expect(screen.getByRole("heading", { name: outcome.goal })).toBeTruthy();
+  expect(screen.queryByText("Original scope")).toBeNull();
+});
+
+test("an unavailable deep link never opens a different outcome for a decision", async () => {
+  vi.mocked(api.outcomes).mockResolvedValue([outcome]);
+  render(view(undefined, null, undefined, "/outcomes?id=999"));
+  await screen.findByText(/isn’t available/);
+  expect(screen.queryByRole("button", { name: "Verify" })).toBeNull();
+  click("Back to outcomes");
+  await screen.findByRole("heading", { name: outcome.goal });
+});
+
+test("a linked run changing requires explicit review and keeps the evidence draft", async () => {
+  vi.mocked(api.outcomes).mockResolvedValue([outcome]);
+  vi.mocked(api.changeOutcome).mockRejectedValue(new Error("Offline"));
+  render(view());
+  fireEvent.click(await screen.findByRole("button", { name: "Verify" }));
+  fill("Evidence of success", "Opened the PDF");
+  const latest = { ...outcome, revision: "two", items: outcome.items.map(item => ({ ...item, runId: 22, status: "succeeded" })) };
+  vi.mocked(api.outcomes).mockResolvedValue([latest]);
+  window.dispatchEvent(new Event(CHANGED_EVENT));
+  await screen.findByText(/linked work changed/);
+  expect(screen.getByRole("link", { name: /Invoices.*Run #22/ }).getAttribute("target")).toBe("_blank");
+  expect(button("Confirm verification").hasAttribute("disabled")).toBe(true);
+  click("I reviewed the changes");
+  expect(api.changeOutcome).not.toHaveBeenCalled();
+  click("Confirm verification");
+  await screen.findByText("Offline");
+  expect(api.changeOutcome).toHaveBeenCalledWith(4, { action: "verify", revision: "two", note: "Opened the PDF" });
+  expect(screen.getByDisplayValue("Opened the PDF")).toBeTruthy();
+});
+
+test("empty workspace recovers from a load failure and a canceled draft", async () => {
+  vi.mocked(api.outcomes).mockRejectedValueOnce(new Error("Load failed")).mockResolvedValue([]);
+  render(view());
+  await screen.findByText("Load failed");
+  click("Retry");
+  await screen.findByText("No outcomes tracked yet");
+  click("New outcome");
+  expect(document.activeElement).toBe(screen.getByLabelText("Goal"));
+  click("Cancel");
+  expect(document.activeElement).toBe(button("New outcome"));
+  expect(api.createOutcome).not.toHaveBeenCalled();
 });
 
 test.each([
@@ -117,6 +197,7 @@ test.each([
     return after;
   });
   render(view());
+  if (verb === "stop") fireEvent.click(await screen.findByText("Manage outcome"));
   const trigger = await screen.findByRole("button", { name: action });
   expect(screen.queryByRole("button", { name: "Open in Pi" })).toBeNull();
   fireEvent.click(trigger);
@@ -125,6 +206,6 @@ test.each([
   expect(button(confirm).hasAttribute("disabled")).toBe(true);
   fill(label, " Owner note ");
   click(confirm);
-  await screen.findByRole("button", { name: next === "open" ? "Edit" : "Reopen" });
+  await screen.findByRole("button", { name: next === "open" ? "Verify" : "Reopen" });
   expect(api.changeOutcome).toHaveBeenCalledWith(4, { action: verb, revision: "one", note: "Owner note" });
 });

@@ -7,8 +7,8 @@ import { flowUrl, repoName } from "@/lib/format";
 
 function JobName({ job, repo }: { job: Job; repo?: string }) {
   return <span className="grid min-w-0 gap-0.5 text-left wrap-anywhere">
-    <span className="font-semibold">{job.name}</span>{" "}
-    {(repo !== job.repoPath || job.archived || !job.enabled) && <span className="text-xs font-normal text-fog">
+    <span className="font-medium">{job.name}</span>{" "}
+    {(repo !== job.repoPath || job.archived || !job.enabled) && <span className="text-[13px] font-normal text-fog">
       {[repo && repo !== job.repoPath && "Outside filter", repo !== job.repoPath && repoName(job.repoPath), job.archived ? "Archived" : !job.enabled && "Paused"].filter(Boolean).join(" · ")}
     </span>}
   </span>;
@@ -35,7 +35,7 @@ export function FactoryNetwork({ connections, selected, choose, repo, children }
 }) {
   function jobLink(job: Job) {
     return <button type="button" data-factory-key={job.id} onClick={() => choose(String(job.id))}
-      className="flex min-h-11 min-w-0 cursor-pointer items-center rounded-md px-2 py-1 text-sm hover:bg-channel hover:text-amber">
+      className="flex min-h-11 min-w-0 cursor-pointer items-center rounded-lg px-2 py-1 text-sm hover:bg-channel hover:text-amber">
       <JobName job={job} repo={repo} />
     </button>;
   }
@@ -54,7 +54,7 @@ export function FactoryNetwork({ connections, selected, choose, repo, children }
           <ArrowRight aria-hidden className="size-4 justify-self-center text-fog @lg/map:hidden" />
           {jobLink(edge.to)}
           <button type="button" data-factory-key={edge.key} aria-expanded={open} aria-label={`${edge.from.name} to ${edge.to.name}, ${label}${edge.plan ? `: ${edge.plan.label}` : ""}`}
-            className={`group col-span-full row-start-2 flex min-h-11 min-w-0 cursor-pointer items-center justify-center gap-3 rounded-md px-2 py-1.5 text-xs font-medium hover:bg-inkwell hover:text-amber @lg/map:col-start-2 @lg/map:col-end-3 @lg/map:row-start-1 @lg/map:flex-col @lg/map:justify-center @lg/map:gap-1 ${open ? "text-amber" : "text-bone"}`}
+            className={`group col-span-full row-start-2 flex min-h-11 min-w-0 cursor-pointer items-center justify-center gap-3 rounded-lg px-2 py-1.5 text-sm font-medium hover:bg-inkwell hover:text-amber @lg/map:col-start-2 @lg/map:col-end-3 @lg/map:row-start-1 @lg/map:flex-col @lg/map:justify-center @lg/map:gap-1 ${open ? "text-amber" : "text-bone"}`}
             onClick={() => choose(open ? "" : edge.key)}>
             <span className="flex min-w-0 items-center gap-1.5 wrap-anywhere">{label}<ChevronDown aria-hidden className={`size-3.5 shrink-0 ${open ? "rotate-180" : ""}`} /></span>
             <span aria-hidden className="hidden w-full items-center text-fog group-hover:text-amber @lg/map:flex">
@@ -75,19 +75,19 @@ export function FactoryJobs({ jobs, waiting, choose, query, setQuery }: {
 }) {
   const matches = jobs.filter(job => `${job.name} ${repoName(job.repoPath)} #${job.id}`.toLowerCase().includes(query.trim().toLowerCase()));
   return <div className="@container/jobs">
-    <label className="relative my-3 block max-w-md">
+    <label className="relative mb-3 block max-w-md">
       <Search aria-hidden className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-fog" />
       <input type="search" className="field pl-9" placeholder="Find a job" aria-label="Find a job" value={query} onChange={e => setQuery(e.target.value)} />
     </label>
     {!matches.length && <p className="py-3 text-sm text-fog">No matching jobs.</p>}
     <ul className="divide-y divide-steel/40">
       {matches.map(job => <li key={job.id} className="flex min-w-0 items-center gap-2 py-1 text-sm">
-        <button type="button" data-factory-key={job.id} onClick={() => choose(String(job.id))} className="flex min-h-12 min-w-0 flex-1 cursor-pointer flex-wrap items-center justify-between gap-x-3 rounded-md px-1.5 py-1 hover:bg-inkwell hover:text-amber">
+        <button type="button" data-factory-key={job.id} onClick={() => choose(String(job.id))} className="flex min-h-12 min-w-0 flex-1 cursor-pointer flex-wrap items-center justify-between gap-x-3 rounded-lg px-2 py-1 hover:bg-inkwell hover:text-amber">
           <JobName job={job} />
-          {waiting.has(job.id) && <span className="text-xs text-amber tabular-nums">{waiting.get(job.id)} waiting</span>}
+          {waiting.has(job.id) && <span className="text-[13px] text-amber tabular-nums">{waiting.get(job.id)} waiting</span>}
         </button>
         {job.kind === "agent" ? <Link to={flowUrl(job.id)}
-          className="flex min-h-11 max-w-[42%] shrink-0 items-center justify-end gap-1 text-right text-[13px] font-medium text-fog hover:text-amber @lg/jobs:w-40">
+          className="flex min-h-11 max-w-[42%] shrink-0 items-center justify-end gap-1 text-right text-sm font-medium text-fog hover:text-amber @lg/jobs:w-40">
           {job.flow ? `Flow · ${job.flow.steps.length} ${job.flow.steps.length === 1 ? "step" : "steps"}` : "Instructions"} <span className="sr-only">for {job.name}</span><ChevronRight aria-hidden className="size-3.5 shrink-0" />
         </Link> : <span className="pr-4 text-right text-[13px] text-fog @lg/jobs:w-40">Command</span>}
       </li>)}

@@ -1,73 +1,67 @@
-import { Activity, CalendarClock, Inbox, MessagesSquare, MessageSquarePlus, Search, Settings, Terminal } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { NavLink, Outlet, useLocation } from "react-router-dom";
+import { Activity, CalendarClock, Ellipsis, Inbox, MessageSquarePlus, MessagesSquare, Search, Settings, Target, Terminal, Workflow } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link, Outlet, useLocation } from "react-router-dom";
 import { api } from "@/lib/api";
+import { WAITING_STATES } from "@/lib/items";
 import { Feedback } from "./Feedback";
 import { CommandPalette } from "./CommandPalette";
 import { DockContext, useDockBeside, type Dock } from "@/lib/dock";
 import { usePoll, useRefreshOnChange } from "@/lib/usePoll";
 import { MANAGER_SEEN } from "@/lib/useManager";
 
-const NAV = [
-  { to: "/", label: "Job Manager", icon: MessagesSquare, end: true, badge: false },
-  { to: "/inbox", label: "Inbox", icon: Inbox, end: true, badge: true },
-  { to: "/jobs", label: "Jobs", icon: CalendarClock, end: false, badge: false },
-  { to: "/sessions", label: "Sessions", icon: Terminal, end: false, badge: false },
-  { to: "/runs", label: "Activity", icon: Activity, end: false, badge: false },
-  { to: "/settings", label: "Settings", icon: Settings, end: false, badge: false },
+const workspace = [
+  { to: "/", label: "Manager", icon: MessagesSquare },
+  { to: "/inbox", label: "Inbox", icon: Inbox },
+  { to: "/outcomes", label: "Outcomes", icon: Target },
+  { to: "/factory", label: "Factory", icon: Workflow },
 ];
+const operations = [
+  { to: "/jobs", label: "Jobs", icon: CalendarClock },
+  { to: "/runs", label: "Activity", icon: Activity },
+  { to: "/sessions", label: "Sessions", icon: Terminal },
+];
+const settings = { to: "/settings", label: "Settings", icon: Settings };
+const more = [...operations, settings];
 
 function Brand() {
-  return (
-    <div className="flex items-center gap-2.5">
-      <img src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" className="size-7" />
-      <span className="text-[15px] font-extrabold tracking-[-0.02em]">pi-jobs</span>
-    </div>
-  );
+  return <Link to="/" aria-label="pi-jobs home" className="inline-flex items-center gap-2.5 rounded-md">
+    <img src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" className="size-7" />
+    <span className="text-[18px] font-bold tracking-[-0.04em]">pi-jobs</span>
+  </Link>;
 }
 
 /** Count findings separately: they can outlive every waiting run. Share one poll with the Inbox. */
-function useWaiting() {
-  const { data, refresh } = usePoll(() => api.items({ waiting: true, limit: 200 }), 5000);
+function useWaiting(showWork: boolean) {
+  // On wide Manager screens this one response also supplies the work beside the conversation.
+  const { data, refresh, error } = usePoll(() => api.items(showWork ? {} : { waiting: true, limit: 200 }), 5000, [showWork]);
   useRefreshOnChange(refresh);
   const findings = usePoll(api.findings, 5000);
-  const count = (data?.length ?? 0) + (findings.data?.length ?? 0);
+  const count = (data?.filter(item => WAITING_STATES.includes(item.state)).length ?? 0) + (findings.data?.length ?? 0);
   useEffect(() => {
     document.title = count > 0 ? `(${count}) pi-jobs` : "pi-jobs";
   }, [count]);
-  return { count, findings };
+  return { count, findings: { ...findings, work: showWork ? { data, error } : null } };
 }
 
 export type InboxContext = ReturnType<typeof useWaiting>["findings"];
 
-function Badge({ count }: { count: number }) {
-  if (count === 0) return null;
-  return (
-    <span className="ml-auto inline-flex min-w-5 items-center justify-center rounded-full bg-amber px-1.5 text-[11px] leading-5 font-bold text-midnight tabular-nums">
-      {count}
-    </span>
-  );
-}
-
 export function Layout() {
-  const { count: waiting, findings } = useWaiting();
   const [feedback, setFeedback] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const { pathname } = useLocation();
-  const inChats = pathname === "/chats" || pathname.startsWith("/chats/");
   const home = pathname === "/";
+  const beside = useDockBeside();
+  const { count: waiting, findings } = useWaiting(home && beside);
+  const current = pathname.split("/")[1];
+  const section = current === "chats" ? "/sessions" : "/" + current;
+  const menu = useRef<HTMLDivElement>(null);
   const attention = usePoll(() => home ? Promise.resolve(null) : api.managerAttention(), home ? null : 10_000, [home]);
   const alert = !home && attention.data && (attention.data.waiting || attention.data.latest > Number(window.localStorage?.getItem?.(MANAGER_SEEN) ?? 0))
-    ? <span className="ml-auto text-xs font-bold text-amber" role="status">
-        <span aria-hidden>{attention.data.waiting ? "!" : "●"}</span>
-        <span className="sr-only">{attention.data.waiting ? "Pi needs an answer" : "New message"}</span>
-      </span>
-    : null;
+    ? (attention.data.waiting ? "Pi needs an answer" : "New message") : null;
 
   const [node, setNode] = useState<HTMLElement | null>(null);
   // How to close the panel in the dock; null while the dock is empty.
   const [dismiss, setDismiss] = useState<(() => void) | null>(null);
-  const beside = useDockBeside();
   // Over the page, the panel is a dialog: the rest of the app is out of reach until it closes.
   const over = dismiss !== null && !beside;
   useEffect(() => {
@@ -75,6 +69,7 @@ export function Layout() {
       if (event.defaultPrevented || event.isComposing || !(event.metaKey || event.ctrlKey) ||
           event.key.toLowerCase() !== "k" || over || feedback || document.querySelector('dialog[open], [role="dialog"]')) return;
       event.preventDefault();
+      menu.current?.hidePopover?.();
       setSearchOpen(true);
     };
     window.addEventListener("keydown", onKey);
@@ -105,66 +100,52 @@ export function Layout() {
       if (opener?.isConnected) opener.focus();
     };
   }, [over, node, dismiss]);
+  function navLink({ to, label, icon: Icon }: typeof workspace[number], tab = false) {
+    const count = to === "/inbox" && waiting > 0;
+    const notice = to === "/" && alert;
+    return <Link key={to} to={to} aria-current={section === to ? "page" : undefined}
+      onClick={() => menu.current?.hidePopover?.()} className={tab ? "tab-link" : "rail-link"}>
+      <Icon aria-hidden className={tab ? "size-5" : "size-[17px]"} />
+      {label}
+      {count && <span className="nav-signal">{waiting}</span>}
+      {notice && <span className="nav-signal"><span aria-hidden>{attention.data?.waiting ? "!" : "•"}</span><span className="sr-only">{notice}</span></span>}
+    </Link>;
+  }
+  const feedbackAction = <button type="button" className="rail-link" onClick={() => { menu.current?.hidePopover?.(); setFeedback(true); }}>
+    <MessageSquarePlus aria-hidden className="size-[17px]" />Feedback
+  </button>;
   return (
-    <div className={`${home ? "flex h-dvh flex-col md:grid-rows-[minmax(0,1fr)]" : "min-h-dvh"} md:grid md:grid-cols-[210px_minmax(0,1fr)] dock:grid-cols-[210px_minmax(0,1fr)_auto]`}>
-      <aside inert={over} className="sticky top-0 hidden h-dvh self-start border-r border-steel/30 bg-inkwell/70 md:block">
-        <div className="flex h-full flex-col gap-6 overflow-y-auto px-3 py-5">
-          <div className="px-2">
-            <Brand />
-          </div>
+    <div className={`${home ? "flex h-dvh flex-col md:grid-rows-[minmax(0,1fr)]" : "min-h-dvh"} md:grid md:grid-cols-[12.5rem_minmax(0,1fr)] lg:grid-cols-[14rem_minmax(0,1fr)] dock:grid-cols-[14rem_minmax(0,1fr)_auto]`}>
+      <aside inert={over} className="sticky top-0 hidden h-dvh self-start border-r border-steel/30 bg-abyss md:block">
+        <div className="flex h-full flex-col gap-6 overflow-y-auto px-3 py-6">
+          <div className="flex items-center px-2.5"><Brand /></div>
+          <button type="button" aria-keyshortcuts="Meta+k Control+k" onClick={() => setSearchOpen(true)}
+            className="mx-0.5 flex min-h-10 cursor-pointer items-center gap-2 rounded-lg border border-steel/45 bg-inkwell/45 px-2.5 text-[13px] text-fog transition-colors hover:border-steel hover:text-bone">
+            <Search aria-hidden className="size-4" /> Quick find <kbd className="ml-auto font-sans text-xs">⌘ K</kbd>
+          </button>
           <nav aria-label="Main" className="flex flex-1 flex-col gap-1">
-            <button type="button" aria-keyshortcuts="Meta+k Control+k" onClick={() => setSearchOpen(true)}
-              className="mb-3 flex min-h-10 cursor-pointer items-center gap-2 rounded-lg border border-steel/50 px-3 text-[13px] text-fog hover:bg-channel">
-              <Search aria-hidden className="size-4" /> Quick find <kbd className="ml-auto text-xs">⌘ K</kbd>
-            </button>
-            {NAV.map(({ to, label, icon: Icon, end, badge }) => {
-              return (
-                <NavLink
-                  key={to}
-                  to={to}
-                  end={end}
-                  aria-current={to === "/sessions" && inChats ? "page" : undefined}
-                  className={({ isActive }) => {
-                    const active = isActive || (to === "/sessions" && inChats);
-                    return `${to === "/settings" ? "mt-auto" : ""} flex min-h-10 items-center gap-2.5 rounded-[10px] px-3 text-[13px] font-semibold transition-colors duration-150 ${
-                      active ? "bg-channel text-bone" : "text-fog hover:bg-channel/60 hover:text-bone"
-                    }`;
-                  }}
-                >
-                  <Icon aria-hidden className="size-4" />
-                  {label}
-                  {to === "/" && alert}
-                  {badge && <Badge count={waiting} />}
-                </NavLink>
-              );
-            })}
-            <button type="button" onClick={() => setFeedback(true)} className="flex min-h-10 cursor-pointer items-center gap-2.5 rounded-[10px] px-3 text-[13px] font-semibold text-fog hover:bg-channel/60 hover:text-bone">
-              <MessageSquarePlus aria-hidden className="size-4" />
-              Feedback
-            </button>
+            {workspace.map(entry => navLink(entry))}
+            <div className="mx-3 my-4 border-t border-steel/35" />
+            {operations.map(entry => navLink(entry))}
+            <div className="mt-auto pt-8">{navLink(settings)}</div>
+            {feedbackAction}
           </nav>
         </div>
       </aside>
 
-      <header inert={over} className="flex items-center px-4 pt-[calc(12px+var(--safe-top))] pb-1 md:hidden">
+      <header inert={over} className="flex items-center justify-between border-b border-steel/25 bg-abyss px-4 pt-[calc(4px+var(--safe-top))] pb-1 md:hidden">
         <Brand />
-        <button type="button" aria-label="Quick find" className="icon-btn ml-auto" onClick={() => setSearchOpen(true)}>
-          <Search aria-hidden className="size-4" />
-        </button>
-        <NavLink to="/settings" aria-label="Settings" className="icon-btn"><Settings aria-hidden className="size-4" /></NavLink>
-        <button type="button" className="btn text-bone hover:bg-channel" onClick={() => setFeedback(true)}>
-          <MessageSquarePlus aria-hidden className="size-4" />
-          Feedback
+        <button type="button" aria-label="Quick find" className="icon-btn -mr-2 size-11" onClick={() => setSearchOpen(true)}>
+          <Search aria-hidden className="size-[19px]" />
         </button>
       </header>
       {searchOpen && <CommandPalette onClose={() => setSearchOpen(false)} />}
       {feedback && <Feedback onClose={() => setFeedback(false)} />}
 
-      {/* The page's side panel portals into the dock, so the page itself can be inert under a dialog. */}
       <DockContext value={dock}>
-        <main inert={over} className={`mx-auto w-full min-w-0 px-4 sm:px-8 ${home
-          ? "min-h-0 max-w-[1216px] flex-1 pt-3 pb-[calc(68px+var(--safe-bottom))] md:pt-8 md:pb-6"
-          : "max-w-[1216px] pt-5 pb-[calc(88px+var(--safe-bottom))] md:pt-9 md:pb-12"}`}>
+        <main inert={over} className={`mx-auto w-full min-w-0 px-4 sm:px-6 lg:px-9 ${home
+          ? "min-h-0 max-w-[1480px] flex-1 pt-2 pb-[calc(70px+var(--safe-bottom))] md:pt-6 md:pb-6"
+          : "max-w-[1344px] pt-5 pb-[calc(88px+var(--safe-bottom))] md:pt-7 md:pb-12"}`}>
           <Outlet context={findings} />
         </main>
       </DockContext>
@@ -180,36 +161,16 @@ export function Layout() {
         className="fixed inset-0 z-30 flex flex-col bg-midnight outline-none empty:hidden md:left-auto md:w-[min(440px,100vw)] md:border-l md:border-steel/40 md:shadow-[-16px_0_40px_rgb(0_0_0/0.35)] dock:sticky dock:inset-auto dock:top-0 dock:z-auto dock:h-dvh dock:w-[400px] dock:bg-inkwell/40 dock:shadow-none"
       />
 
-      <nav
-        inert={over}
-        aria-label="Main"
-        className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-5 border-t border-steel/40 bg-abyss/95 pb-[var(--safe-bottom)] backdrop-blur md:hidden"
-      >
-        {NAV.filter(entry => entry.to !== "/settings").map(({ to, label, icon: Icon, end, badge }) => {
-          return (
-            <NavLink
-              key={to}
-              to={to}
-              aria-label={to === "/" ? label : undefined}
-              end={end}
-              className={({ isActive }) => {
-                const active = isActive || (to === "/sessions" && inChats);
-                return `relative flex h-14 flex-col items-center justify-center gap-0.5 text-[11px] font-semibold ${active ? "text-amber" : "text-fog"}`;
-              }}
-            >
-              <span className="relative">
-                <Icon aria-hidden className="size-5" />
-                {to === "/" && alert && <span className="absolute -top-1 -right-2.5">{alert}</span>}
-                {badge && waiting > 0 && (
-                  <span className="absolute -top-1.5 -right-2.5 min-w-4 rounded-full bg-amber px-1 text-center text-[10px] leading-4 font-bold text-midnight">
-                    {waiting}
-                  </span>
-                )}
-              </span>
-              {to === "/" ? "Manager" : label}
-            </NavLink>
-          );
-        })}
+      <nav inert={over} aria-label="Main" className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-5 border-t border-steel/40 bg-abyss pb-[var(--safe-bottom)] md:hidden">
+        {workspace.map(entry => navLink(entry, true))}
+        <button type="button" popoverTarget="more-pages" className="tab-link" data-active={more.some(e => e.to === section)}>
+          <Ellipsis aria-hidden className="size-5" />More
+        </button>
+        <div id="more-pages" popover="auto" ref={menu}
+          className="fixed inset-auto right-3 bottom-[calc(68px+var(--safe-bottom))] m-0 max-h-[calc(100dvh-88px-var(--safe-bottom))] w-56 overflow-auto rounded-xl border border-steel/60 bg-inkwell p-2 text-bone shadow-xl md:hidden">
+          {more.map(entry => navLink(entry))}
+          {feedbackAction}
+        </div>
       </nav>
     </div>
   );

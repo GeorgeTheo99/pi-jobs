@@ -134,6 +134,10 @@ afterEach(() => {
 
 test("places changed files before Approve & release, provides summary jumps, distinguishes checks, and jumps from file:// links", async () => {
   vi.spyOn(api, "item").mockResolvedValue(sampleItem);
+  vi.spyOn(api, "outcomes").mockResolvedValue([{
+    id: 7, goal: "Preserve exports", success: "Every export opens.", itemIds: [42], revision: "one", status: "open",
+    items: [{ itemId: 42, jobId: 1, jobName: null, headline: null, runId: 42, batchId: null, status: "succeeded" }], history: [],
+  }]);
   vi.spyOn(api, "job").mockResolvedValue(sampleJob);
   vi.spyOn(api, "changes").mockResolvedValue(sampleChanges);
   vi.spyOn(api, "releasePreview").mockResolvedValue(samplePreview);
@@ -162,6 +166,8 @@ test("places changed files before Approve & release, provides summary jumps, dis
     // Compact Review summary renders with executed check, file counts, release scope, check/hook warning, and jumps.
     const summary = await screen.findByRole("region", { name: "Review summary" });
     expect(summary.textContent).toContain("Passed (run by pi-jobs)");
+    expect((await screen.findByRole("link", { name: "Preserve exports" })).getAttribute("href")).toBe("/outcomes?id=7");
+    expect(screen.getByText("Success criteria: Every export opens.")).toBeTruthy();
     await waitFor(() => {
       expect(summary.textContent).toContain("2 files");
       expect(summary.textContent).toContain("Manual release onto origin/main");

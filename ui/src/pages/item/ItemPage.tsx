@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, MessagesSquare, RefreshCw, Square, Terminal } from "lucide-react";
+import { AlertTriangle, CheckCircle2, MessagesSquare, RefreshCw, Square, Target, Terminal } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { Changes } from "@/components/Changes";
@@ -11,8 +11,9 @@ import { SideChat } from "@/components/SideChat";
 import { useSideChat } from "@/lib/useSideChat";
 import { CopyButton, Disclosure, ErrorNote, Skeleton, StatusPill } from "@/components/ui";
 import { agentLabel, api, isActive, type ChangedFile, type Job, type ReleasePreview, type Run } from "@/lib/api";
-import { dateTime, relativeTime, repoName, runDelaySummary, submissionTitle } from "@/lib/format";
+import { dateTime, relativeTime, repoName, runDelaySummary, summarizePayload } from "@/lib/format";
 import { isPendingRelease, itemFields, itemTitle, toItem, type Item } from "@/lib/items";
+import { outcomeView } from "@/lib/outcomeProposal";
 import { splitReply } from "@/lib/report";
 import { useNow, usePoll, useRefreshOnChange } from "@/lib/usePoll";
 import { Submission } from "@/components/Submission";
@@ -651,11 +652,31 @@ function runRelation(run: Run) {
   return { feedback: "Feedback", watch: "Watch", webhook: "Webhook", schedule: "Scheduled", manual: "Manual" }[run.trigger];
 }
 
+function RelatedOutcomes({ item }: { item: Item }) {
+  const { data, error } = usePoll(api.outcomes, 30_000);
+  if (error) return <Link className="text-sm text-fog underline" to={outcomeView}>Review outcomes</Link>;
+  if (!data) return null;
+  const linked = data.filter(row => row.items.some(i => i.itemId === item.id || i.batchId === item.id));
+  if (!linked.length) return <Link className="inline-flex min-h-9 items-center gap-2 justify-self-start text-sm font-medium text-fog hover:text-amber"
+    state={{ outcomeDraft: { goal: "", success: "", itemIds: [item.id] } }} to={outcomeView}>
+    <Target aria-hidden className="size-4" />Track outcome
+  </Link>;
+  return <section aria-label="Linked outcomes" className="grid gap-3 border-t border-steel/40 pt-3">
+    {linked.map(o => <div key={o.id} className="grid gap-1">
+      <Link className="inline-flex min-h-8 items-center gap-2 justify-self-start text-sm font-semibold text-amber hover:underline" to={`/outcomes?id=${o.id}`}>
+        <Target aria-hidden className="size-4 shrink-0" /><span className="wrap-anywhere">{o.goal}</span>
+      </Link>
+      {o.status === "open" ? <p className="max-w-prose text-sm whitespace-pre-wrap text-fog wrap-anywhere">Success criteria: {o.success}</p> :
+        <span className="text-sm text-fog">{o.status === "verified" ? "Owner verified" : "Stopped"}</span>}
+    </div>)}
+  </section>;
+}
+
 function ItemHeader({ run, item, job, actions, openChat }: {
   run: Run; item: Item; job: Job | null; actions: ReactNode; openChat: (id: number) => void;
 }) {
   const { reference, kind } = itemFields(item.root);
-  const submission = submissionTitle(item.root.payload);
+  const submission = summarizePayload(item.root.payload).headline;
   const sourceChat = run.sourceChatId;
   return (
     <header className="grid min-w-0 gap-3">
@@ -670,7 +691,8 @@ function ItemHeader({ run, item, job, actions, openChat }: {
         {kind && <span className="chip capitalize">{kind}</span>}
       </div>
       <h1 className="run-title wrap-anywhere">
-        <span className="whitespace-nowrap text-amber">Run #{run.id}</span>{(submission || job) && ` · ${submission ?? job?.name}`}
+        {submission ?? job?.name ?? `Run #${run.id}`}
+        {(submission || job) && <span className="ml-3 inline-block align-middle font-mono text-sm font-medium tracking-normal text-fog">Run #{run.id}</span>}
       </h1>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-[13px] text-fog">
         {item.runs.length === 1 && <span>{runRelation(run)}</span>}
@@ -682,6 +704,7 @@ function ItemHeader({ run, item, job, actions, openChat }: {
         <Link to="#log" className="hover:text-bone">Details &amp; log ↓</Link>
       </div>
       <div className="flex flex-wrap gap-2">{actions}</div>
+      <RelatedOutcomes item={item} />
     </header>
   );
 }

@@ -28,7 +28,7 @@ export function StatusPill({ run }: { run: Run }) {
   const { label, className } = STATUS_STYLES[status];
   return (
     <span
-      className={`control-label inline-flex items-center gap-1.5 rounded-full border px-2.5 py-[3px] whitespace-nowrap ${className}`}
+      className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-[3px] text-xs font-semibold whitespace-nowrap ${className}`}
     >
       {status === "running" ? (
         <LoaderCircle aria-hidden className="size-3 animate-spin motion-reduce:animate-none" />
@@ -132,12 +132,12 @@ export function Field({
 
 export function PageHeader({ title, meta, actions }: { title: ReactNode; meta?: ReactNode; actions?: ReactNode }) {
   return (
-    <header className="mb-6 flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
+    <header className="mb-5 flex flex-wrap items-center justify-between gap-x-5 gap-y-3 border-b border-steel/40 pb-4 sm:mb-6 sm:pb-5">
       <div className="min-w-0">
-        <h1 className="page-heading truncate">{title}</h1>
+        <h1 className="page-heading wrap-anywhere">{title}</h1>
         {meta && <div className="mt-1.5 text-[13px] text-fog">{meta}</div>}
       </div>
-      {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+      {actions && <div className="flex min-w-0 flex-wrap items-center gap-2">{actions}</div>}
     </header>
   );
 }

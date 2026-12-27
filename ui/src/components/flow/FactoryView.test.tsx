@@ -18,7 +18,7 @@ const data: FactoryMap = {
   truncated: false,
 };
 
-function show(map = data, items: Awaited<ReturnType<typeof api.items>> = []) {
+function show(map = data, items: Awaited<ReturnType<typeof api.items>> = [], url = "/factory") {
   vi.spyOn(api, "jobs").mockResolvedValue(jobs);
   vi.spyOn(api, "items").mockResolvedValue(items);
   const load = vi.spyOn(api, "factory").mockResolvedValue(map);
@@ -29,8 +29,8 @@ function show(map = data, items: Awaited<ReturnType<typeof api.items>> = []) {
     return { ok: true };
   });
   const ask = vi.fn();
-  render(<MemoryRouter initialEntries={["/?view=factory"]}><Routes>
-    <Route element={<Outlet context={{ data: [] }} />}><Route path="/" element={<FactoryView embedded onAsk={ask} />} /></Route>
+  render(<MemoryRouter initialEntries={[url]}><Routes>
+    <Route element={<Outlet context={{ data: [] }} />}><Route path="/factory" element={<FactoryView onAsk={ask} />} /></Route>
   </Routes></MemoryRouter>);
   return { save, ask, load };
 }
@@ -38,6 +38,16 @@ const button = (name: string | RegExp) => screen.getByRole("button", { name });
 const click = (name: string | RegExp) => fireEvent.click(button(name));
 const details = () => within(screen.getByRole("region", { name: "Factory details" }));
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+test("direct Factory links show the page title and keep the historical Finished alias", async () => {
+  show(data, [], "/factory?stage=Outcomes");
+  expect(screen.getByRole("heading", { level: 1, name: "Factory" })).toBeTruthy();
+  await screen.findByRole("button", { name: /Finished/, pressed: true });
+  expect(screen.queryByRole("link", { name: /Jobs/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Outcomes/ })).toBeNull();
+  fireEvent.change(screen.getByLabelText("Work list"), { target: { value: "Release" } });
+  expect(button(/^Release/).getAttribute("aria-pressed")).toBe("true");
+});
 
 test("one status per item; stages and repository filters scope the view and both Pi actions", async () => {
   const sample = [
