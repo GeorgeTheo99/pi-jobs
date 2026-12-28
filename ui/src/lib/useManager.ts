@@ -1,15 +1,17 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ManagerFrame } from "../../../src/manager-types";
-import { api } from "./api";
+import { api, ApiError, CHANGED_EVENT } from "./api";
 
-export const MANAGER_SEEN = "pi-jobs-manager-seen";
+export const seenKey = (key?: string) => key ? `pi-jobs-channel-seen:${key}` : "pi-jobs-manager-seen";
 
 /** Each connection starts with a fresh tail. Keep older pages unless we missed an entire page. */
 function merge(previous: ManagerFrame | null, frame: ManagerFrame): ManagerFrame {
   if (!previous?.messages.length) return frame;
   const first = frame.messages.at(0)?.id;
   const last = previous.messages.at(-1)!.id;
-  if (first && first > last + 1) return frame;
+  // Message IDs can skip over another profile’s messages. Only a fresh tail
+  // (not a stream delta) can indicate we missed an entire page.
+  if (frame.hasEarlier && first && first > last + 1) return frame;
   const added = frame.messages.filter(m => m.id > last);
   return { ...frame, hasEarlier: previous.hasEarlier, messages: added.length ? [...previous.messages, ...added] : previous.messages };
 }
@@ -32,10 +34,22 @@ export async function readFrames(res: Response, onFrame: (frame: ManagerFrame) =
   } finally { await reader.cancel().catch(() => {}); }
 }
 
-export function useManager() {
+/** The conversation mounts fresh for each profile key, including its draft and pending question. */
+export function useManager(key?: string) {
+  const client = useMemo(() => key ? api.channel(key) : api, [key]);
   const [data, setData] = useState<ManagerFrame | null>(null);
   const [offline, setOffline] = useState(false);
+  const [unavailable, setUnavailable] = useState(!!key && !/^[a-z][a-z0-9_-]{0,47}$/.test(key));
+  const checkAccess = useCallback((err: unknown) => {
+    if (!key || !(err instanceof ApiError) || (err.status !== 403 && err.status !== 404)) return false;
+    setData(null);
+    setUnavailable(true);
+    // Access may have changed in another session. Refresh the channel list now.
+    window.dispatchEvent(new Event(CHANGED_EVENT));
+    return true;
+  }, [key]);
   useEffect(() => {
+    if (unavailable) return;
     let closed = false;
     let channel: AbortController;
     let retry: number;
@@ -53,8 +67,9 @@ export function useManager() {
       };
       refreshDeadline();
       try {
-        await readFrames(await api.managerStream(channel.signal), show, refreshDeadline);
-      } catch {
+        await readFrames(await client.managerStream(channel.signal), show, refreshDeadline);
+      } catch (err) {
+        if (closed || checkAccess(err)) return;
         // A proxy that cannot stream can still serve an authenticated snapshot.
       } finally {
         window.clearTimeout(timeout);
@@ -62,27 +77,30 @@ export function useManager() {
       if (closed) return;
       channel = new AbortController();
       timeout = window.setTimeout(() => channel.abort(), 10_000);
-      await api.manager(undefined, channel.signal).then(show, () => { if (!closed) setOffline(true); });
-      window.clearTimeout(timeout);
+      try { show(await client.manager(undefined, channel.signal)); }
+      catch (err) {
+        if (closed || checkAccess(err)) return;
+        setOffline(true);
+      } finally { window.clearTimeout(timeout); }
       if (!closed) retry = window.setTimeout(() => void connect(), 2_000);
     }
     void connect();
     return () => { closed = true; window.clearTimeout(retry); window.clearTimeout(timeout); channel.abort(); };
-  }, []);
+  }, [client, checkAccess, unavailable]);
 
   const latest = data?.messages.at(-1)?.id;
   useEffect(() => {
-    const seen = () => { if (latest && !document.hidden) window.localStorage?.setItem?.(MANAGER_SEEN, String(latest)); };
+    const seen = () => { if (latest && !document.hidden) window.localStorage?.setItem?.(seenKey(key), String(latest)); };
     seen();
     document.addEventListener("visibilitychange", seen);
     return () => document.removeEventListener("visibilitychange", seen);
-  }, [latest]);
+  }, [key, latest]);
 
   const loadEarlier = useCallback(async (before: number) => {
-    const page = await api.manager(before);
+    const page = await client.manager(before);
     setData(current => current?.messages[0]?.id === before
       ? { ...current, messages: [...page.messages, ...current.messages], hasEarlier: page.hasEarlier }
       : current);
-  }, []);
-  return { data, offline, loadEarlier };
+  }, [client]);
+  return { client, data, offline, unavailable, checkAccess, loadEarlier };
 }

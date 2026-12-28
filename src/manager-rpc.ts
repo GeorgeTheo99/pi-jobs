@@ -24,6 +24,7 @@ interface TurnOptions {
   stateDir: string;
   serverOrigin: string;
   sessionId: string;
+  profile?: { key: string; name: string };
   command: string;
   env: NodeJS.ProcessEnv;
   review: boolean;
@@ -107,12 +108,13 @@ export class ManagerTurn {
 
   async #launch() {
     const { stateDir, command, sessionId, serverOrigin, review } = this.#options;
-    const cwd = path.join(stateDir, "manager");
+    const { profile } = this.#options;
+    const cwd = profile ? path.join(stateDir, "channels", profile.key) : path.join(stateDir, "manager");
     const sessions = path.join(cwd, "sessions");
     const token = randomUUID();
     try {
       mkdirSync(sessions, { recursive: true, mode: 0o700 });
-      const args = interactivePiArgv(command, { name: "Job Manager" });
+      const args = interactivePiArgv(command, { name: profile ? `Agent: ${profile.name}` : "Job Manager" });
       if (args.some(a => a === "--" || a.startsWith("@") || /^(?:--(?:session(?:-id|-dir)?|no-session|resume|continue|fork)|-[cr])(?:=|$)/.test(a))) {
         throw new Error("Use a Pi command without session overrides");
       }
@@ -124,7 +126,8 @@ export class ManagerTurn {
       for (const name of Object.keys(env)) if (name.startsWith("PI_JOBS_")) delete env[name];
       Object.assign(env, {
         PATH: [BIN, env.PATH].filter(Boolean).join(path.delimiter),
-        PI_JOBS_STATE_DIR: stateDir, PI_JOBS_RUN_TOKEN: token, PI_JOBS_WEB_UI: "1", PI_JOBS_MANAGER: "1",
+        PI_JOBS_STATE_DIR: stateDir, PI_JOBS_RUN_TOKEN: token, PI_JOBS_WEB_UI: "1",
+        ...(profile ? { PI_JOBS_PROFILE: "1", PI_JOBS_RUN_ID: "agent-channel" } : { PI_JOBS_MANAGER: "1" }),
         PI_JOBS_URL: serverOrigin,
         ...(review ? { PI_JOBS_RUN_ID: "manager-review" } : { PI_JOBS_TOKEN: this.#credential }),
       });
@@ -197,7 +200,10 @@ export class ManagerTurn {
   }
 
   #resolve() {
-    this.#finish?.({ error: this.#error, stopped: this.#stopped });
+    const error = this.#options.profile && this.#error === START_ERROR
+      ? "Pi could not open this agent’s conversation. Check its launcher in Agents."
+      : this.#error;
+    this.#finish?.({ error, stopped: this.#stopped });
     this.#finish = undefined;
   }
 

@@ -1,6 +1,6 @@
 import { Activity, ArrowDown, ArrowRight, ArrowUp, CircleHelp, FileCheck, LoaderCircle, Square } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
-import { Link, useLocation, useOutletContext, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useOutletContext, useParams, useSearchParams } from "react-router-dom";
 import type { ManagerAnswer, ManagerMessage, ManagerQuestion } from "../../../src/manager-types";
 import { AgentSelect } from "@/components/AgentSelect";
 import { ManagerHeader } from "@/components/ManagerHeader";
@@ -17,12 +17,13 @@ import { getChatDraft, setChatDraft } from "@/lib/chatState";
 import { dateTime } from "@/lib/format";
 import { useManager } from "@/lib/useManager";
 
-const Message = memo(function Message({ message }: { message: ManagerMessage }) {
+const Message = memo(function Message({ message, profile }: { message: ManagerMessage; profile?: string }) {
   const { role, text, at } = message;
   const iso = new Date(at).toISOString();
   const owner = role === "user";
-  const outcome = role === "assistant" ? splitOutcomeProposal(text) : null;
-  const proposal = role === "assistant" ? splitFlowProposal(text) : null;
+  const sender = owner ? "You" : role === "review" ? "Inbox review" : role === "notification" ? "Notification" : profile ?? "Pi";
+  const outcome = !profile && role === "assistant" ? splitOutcomeProposal(text) : null;
+  const proposal = !profile && role === "assistant" ? splitFlowProposal(text) : null;
   if (role === "notice") return <p className="text-sm text-coral" role="status">{text}</p>;
   return (
     <article className={owner ? "ml-auto w-fit max-w-[90%] rounded-xl rounded-br-sm bg-channel/85 px-4 py-3"
@@ -30,10 +31,10 @@ const Message = memo(function Message({ message }: { message: ManagerMessage }) 
       <header className={`mb-1.5 flex items-center gap-2 text-xs text-fog ${owner ? "justify-end" : ""}`}>
         {role === "review" && <Activity aria-hidden className="size-4" />}
         {role === "assistant" && <img alt="" src={`${import.meta.env.BASE_URL}favicon.svg`} className="size-[18px]" />}
-        <strong className={owner ? "sr-only" : "text-[13px] font-semibold text-bone"}>{owner ? "You" : role === "review" ? "Inbox review" : "Pi"}</strong>
-        <time dateTime={iso} title={dateTime(iso)}>{new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</time>
+        <strong className={owner ? "sr-only" : "truncate text-[13px] font-semibold text-bone"}>{sender}</strong>
+        <time className="shrink-0" dateTime={iso} title={dateTime(iso)}>{new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</time>
       </header>
-      {owner ? <p className="text-[15px] leading-relaxed whitespace-pre-wrap wrap-anywhere">{text}</p> : <Markdown text={outcome?.message ?? proposal?.message ?? text} />}
+      {owner || role === "notification" ? <p className="text-[15px] leading-relaxed whitespace-pre-wrap wrap-anywhere">{text}</p> : <Markdown text={outcome?.message ?? proposal?.message ?? text} />}
       {outcome && <div className="mt-4 space-y-2 rounded-lg border border-steel/60 bg-inkwell p-4 text-sm wrap-anywhere">
         <p className="font-semibold">{outcome.draft.goal}</p>
         <p className="whitespace-pre-wrap">{outcome.draft.success}</p>
@@ -88,19 +89,23 @@ function typedConfirmation(value: string) {
   return null;
 }
 
-const DRAFT = "job-manager";
 const suggestions = ["What needs my attention?", "What’s ready to release?", "Find related failures"];
 
 export function ManagerPage() {
+  const { profileKey } = useParams();
   const [params] = useSearchParams();
-  return params.get("view") === "factory" ? <LegacyFactory /> : <Conversation />;
+  if (!profileKey && params.get("view") === "factory") return <LegacyFactory />;
+  return <Conversation key={profileKey ?? ""} profileKey={profileKey} />;
 }
 
-function Conversation() {
-  const { data, offline, loadEarlier } = useManager();
+function Conversation({ profileKey }: { profileKey?: string }) {
+  const { client, data, offline, unavailable, checkAccess, loadEarlier } = useManager(profileKey);
+  const profile = profileKey ? data?.channel?.name ?? profileKey : undefined;
   const inbox = useOutletContext<InboxContext>();
+  const showWork = !profile && inbox?.work;
   const { state } = useLocation();
-  const [draft, setDraft] = useState(() => getChatDraft(DRAFT));
+  const draftKey = profileKey ? `channel:${profileKey}` : "job-manager";
+  const [draft, setDraft] = useState(() => getChatDraft(draftKey));
   const [reply, setReply] = useState<{ id: string; text: string } | null>(null);
   const [error, setError] = useState<Error | null>(null);
   const [busy, setBusy] = useState(false);
@@ -137,6 +142,19 @@ function Conversation() {
     }
   }, [messages, live?.text, live?.activity, question?.id, question?.method]);
 
+  // The mobile channel tabs can arrive after the transcript. Keep the newest reply in view
+  // when the available height changes, unless the reader scrolled up or is reviewing a dialog.
+  const hasConversation = !!messages?.length || !!live && !live.review;
+  useLayoutEffect(() => {
+    const node = scroller.current;
+    if (!node || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (pin.current && !node.querySelector("#manager-question")) node.scrollTop = node.scrollHeight;
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [hasConversation]);
+
   useEffect(() => {
     if (input && !question?.allowCustom) editor.current?.focus({ preventScroll: true });
   }, [input, question?.allowCustom, question?.id]);
@@ -146,15 +164,16 @@ function Conversation() {
     setBusy(true);
     setError(null);
     try { await action(); success?.(); }
-    catch (err) { setError(err as Error); }
+    catch (err) { if (!checkAccess(err)) setError(err as Error); }
     finally { setBusy(false); }
   }
 
-  if (!data) return offline ? <p role="alert">Can't reach Job Manager. Reconnecting…</p> : <Skeleton rows={3} />;
+  if (unavailable) return <p role="alert" className="py-4">This conversation is unavailable. Check messaging permissions in <Link className="text-amber underline" to="/team">Agents</Link>.</p>;
+  if (!data) return offline ? <p role="alert">Can't reach {profile ? "this agent" : "Job Manager"}. Reconnecting…</p> : <Skeleton rows={3} />;
 
   function updateDraft(value: string) {
     setDraft(value);
-    setChatDraft(DRAFT, value);
+    setChatDraft(draftKey, value);
   }
   function bottom() {
     pin.current = true;
@@ -162,7 +181,7 @@ function Conversation() {
     if (scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
   }
   function answer(result: ManagerAnswer) {
-    if (live && question) void perform(() => api.answerManager(live.id, question.id, result), () => {
+    if (live && question) void perform(() => client.answerManager(live.id, question.id, result), () => {
       setReply(null);
       bottom();
     });
@@ -174,7 +193,7 @@ function Conversation() {
     if (decision !== null) return answer({ confirmed: decision });
     if (question?.options?.includes(value.trim())) return answer({ value: value.trim() });
     const instead = live && question ? { turn: live.id, id: question.id } : undefined;
-    void perform(() => api.tellManager(value.trim(), instead), () => {
+    void perform(() => client.tellManager(value.trim(), instead), () => {
       if (instead) setReply(null);
       else if (draft === value) updateDraft("");
       bottom();
@@ -182,13 +201,16 @@ function Conversation() {
     });
   }
   const submit = (event: FormEvent) => { event.preventDefault(); send(text); };
-  const empty = !data.messages.length && (!live || live.review);
+  const empty = !hasConversation;
   const confirmation = question?.method === "confirm" ? typedConfirmation(text) : null;
 
   return (
-    <div className={inbox.work ? "grid h-full min-h-0 grid-cols-[minmax(0,1fr)_minmax(18rem,28%)] gap-9" : "h-full min-h-0"}>
+    <div className={showWork ? "grid h-full min-h-0 grid-cols-[minmax(0,1fr)_minmax(18rem,28%)] gap-9" : "h-full min-h-0"}>
       <div className="@container-size/manager mx-auto flex h-full min-h-0 w-full max-w-[52rem] flex-col">
-      <ManagerHeader data={data} busy={busy} offline={offline} />
+      {profile ? <header className="shrink-0 border-b border-steel/40 pt-1 pb-2 sm:pb-3">
+        <h1 className="page-heading line-clamp-2 wrap-anywhere" title={profile}>{profile}</h1>
+        {offline && <p role="alert" className="text-sm text-coral">Disconnected. Reconnecting…</p>}
+      </header> : <ManagerHeader data={data} busy={busy} offline={offline} />}
       {!empty && <div ref={scroller} aria-label="Conversation" role="region" tabIndex={0}
         onScroll={event => {
           const node = event.currentTarget;
@@ -204,9 +226,9 @@ function Conversation() {
             beforeLoad.current = previous;
           })}>Earlier messages</button>}
           <div role="log" aria-label="Messages" aria-live="polite" className="space-y-6">
-            {data.messages.map(message => <Message key={message.id} message={message} />)}
+            {data.messages.map(message => <Message key={message.id} message={message} profile={profile} />)}
           </div>
-          {live?.text && <Markdown text={live.text.split(/```pi-jobs-(?:flow|outcome)/)[0]} className="max-w-[72ch]" />}
+          {live?.text && <Markdown text={profile ? live.text : live.text.split(/```pi-jobs-(?:flow|outcome)/)[0]} className="max-w-[72ch]" />}
           {question ? <Question question={question} onAnswer={answer} busy={disabled} /> : live && !live.review && (
             <p role="status" className="flex items-center gap-2 text-sm text-fog">
               <LoaderCircle aria-hidden className="size-4 animate-spin text-amber motion-reduce:animate-none" />
@@ -219,8 +241,8 @@ function Conversation() {
         ? "my-auto min-h-0 w-full max-w-xl self-center overflow-y-auto overscroll-contain px-1 py-2"
         : "relative shrink-0 pt-2"}>
         {empty && <>
-          <h2 className="mb-2 text-2xl leading-tight font-semibold tracking-[-0.035em] sm:text-[32px]">What outcome are we aiming for?</h2>
-          <p className="mb-3 text-sm text-fog sm:mb-5">Pi can manage jobs, run commands and edit files on this server.</p>
+          {!profile && <h2 className="mb-2 text-2xl leading-tight font-semibold tracking-[-0.035em] sm:text-[32px]">What outcome are we aiming for?</h2>}
+          <p className="mb-3 text-sm text-fog sm:mb-5">{profile ? "This agent can run commands and edit files on this server." : "Pi can manage jobs, run commands and edit files on this server."}</p>
         </>}
         {!empty && away && <button type="button" className="btn btn-ghost absolute bottom-full left-1/2 mb-2 -translate-x-1/2 bg-inkwell" onClick={bottom}>
           <ArrowDown aria-hidden className="size-4" />Latest
@@ -229,9 +251,9 @@ function Conversation() {
         <form onSubmit={submit} className="manager-composer rounded-xl border border-steel/65 bg-inkwell px-3 pt-3 pb-2 transition-colors focus-within:border-amber/70 sm:px-4 sm:pb-3">
           <textarea ref={editor} rows={1} maxLength={20000} value={text} readOnly={busy}
             onChange={e => replyId ? setReply({ id: replyId, text: e.target.value }) : updateDraft(e.target.value)}
-            aria-label={question ? "Reply to Pi" : "Message Job Manager"}
+            aria-label={question ? `Reply to ${profile ?? "Pi"}` : `Message ${profile ?? "Job Manager"}`}
             aria-describedby={question ? "manager-question" : undefined}
-            placeholder={input ? question.placeholder || "Type your answer" : question?.method === "confirm" ? "Yes, no, or different instructions" : question ? "Type a different instruction" : "Ask Pi or describe a goal"}
+            placeholder={input ? question.placeholder || "Type your answer" : question?.method === "confirm" ? "Yes, no, or different instructions" : question ? "Type a different instruction" : profile ? "Write a message" : "Ask Pi or describe a goal"}
             onKeyDown={event => {
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && !working) {
                 event.preventDefault();
@@ -240,11 +262,12 @@ function Conversation() {
             }}
             className={`block max-h-[25dvh] w-full resize-none bg-transparent text-base leading-relaxed placeholder:text-fog focus-visible:outline-none [field-sizing:content] ${empty ? "min-h-6 sm:min-h-12" : "min-h-12"}`} />
           <div className="mt-1 flex items-center justify-between gap-2">
-            <AgentSelect value={data.agent} onChange={agent => void perform(() => api.changeManager({ agent }))}
-              defaultLabel={`Default: ${agentLabel(data.defaultAgent)}`} ariaLabel="Job Manager agent" disabled={disabled || !!live} piOnly
-              className="field w-auto max-w-[min(44vw,260px)] truncate border-transparent bg-transparent px-1 py-1 text-[13px] text-fog" />
+            {profile ? <span className="truncate text-[13px] text-fog">{agentLabel(data.agent ?? data.defaultAgent)}</span> :
+              <AgentSelect value={data.agent} onChange={agent => void perform(() => api.changeManager({ agent }))}
+                defaultLabel={`Default: ${agentLabel(data.defaultAgent)}`} ariaLabel="Job Manager agent" disabled={disabled || !!live} piOnly
+                className="field w-auto max-w-[min(44vw,260px)] truncate border-transparent bg-transparent px-1 py-1 text-[13px] text-fog" />}
             {working ? (
-              <button type="button" className="btn btn-ghost" disabled={disabled} onClick={() => void perform(() => api.stopManager(live.id))}>
+              <button type="button" className="btn btn-ghost" disabled={disabled} onClick={() => void perform(() => client.stopManager(live.id))}>
                 <Square aria-hidden className="size-3 fill-current" /> Stop
               </button>
             ) : (
@@ -254,7 +277,7 @@ function Conversation() {
             )}
           </div>
         </form>
-        {empty && <div className="mt-1 divide-y divide-steel/40 sm:mt-3">
+        {empty && !profile && <div className="mt-1 divide-y divide-steel/40 sm:mt-3">
           {suggestions.map(s => <button type="button" disabled={disabled} key={s} onClick={() => send(s)}
             className="group flex min-h-11 w-full cursor-pointer items-center justify-between gap-3 px-1 text-left text-sm font-medium hover:text-amber disabled:cursor-default disabled:opacity-50">
             {s}<ArrowRight aria-hidden className="size-4 shrink-0 text-fog group-hover:text-amber" />
@@ -262,7 +285,7 @@ function Conversation() {
         </div>}
       </div>
       </div>
-      {inbox.work && <ManagerBrief inbox={inbox} />}
+      {showWork && <ManagerBrief inbox={inbox} />}
     </div>
   );
 }

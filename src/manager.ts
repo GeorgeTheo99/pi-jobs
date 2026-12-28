@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { agentCommand, supportsSessions } from "./agents.ts";
 import type { RepoState } from "./changes.ts";
+import { agentBrief, epoch, MANAGER, type AgentActor } from "./agent-access.ts";
+import { AgentChannels, MESSAGE_PAGE } from "./channels.ts";
 import { resolveHandoffAgent } from "./handoff.ts";
 import { HttpError } from "./http.ts";
 import { managerInbox, managerRuns } from "./manager-inbox.ts";
@@ -12,7 +14,7 @@ import type { Store } from "./store.ts";
 
 const CHECK = 5 * 60_000;
 const REVIEW = 60 * 60_000;
-export const MANAGER_PAGE = 30;
+export const MANAGER_PAGE = MESSAGE_PAGE;
 const INTERRUPTED = "Pi was interrupted by a server restart. Check the result before continuing.";
 
 interface Saved extends Omit<ManagerState, "defaultAgent" | "live"> {
@@ -33,6 +35,7 @@ interface Options {
 
 /** One server-owned conversation, not one chat per browser or an item in its own Inbox. */
 export class JobManager extends EventEmitter<{ change: []; close: [] }> {
+  readonly channels: AgentChannels;
   readonly #options: Options;
   readonly #store: Store;
   readonly #now: () => number;
@@ -42,6 +45,7 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
   #reviewing: Promise<void> | null = null;
   #interactive: ManagerTurn | null = null;
   #owner: number | null = null;
+  #peerActor: AgentActor | null = null;
   #execution: Promise<void> | null = null;
   #reading: Promise<ReturnType<typeof managerInbox>> | null = null;
   #closing = false;
@@ -49,6 +53,7 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
   constructor(options: Options) {
     super();
     this.#options = options;
+    this.channels = new AgentChannels(options);
     this.#store = options.store;
     this.#now = options.now ?? Date.now;
     const row = this.#store.db.prepare("SELECT value FROM settings WHERE key = 'jobManager'").get();
@@ -100,7 +105,10 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
     if (!this.#active?.authenticates(secret)) return null;
     return this.#store.listTokens().find(t => t.id === this.#owner) ?? null;
   }
-  busyForUpdate() { return !!this.#execution || !!this.#reviewing || !!this.#reading; }
+  peerActor(secret: string) { return this.authenticate(secret) ? this.#peerActor : null; }
+
+  #busy() { return !!this.#execution || !!this.#reviewing || !!this.#reading; }
+  busyForUpdate() { return this.#busy() || this.channels.busy(); }
 
   #inbox() {
     // Use the same local, cached merge check as the Inbox. A manual merge can retire a review
@@ -114,7 +122,7 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
 
   #idle() {
     if (this.#closing) throw new HttpError(503, "Job Manager is shutting down.");
-    if (this.busyForUpdate()) throw new HttpError(409, "Pi is still working. Wait for the reply or stop it first.");
+    if (this.#busy()) throw new HttpError(409, "Pi is still working. Wait for the reply or stop it first.");
   }
 
   setAgent(agent: string | null) {
@@ -246,14 +254,17 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
   #startInteractive(message: string, brief: string, owner: number | null) {
     const state = this.#saved;
     const launcher = this.#launcher();
-    const resume = owner === this.#owner && this.#interactive?.canContinue(launcher.command);
+    const peerEpoch = epoch(this.#store, MANAGER);
+    const resume = owner === this.#owner && this.#peerActor?.epoch === peerEpoch && this.#interactive?.canContinue(launcher.command);
     const turn = resume ? this.#interactive! : new ManagerTurn({
       ...launcher, review: false, keepAlive: true, onMessage: text => this.#append("assistant", text),
     });
     // Give “go ahead with the second one” a referent, even after a review while a dialog was open.
     const notes = this.#store.db.prepare(`SELECT id, substr(text, 1, 2000) AS review, at FROM manager_messages
       WHERE role = 'review' AND id > ? ORDER BY id DESC LIMIT 4`).all(state.lastNote ?? 0);
-    const request = managerPrompt(brief, message, this.#now(), notes.length ? JSON.stringify(notes.reverse()) : "");
+    this.#peerActor = { source: "manager", profile: MANAGER, product: null, session: randomUUID(), epoch: peerEpoch };
+    const peerBrief = agentBrief(this.#store, this.#peerActor);
+    const request = peerBrief + managerPrompt(brief, message, this.#now(), notes.length ? JSON.stringify(notes.reverse()) : "");
     this.#store.transaction(() => {
       this.#append("user", message);
       state.interrupted = "user";
@@ -289,6 +300,6 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
     this.emit("close");
     this.#active?.stop();
     this.#review?.stop();
-    await Promise.allSettled([this.#reading, this.#execution, this.#reviewing, this.#interactive?.shutdown()]);
+    await Promise.allSettled([this.#reading, this.#execution, this.#reviewing, this.#interactive?.shutdown(), this.channels.shutdown()]);
   }
 }

@@ -62,7 +62,7 @@ function JobRules({ job }: { job: Job }) {
   const rules = [
     triggers.join(" or ") || "Manual start",
     gated && job.proposeBeforeApproval && "Read-only proposal",
-    gated && "Your approval",
+    gated && (job.profile?.permissions?.approve ? "Run approval" : "Your approval"),
     job.setupCommand && "Setup",
     "Agent work",
     job.checkCommand && "Checks",

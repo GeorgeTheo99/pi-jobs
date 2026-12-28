@@ -88,7 +88,7 @@ export function Turn({
         <div className="turn-you">
           <div className="turn-label">
             {release ? <Rocket aria-hidden className="size-3.5" /> : <MessageSquare aria-hidden className="size-3.5" />}
-            {release ? `Release${releasedBy(run)}` : run.followUpOf === null ? "You approved" : "You"} · {relativeTime(run.followUpOf === null && run.startedAt ? run.startedAt : run.createdAt, now)}
+            {release ? `Release${releasedBy(run)}` : run.decision ? `Approved by ${run.decision.profile}` : run.followUpOf === null ? "You approved" : "You"} · {relativeTime(run.followUpOf === null && run.startedAt ? run.startedAt : run.createdAt, now)}
           </div>
           <p className="text-[15px] leading-relaxed whitespace-pre-wrap text-bone">{run.instructions}</p>
         </div>
@@ -99,6 +99,7 @@ export function Turn({
             : run.retryOf !== null
               ? `Retry of #${run.retryOf} (attempt ${run.attempt})`
               : `${STARTED_BY[run.trigger]} · ${relativeTime(run.createdAt, now)}`}
+          {run.decision?.action === "approve" && ` · Approved by ${run.decision.profile}`}
           {delay && <span className="ml-2 text-amber">· {delay}</span>}
         </p>
       )}
@@ -168,6 +169,7 @@ export function Turn({
 const TAIL_LINES = 30;
 
 function releasedBy(run: Run): string {
+  if (run.decision) return ` · ${run.decision.autoRelease ? "automatic, authorized" : "authorized"} by ${run.decision.profile}`;
   if (run.requestedBy === "autoRelease") return " · automatic";
   return run.requestedBy ? ` · by ${run.requestedBy}` : "";
 }

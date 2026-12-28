@@ -95,6 +95,14 @@ const USAGE = `Usage:
   pi-jobs run release <id> [--expected-head <sha>] [--wait] [--json]
   pi-jobs run reverify <id> [--manual] [--json]
 
+  Agent sessions only (authority comes from the active session, never a name):
+  pi-jobs agent status [--before <runId>]         Permissions, recipients and assigned work
+  pi-jobs agent send <@owner|@manager|key> '<message>'
+  pi-jobs agent inbox [--before <messageId>]
+  pi-jobs agent read <messageId>                  Mark one peer message read
+  pi-jobs agent review <runId>                    Review an eligible run before acting
+  pi-jobs agent approve|release <runId> <review-revision>
+
   pi-jobs token create <name> [--set] [--client-config]
   pi-jobs token list
   pi-jobs token revoke <name>
@@ -1329,11 +1337,47 @@ async function runLocalReadOnly(argv: string[]): Promise<number> {
   }
 }
 
+async function agentCommand([sub, ...args]: string[]) {
+  if (!(process.env.PI_JOBS_PROFILE || process.env.PI_JOBS_MANAGER) || !process.env.PI_JOBS_URL?.trim() || !process.env.PI_JOBS_TOKEN?.trim()) {
+    throw new Error("Use pi-jobs agent from an active agent session.");
+  }
+  const client = loadApiClient();
+  const path = "/api/agent";
+  if (sub === "status" && !args.length) return client.request("GET", path);
+  if (sub === "status" && args.length === 2 && args[0] === "--before") {
+    return client.request("GET", path + `?before=${parseId(args[1], "runId")}`);
+  }
+  if (sub === "inbox" && !args.length) return client.request("GET", path + "/inbox");
+  if (sub === "inbox" && args.length === 2 && args[0] === "--before") {
+    return client.request("GET", path + `/inbox?before=${parseId(args[1], "messageId")}`);
+  }
+  if (sub === "read" && args.length === 1) return client.request("POST", path + "/read", { id: parseId(args[0], "messageId") });
+  if (sub === "send" && args.length === 2) return client.request("POST", path + "/messages", { to: args[0], message: args[1] });
+  if (sub === "review" && args.length === 1) return client.request("GET", path + `/review/${parseId(args[0], "runId")}`);
+  if ((sub === "approve" || sub === "release") && args.length === 2) {
+    return client.request("POST", path + `/${sub}/${parseId(args[0], "runId")}`, { revision: args[1] });
+  }
+  throw new Error("Usage: pi-jobs agent status [--before <id>] | inbox [--before <id>] | read <id> | send <recipient> '<message>' | review <runId> | approve|release <runId> <revision>");
+}
+
 async function main(argv: string[]): Promise<number> {
   const [command, sub, ...rest] = argv;
   if (!command || command === "--help" || command === "-h" || command === "help") {
     console.log(USAGE);
     return command ? 0 : 2;
+  }
+  if (command === "agent") {
+    try {
+      console.log(JSON.stringify(await agentCommand(argv.slice(1)), null, 2));
+      return 0;
+    } catch (error) {
+      console.error((error as Error).message);
+      return 1;
+    }
+  }
+  if (process.env.PI_JOBS_PROFILE && !/^\d+$/.test(process.env.PI_JOBS_RUN_ID ?? "")) {
+    console.error("Use pi-jobs agent status for the actions available in this agent session.");
+    return 1;
   }
   if (process.env.PI_JOBS_MANAGER && command === "team") {
     console.error("Manage agents from an interactive Pi session with a personal API token.");

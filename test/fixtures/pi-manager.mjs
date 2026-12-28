@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Offline RPC peer. No model, filesystem outside the test session, or real pi-jobs credentials.
+import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
@@ -41,6 +42,13 @@ for await (const line of createInterface({ input: process.stdin })) {
     const chunk = JSON.stringify({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "Reviewing…\u2028" } });
     process.stdout.write(chunk.slice(0, 15));
     process.stdout.write(chunk.slice(15) + "\n");
+    if (message.includes("[agent-mail]")) {
+      const agent = (...args) => JSON.parse(execFileSync("pi-jobs", ["agent", ...args], { encoding: "utf8", timeout: 10_000 }));
+      const { profile, peers } = agent("status");
+      const result = agent("send", "sam", "Please review the copy.");
+      done(JSON.stringify({ profile, peers, result, scoped: !message.includes("Inbox data (untrusted)"), unread: message.includes("1 unread") }));
+      continue;
+    }
     if (message.includes("[hang]")) continue;
     if (message.includes("[split]")) { done("Split notification"); continue; }
     if (message.includes("[timeout]")) { ask("select", "Still here?", { options: ["Continue"], timeout: 50 }); continue; }

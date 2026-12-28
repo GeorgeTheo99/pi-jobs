@@ -1,6 +1,8 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { actorFor, agentBrief, epoch, type AgentSessions } from "./agent-access.ts";
 import { stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -50,7 +52,7 @@ export interface TmuxWindow {
 export interface TmuxExecutor {
   isAvailable(): Promise<boolean>;
   listWindows(strict?: boolean): Promise<TmuxWindow[]>;
-  openWindow(opts: { sessionId: string; session: string; name: string; cwd: string; argv: string[] }): Promise<TmuxWindow>;
+  openWindow(opts: { sessionId: string; session: string; name: string; cwd: string; argv: string[]; agentFile?: string }): Promise<TmuxWindow>;
   selectWindow(windowId: string): Promise<boolean>;
 }
 
@@ -130,9 +132,23 @@ function parseTmuxLine(line: string): TmuxWindow | null {
 // impersonate this session. Keep argv separate from shell source; zsh reserves $status.
 const TMUX_SHELL_WRAPPER = `
   tmux set-option -w -t "$TMUX_PANE" @pi_jobs_session "$1"
-  shift
-  "$@"
-  pi_exit=$?
+  agent_file="$2"
+  shift 2
+  if [ -n "$agent_file" ]; then
+    # Scoped credential travels through a private file, never tmux argv or the login shell.
+    if { IFS= read -r origin && IFS= read -r credential && IFS= read -r cli_bin; } < "$agent_file"; then
+      : > "$agent_file"
+      PI_JOBS_PROFILE=1 PI_JOBS_RUN_ID=agent-topic PI_JOBS_URL="$origin" PI_JOBS_TOKEN="$credential" PATH="$cli_bin:$PATH" "$@"
+      pi_exit=$?
+      unset credential
+    else
+      pi_exit=1
+    fi
+    rm -f -- "$agent_file"
+  else
+    "$@"
+    pi_exit=$?
+  fi
   tmux set-option -w -t "$TMUX_PANE" @pi_jobs_exit "$pi_exit"
   if [ "$pi_exit" -ne 0 ]; then printf "\\n[pi exited with status %s]\\n" "$pi_exit"; fi
   exec "\${SHELL:-/bin/zsh}" -l
@@ -175,7 +191,7 @@ export function createTmuxExecutor(
       }
     },
 
-    async openWindow({ sessionId, session, name, cwd, argv }): Promise<TmuxWindow> {
+    async openWindow({ sessionId, session, name, cwd, argv, agentFile }): Promise<TmuxWindow> {
       // Exact session target (`=<name>`) prevents prefix matching; the trailing `:` on `new-window`
       // targets the session so numeric names like "0" allocate the next window instead of window index 0.
       const exactSession = `=${session}`;
@@ -187,7 +203,7 @@ export function createTmuxExecutor(
         hasSession = false;
       }
       const format = WINDOW_FORMAT;
-      const cmdArgs = [shell, "-l", "-c", TMUX_SHELL_WRAPPER, "_", sessionId, ...argv];
+      const cmdArgs = [shell, "-l", "-c", TMUX_SHELL_WRAPPER, "_", sessionId, agentFile ?? "", ...argv];
       const args = hasSession
         ? ["new-window", "-d", "-P", "-F", format, "-t", `${exactSession}:`, "-n", name, "-c", cwd, "--", ...cmdArgs]
         : ["new-session", "-d", "-P", "-F", format, "-s", session, "-n", name, "-c", cwd, "--", ...cmdArgs];
@@ -539,6 +555,7 @@ type Link = Pick<HandoffInput, "jobId" | "itemId" | "runId">;
 type LaunchInput = Omit<HandoffInput, "handoffFile" | "sessionId" | "tmuxTarget" | "tmuxWindowId">;
 
 export class HandoffService {
+  agentSessions?: AgentSessions;
   private readonly store: Store;
   private readonly worktreeDir: string;
   private readonly logPath: (runId: number) => string;
@@ -617,7 +634,7 @@ export class HandoffService {
         if (!this.compatible(prior)) throw new HandoffError(409, "The agent, project or launcher changed. Start a new topic.");
         const [view] = await this.enrich([prior]);
         if (view?.alive && view.exitCode === null) return this.focus(prior);
-        return this.resume(prior);
+        return this.resume(prior, requestedBy);
       }
       const settings = this.store.getSettings();
       const { agent, command, tmuxSession } = await this.validateLaunchOptions(settings, ref.launcher, null, undefined);
@@ -627,6 +644,7 @@ export class HandoffService {
       const jobs = this.store.listJobs().filter(j => j.profile?.profile === profile && j.profile.product === product);
       const prompt = [
         profileBrief(this.store.db, ref), `Conversation topic: ${topic}`,
+        ...(this.agentSessions ? [agentBrief(this.store, actorFor(this.store, ref, "topic"))] : []),
         "This is an interactive discussion. No work has been assigned or approved by opening it.",
         product === null ? "No project selected. Do not assume a project or import project context."
           : "Only use the selected project's context.",
@@ -932,13 +950,17 @@ export class HandoffService {
     if (!view?.alive || !(await this.tmux.selectWindow(handoff.tmuxWindowId))) {
       throw new HandoffError(409, `tmux window ${handoff.tmuxWindowName} is no longer open. Check session details before starting a new session.`);
     }
+    if (view.exitCode === null && this.agentSessions && handoff.profile?.topic && handoff.sessionId &&
+        !await this.agentSessions.topicConnected(handoff.sessionId, epoch(this.store, handoff.profile.profile))) {
+      throw new HandoffError(409, "Focused the existing window. Its agent access expired. Exit Pi there, then reopen this topic to reconnect.");
+    }
     return view;
   }
 
   // Job-only sessions have no item locks. Serialize across all links, not just the clicked row.
   private readonly resuming = new Set<string>();
 
-  async resume(handoff: Handoff): Promise<HandoffView> {
+  async resume(handoff: Handoff, requestedBy = handoff.requestedBy): Promise<HandoffView> {
     const { sessionId, cwd, agent, tmuxSession, tmuxWindowId, tmuxWindowName } = handoff;
     if (!sessionId || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(sessionId)) {
       throw new HandoffError(409, "No saved Pi session ID for this handoff.");
@@ -983,7 +1005,7 @@ export class HandoffService {
         const current = this.store.getHandoff(handoff.id);
         if (!this.compatible(handoff)) throw new HandoffError(409, "This profile, project or launcher changed. Start a fresh session.");
         if (!current || current.resumeBlocked) throw new HandoffError(409, "This session lost a link. Open a new session.");
-        const win = await this.openWindow({ sessionId, session: tmuxSession, name: tmuxWindowName, cwd, argv: [...argv, "--session", sessionId] });
+        const win = await this.openWindow({ sessionId, session: tmuxSession, name: tmuxWindowName, cwd, argv: [...argv, "--session", sessionId] }, handoff.profile, requestedBy);
         const window = { tmuxSession: win.session, tmuxWindowId: win.id, tmuxTarget: `${win.session}:${win.index}`, tmuxWindowName: win.name };
         this.store.moveHandoffWindow(sessionId, window);
         return this.toView({ ...handoff, ...window }, new Map([[win.id, win]]), settings);
@@ -993,10 +1015,54 @@ export class HandoffService {
     }
   }
 
-  private async openWindow(options: Parameters<TmuxExecutor["openWindow"]>[0]): Promise<TmuxWindow> {
+  private async openWindow(options: Parameters<TmuxExecutor["openWindow"]>[0], profile?: Handoff["profile"], requestedBy?: string | null): Promise<TmuxWindow> {
+    let revoke: (() => void) | undefined;
+    const windowId = Promise.withResolvers<string | null>();
+    if (profile?.topic && this.agentSessions) {
+      const owner = this.store.listTokens().find(t => t.name === requestedBy);
+      if (!owner) throw new HandoffError(403, "Open this topic with a personal API token.");
+      const current = profileRef(registry(this.store.db), profile);
+      const command = agentCommand(this.store.getSettings().agents, current.launcher);
+      if (!command || executionScope(current, command, options.cwd) !== profile.runtime) {
+        throw new HandoffError(409, "The agent or launcher changed. Start a new topic.");
+      }
+      const actor = actorFor(this.store, current, "topic");
+      const file = path.join(this.topicDir, `.client-${randomUUID()}`);
+      let timer: NodeJS.Timeout | undefined;
+      const lease = this.agentSessions.issue(actor, () => existsSync(file) && this.store.listTokens().some(t => t.id === owner.id), {
+        id: options.sessionId,
+        live: async () => {
+          // Pi can call the CLI before new-window returns. A resumed window reuses the session
+          // ID, never this window's credential.
+          const id = await windowId.promise;
+          return id !== null && (await this.tmux.listWindows(true)).some(w =>
+            w.id === id && w.sessionId === options.sessionId && w.exitCode === null);
+        },
+        cleanup: () => {
+          clearTimeout(timer);
+          try { rmSync(file, { force: true }); } catch { console.error("Could not remove expired agent session marker"); }
+        },
+      });
+      revoke = lease.close;
+      try {
+        const bin = fileURLToPath(new URL("../bin", import.meta.url));
+        writeFileSync(file, [lease.env.PI_JOBS_URL, lease.env.PI_JOBS_TOKEN, bin, ""].join("\n"), { mode: 0o600, flag: "wx" });
+        options.agentFile = file;
+        // The wrapper truncates the file immediately and removes it when Pi exits.
+        // Bound the grant even if the terminal was killed before its cleanup ran.
+        timer = setTimeout(lease.close, 24 * 60 * 60_000).unref();
+      } catch {
+        lease.close();
+        throw new HandoffError(500, "Could not prepare a private agent session.");
+      }
+    }
     try {
-      return await this.tmux.openWindow(options);
+      const win = await this.tmux.openWindow(options);
+      windowId.resolve(win.id);
+      return win;
     } catch {
+      windowId.resolve(null);
+      revoke?.();
       // execFile errors can contain the entire configured command, including private env vars.
       throw new HandoffError(500, "Could not confirm the tmux window. Check tmux before retrying.");
     }
@@ -1093,7 +1159,7 @@ export class HandoffService {
       name: selection || input.profile?.topic ? jobName : `pi-jobs ${input.kind} #${target}: ${jobName}`,
       handoffFile,
       message: input.profile?.topic
-        ? "Discuss the selected topic in your assigned role. Opening a conversation grants no authority. Ask before taking action."
+        ? "Discuss the selected topic in your assigned role. Opening a conversation grants no authority. Check pi-jobs agent status and ask before acting outside your grants."
         : input.kind === "job" ? (input.profile ? managementRules : managementAgreement) : [
         triage ? `Resolve the selected items (${triage.map((link) => `#${link.itemId}`).join(", ")}). Name which items Proceed covers.` : `Resolve item #${target}.`,
         "Read the full reports and history with `pi-jobs item get <item number> --json` and investigate without changes. This handoff grants nothing. Resume only with verified, still-valid approval of the exact plan. Otherwise recommend a solution and checks and wait for my direct approval.",
@@ -1107,7 +1173,7 @@ export class HandoffService {
     const win = await this.openWindow({
       sessionId, session: input.tmuxSession, name: input.tmuxWindowName,
       cwd: input.cwd, argv: withSession(argv, sessionId),
-    });
+    }, input.profile, input.requestedBy);
     const handoff = this.store.transaction(() => (selection ?? [input]).map((link) => this.store.createHandoff({
       ...input, ...link, sessionId, handoffFile, tmuxSession: win.session,
       tmuxWindowId: win.id, tmuxTarget: `${win.session}:${win.index}`, tmuxWindowName: win.name,

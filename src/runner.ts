@@ -5,16 +5,20 @@ import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { readFile, readdir, rm, rmdir, stat } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { access, actorFor, agentBrief, AgentSessions, epoch } from "./agent-access.ts";
+import { validateDecision } from "./agent-decisions.ts";
+import { HttpError } from "./http.ts";
 import { agentCommand, buildArgv, commandProgram, piModelOf, resolveExecutable, supportsSessions, withLiveStream, withSession, type StreamProtocol } from "./agents.ts";
 import { RepoState, nothingToMerge } from "./changes.ts";
 import { PiModels } from "./models.ts";
 import { repairBase } from "./thread.ts";
 import { prepareWorkspace, workspacePolicy, WorkspaceRunError } from "./workspace.ts";
-import { NETWORK_TIMEOUT_MS, REMOTE, baseBranch, directoryKey, git, isFetchableBranch, isGitRepo, resolvesToCommit } from "./git.ts";
+import { NETWORK_TIMEOUT_MS, REMOTE, baseBranch, directoryKey, git, gitRaw, isFetchableBranch, isGitRepo, parseChangedFiles, resolvesToCommit } from "./git.ts";
 import { Wakefulness, awakeTimeout } from "./awake.ts";
 import { headlessEnv, runInGroup, terminate, type ProcessHandle } from "./process.ts";
 import { outcomeContext } from "./outcomes.ts";
-import { executionScope, launcherFor, profileBrief, selectsSession } from "./team.ts";
+import { executionScope, launcherFor, profileBrief, registry, selectsSession } from "./team.ts";
 import { PI_NEW_SESSION, agentOutput, buildBatchInstructions, buildPrompt, mergeStillToShip, releaseOutcome, stillToShip, type PreviousRun } from "./prompt.ts";
 import { WAITING_STATES, alreadyReleased, autoReleaseBlocker, checkedAgain, listItems, type Wait } from "./items.ts";
 import { explicitVerdict, extractFailureReason, onlyTimedOut, summarizePayload } from "./report.ts";
@@ -29,7 +33,7 @@ import {
   type RunPhase,
   type StructuredRunResult,
 } from "./result.ts";
-import { ACTIVE_STATUSES, BatchRefusedError, INTERRUPTED, NON_WORK_MODES, RELEASE_MODES, WAITING_STATUSES, type Job, type JobInput, type Run, type RunMode, type RunStatus, type Store, type Trigger } from "./store.ts";
+import { ACTIVE_STATUSES, BatchRefusedError, INTERRUPTED, NON_WORK_MODES, RELEASE_MODES, WAITING_STATUSES, type AgentDecision, type Job, type JobInput, type Run, type RunMode, type RunStatus, type Store, type Trigger } from "./store.ts";
 import { LiveTracker, StreamParser, type LiveStatus } from "./stream.ts";
 import { WATCH_TIMEOUT_MS, executeWatchCommand, parseWatchOutput, type WatchResult } from "./watch.ts";
 
@@ -172,6 +176,7 @@ export interface ReverifyResult {
 }
 
 export class Runner extends EventEmitter<RunnerEvents> {
+  readonly agentSessions = new AgentSessions();
   private readonly store: Store;
   private readonly env: NodeJS.ProcessEnv;
   private readonly killGraceMs: number;
@@ -378,7 +383,13 @@ export class Runner extends EventEmitter<RunnerEvents> {
   /**
    * Queues a release of the item's newest result using the job's release instructions.
    */
-  async release(of: Run, { auto = false, expectedHead, requestedBy }: { auto?: boolean; expectedHead?: string; requestedBy?: string } = {}): Promise<Run> {
+  async release(of: Run, { auto = false, expectedHead, requestedBy, decision, reauthorize }: {
+    auto?: boolean; expectedHead?: string; requestedBy?: string; decision?: AgentDecision; reauthorize?: () => void;
+  } = {}): Promise<Run> {
+    if (decision) {
+      if (decision.action !== "release" || decision.workId !== of.id || !expectedHead) throw new HttpError(409, "Review the exact commit first.");
+      validateDecision(this.store, decision, of, expectedHead);
+    }
     if (workspacePolicy(this.store, of.jobId).archived) throw new JobPausedError("Archived jobs cannot release");
     this.store.assertIndependent(of.itemId);
     if (this.store.batchFor(of.itemId)?.id === of.itemId && (auto || !expectedHead)) {
@@ -409,7 +420,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     // A failed release may have pushed before deployment or verification failed.
     // Keep retries available, but don't trust a stale preview for a new release.
     if (!RELEASE_MODES.includes(work.mode)) {
-      const target = await this.fetchedBase(job);
+      const target = decision ? await this.delegatedTarget(job, decision) : await this.fetchedBase(job);
       const integrated = await nothingToMerge(job.repoPath, head.commit, target).catch(() => {
         throw new ReleaseRefusedError("Could not compare the item with its base branch; check the repository before releasing");
       });
@@ -429,20 +440,39 @@ export class Runner extends EventEmitter<RunnerEvents> {
     const how = auto ? "automatically, as the job releases checked, implemented work" : `by ${requestedBy ?? "the owner"}`;
     const agentOverride = Boolean(latest.agentOverride);
     const agent = agentOverride ? latest.agent : (launcherFor(job, this.store.getSettings()));
-    const run = this.store.createRelease(latest, agent, job.releaseInstructions, agentOverride);
+    // A grant or the originating session can disappear during the asynchronous Git checks.
+    reauthorize?.();
+    if (decision) {
+      validateDecision(this.store, decision, latest, head.commit);
+      if (work.id !== decision.workId) throw new HttpError(409, "Review the latest work.");
+    }
+    const run = this.store.transaction(() => {
+      const created = this.store.createRelease(latest, agent, job.releaseInstructions!, agentOverride);
+      return this.store.updateRun(created.id, { requestedBy: auto ? "autoRelease" : (requestedBy ?? null), ...(decision && { decision }) });
+    });
     this.note(run.id, `Queued (release of run #${latest.id}'s item ${how}, agent: ${agent})`);
-    this.store.updateRun(run.id, { requestedBy: auto ? "autoRelease" : (requestedBy ?? null) });
     this.pump();
     return this.store.getRun(run.id)!;
   }
 
   /** The base branch on origin after a quick fetch, or the job's base ref when it isn't a branch on origin. */
-  private async fetchedBase(job: Job): Promise<string> {
+  private async fetchedBase(job: Job, strict = false): Promise<string> {
     if (!(await isFetchableBranch(job.repoPath, job.baseRef))) return job.baseRef;
     const branch = baseBranch(job.baseRef);
     const target = `refs/remotes/${REMOTE}/${branch}`;
-    await git(job.repoPath, ["fetch", "--quiet", "--no-tags", REMOTE, `+refs/heads/${branch}:${target}`], 15_000).catch(() => undefined);
+    await git(job.repoPath, ["fetch", "--quiet", "--no-tags", REMOTE, `+refs/heads/${branch}:${target}`], 15_000).catch(() => {
+      if (strict) throw new HttpError(409, "Cannot verify the current release base. Review again when the remote is available.");
+    });
     return target;
+  }
+
+  /** An agent can authorize only the exact pair it reviewed. Unlike a manual release, never
+   * fall back to a cached ref or silently follow a newer remote base. */
+  private async delegatedTarget(job: Job, decision: AgentDecision) {
+    const target = await this.fetchedBase(job, true);
+    const base = await git(job.repoPath, ["rev-parse", "--verify", `${target}^{commit}`]).catch(() => null);
+    if (!base || base !== decision.base) throw new HttpError(409, "Release base changed. Review the exact commit again.");
+    return base;
   }
 
   /**
@@ -450,25 +480,27 @@ export class Runner extends EventEmitter<RunnerEvents> {
    * the base branch on origin has moved since (after a quick fetch) and whether it merges cleanly,
    * the size of its changes, its check, and any touched hook/check files. Null when it has no changes.
    */
-  async releasePreview(of: Run) {
+  async releasePreview(of: Run, strict = false) {
     const job = this.store.getJob(of.jobId);
     if (!job?.releaseInstructions) return null;
     const runs = this.store.itemRuns(of.itemId);
     if (alreadyReleased(runs)) return null;
     const head = await this.itemHead(job, runs.at(-1)!);
     if (!head) return null;
-    const target = await this.fetchedBase(job);
+    const target = await this.fetchedBase(job, strict);
+    const baseCommit = await git(job.repoPath, ["rev-parse", "--verify", `${target}^{commit}`]);
     const latest = runs.findLast((run) => !NON_WORK_MODES.includes(run.mode))!;
-    if (!RELEASE_MODES.includes(latest.mode) && await nothingToMerge(job.repoPath, head.commit, target)) return null;
-    const count = async (range: string) => Number(await git(job.repoPath, ["rev-list", "--count", range]).catch(() => "0"));
-    const behind = await count(`${head.commit}..${target}`);
-    const ahead = await count(`${target}..${head.commit}`);
-    const conflicts = behind > 0 && ahead > 0 ? await git(job.repoPath, ["merge-tree", "--write-tree", "--name-only", target, head.commit]).then(() => false, () => true) : false;
-    const stats = (await git(job.repoPath, ["diff", "--numstat", `${target}...${head.commit}`]).catch(() => ""))
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => line.split("\t"));
-    const changedFiles = stats.map(([, , file]) => file).filter((f): f is string => Boolean(f));
+    if (!RELEASE_MODES.includes(latest.mode) && await nothingToMerge(job.repoPath, head.commit, baseCommit)) return null;
+    const range = `${baseCommit}...${head.commit}`;
+    // Keep NUL delimiters and both sides of renames. A failed diff isn't an empty diff.
+    const diff = (format: string) => gitRaw(job.repoPath, ["diff", format, "-z", "-M", range, "--"], 16 * 1024 * 1024);
+    const [names, counts, distance] = await Promise.all([
+      diff("--name-status"), diff("--numstat"), git(job.repoPath, ["rev-list", "--left-right", "--count", range]),
+    ]);
+    const [behind, ahead] = distance.split(/\s+/).map(Number) as [number, number];
+    const conflicts = behind > 0 && ahead > 0 ? await git(job.repoPath, ["merge-tree", "--write-tree", "--name-only", baseCommit, head.commit]).then(() => false, () => true) : false;
+    const stats = parseChangedFiles(names, counts);
+    const changedFiles = stats.flatMap(f => f.oldPath ? [f.oldPath, f.path] : [f.path]);
     const hookText = [job.setupCommand, job.checkCommand, job.verifyCommand, job.watchCommand].filter(Boolean).join("\n");
     const touchedHooks = changedFiles.filter(
       (file) => file.startsWith(".githooks/") || (hookText.length > 0 && hookText.includes(file)),
@@ -478,12 +510,13 @@ export class Runner extends EventEmitter<RunnerEvents> {
       head: head.commit,
       headLabel: head.label,
       base: target.replace("refs/remotes/", ""),
+      baseCommit,
       ahead,
       behind,
       conflicts,
       files: stats.length,
-      additions: stats.reduce((sum, [added]) => sum + (Number(added) || 0), 0),
-      deletions: stats.reduce((sum, [, deleted]) => sum + (Number(deleted) || 0), 0),
+      additions: stats.reduce((sum, f) => sum + (f.additions ?? 0), 0),
+      deletions: stats.reduce((sum, f) => sum + (f.deletions ?? 0), 0),
       checkCommand: job.checkCommand,
       checkStatus: work?.checkStatus ?? null,
       agent: runs.at(-1)!.agentOverride ? runs.at(-1)!.agent : (launcherFor(job, this.store.getSettings())),
@@ -491,6 +524,17 @@ export class Runner extends EventEmitter<RunnerEvents> {
       verifyCommand: job.verifyCommand,
       ...(touchedHooks.length > 0 ? { touchedHooks } : {}),
     };
+  }
+
+  async agentReleasePreview(run: Run) {
+    const preview = await this.releasePreview(run, true).catch(error => {
+      if (error instanceof HttpError) throw error;
+      throw new HttpError(409, "Could not verify the release comparison. Ask the owner to review it.");
+    });
+    if (!preview || !preview.files || preview.head !== run.headCommit || preview.conflicts || preview.touchedHooks?.length) {
+      throw new HttpError(409, "The candidate changed, conflicts or modifies checks. Ask the owner to review it.");
+    }
+    return preview;
   }
 
   /** Changes (or resets to `null`, the job's default) the agent/model of a run waiting for approval. */
@@ -528,9 +572,15 @@ export class Runner extends EventEmitter<RunnerEvents> {
   }
 
   /** Queues a run that was waiting for approval; null when the run isn't waiting. */
-  approve(runId: number, requestedBy?: string, instructions?: string | null, explicitAgent?: string | null): Run | null {
+  approve(runId: number, requestedBy?: string, instructions?: string | null, explicitAgent?: string | null, decision?: AgentDecision): Run | null {
     const run = this.store.getRun(runId);
     if (run?.status !== "awaiting_approval") return null;
+    if (decision) {
+      if (decision.action !== "approve" || decision.workId !== runId || instructions || explicitAgent !== undefined) {
+        throw new HttpError(409, "Approve only the reviewed run without overrides.");
+      }
+      validateDecision(this.store, decision, run);
+    }
     this.store.assertIndependent(run.itemId);
     const job = this.store.getJob(run.jobId);
     this.store.assertCanStart(run.itemId);
@@ -552,6 +602,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     const updated = this.store.updateRun(runId, {
       status: "queued",
       requestedBy: requestedBy ?? null,
+      ...(decision && { decision }),
       ...(note ? { instructions: note } : {}),
       ...agentPatch,
     });
@@ -1034,6 +1085,13 @@ export class Runner extends EventEmitter<RunnerEvents> {
       this.finish(run.id, { status: "failed", error: "Job was deleted", failureKind: "config" });
       return;
     }
+    if (run.decision) {
+      try { validateDecision(this.store, run.decision, run); }
+      catch (error) {
+        this.finish(run.id, { status: "failed", error: (error as Error).message, failureKind: "config" });
+        return;
+      }
+    }
     if (run.mode === "release" && run.requestedBy === "autoRelease" && !this.canAutoRelease(job, run.itemId)) {
       this.finish(run.id, { status: "failed", error: "Automatic release no longer authorised; review manually", failureKind: "config" });
       return;
@@ -1130,6 +1188,8 @@ export class Runner extends EventEmitter<RunnerEvents> {
       const base = scratch ? { commit: "", label: "command log" } : head ??
         (job.kind === "command" ? { commit: job.baseRef, label: "command checkout" } : await this.resolveBase(job, run.id));
       baseCommit = base.commit;
+      // Reusing a kept worktree can checkpoint new changes. Never release an unreviewed head.
+      if (run.decision) validateDecision(this.store, run.decision, run, baseCommit);
       mkdirSync(path.dirname(dir), { recursive: true });
       worktree = scratch ? mkdtempSync(path.join(path.dirname(dir), "diagnose-")) : dir;
       if (scratch) {
@@ -1149,6 +1209,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
 
       // Optional worktree bootstrap (`setupCommand`) runs before the agent so dependencies are ready cleanly.
       if (job.setupCommand && !readOnly && !active.stopReason) {
+        if (run.decision) validateDecision(this.store, run.decision, run, baseCommit);
         this.note(run.id, `Running setup: ${job.setupCommand}`);
         tracker.setPhase("setup", "Running setup…", "terminal");
         const setupPhase = beginPhase("setup");
@@ -1186,7 +1247,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
 
       // The verify command runs from the base branch as it was before the release, so the item's own
       // changes (or a release that went wrong) can't change how its release is checked.
-      const trusted = release ? (await this.resolveBase(job, run.id)).commit : null;
+      const trusted = !release ? null : run.decision ? await this.delegatedTarget(job, run.decision) : (await this.resolveBase(job, run.id)).commit;
 
       let exitCode: number | null = null;
       let structuredResult: StructuredRunResult | null = null;
@@ -1203,7 +1264,8 @@ export class Runner extends EventEmitter<RunnerEvents> {
                 .filter((r) => r.mode === "propose" && r.status === "succeeded" && r.summary)
                 .at(-1)?.summary ?? null
             : null;
-        const prompt = profileBrief(this.store.db, job.profile) + buildPrompt({ ...job, flow: flowSnapshot }, run, branch, baseCommit, previous, {
+        const actor = this.profileActor(job, run);
+        const prompt = profileBrief(this.store.db, job.profile) + (actor ? agentBrief(this.store, actor) : "") + buildPrompt({ ...job, flow: flowSnapshot }, run, branch, baseCommit, previous, {
           baseLabel: base.label,
           outcomes: outcomeContext(this.store, [run.itemId]),
           commandRepair: scratch && !!(await repairBase(job, this.store.itemRuns(run.itemId))),
@@ -1233,7 +1295,21 @@ export class Runner extends EventEmitter<RunnerEvents> {
           protocol === "text" ? "terminal" : "markdown",
         );
         agentPhase = beginPhase("agent");
-        exitCode = await this.runProcess(run.id, active, argv, worktree, extraEnv, { protocol, tracker });
+        if (run.decision) {
+          const actual = release ? await git(worktree, ["rev-parse", "HEAD"]) : baseCommit;
+          if (release && await git(worktree, ["status", "--porcelain", "--untracked-files=no"])) {
+            throw new HttpError(409, "Release setup changed tracked files. Review the candidate again.");
+          }
+          validateDecision(this.store, run.decision, run, actual);
+        }
+        // No scoped token in setup, command jobs, checks, verification, asks or proposals.
+        const lease = actor && this.agentSessions.issue(actor, () => !active.stopReason);
+        try {
+          if (lease) Object.assign(extraEnv, lease.env, {
+            PATH: [fileURLToPath(new URL("../bin", import.meta.url)), this.env.PATH].filter(Boolean).join(path.delimiter),
+          });
+          exitCode = await this.runProcess(run.id, active, argv, worktree, extraEnv, { protocol, tracker });
+        } finally { lease?.close(); }
         endPhase(
           agentPhase,
           active.stopReason === "timed_out"
@@ -1526,7 +1602,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
         else await this.removeWorktree(job, worktree).catch(() => undefined);
         worktree = null;
       }
-      const isConfigErr = error instanceof AgentMissingError || error instanceof WorkspaceRunError;
+      const isConfigErr = error instanceof AgentMissingError || error instanceof WorkspaceRunError || error instanceof HttpError;
       const failureKind = classifyFailureKind({ error: message, release: run.mode === "release", configError: isConfigErr });
       finishWithAwake(
         { status: "failed", failureKind, error: message.split("\n")[0] ?? message, branch, worktree, baseCommit },
@@ -1985,6 +2061,16 @@ export class Runner extends EventEmitter<RunnerEvents> {
     return Number(await git(worktree, ["rev-list", "--count", "HEAD", "--not", upstream, baseCommit]));
   }
 
+  private profileActor(job: Job, run: Run) {
+    const ref = job.profile;
+    if (!this.agentSessions.origin || !ref || NON_WORK_MODES.includes(run.mode) || ref.version < epoch(this.store, ref.profile)) return;
+    const rights = access(registry(this.store.db).config, ref.profile);
+    if (rights.messages === "none" && !rights.approve && !rights.release) return;
+    const actor = actorFor(this.store, ref, "run");
+    if (run.mode === "release" || run.decision) actor.messagesOnly = true;
+    return actor;
+  }
+
   private canAutoRelease(job: Job, itemId: number): boolean {
     const current = this.store.getJob(job.id);
     return Boolean(current?.enabled && current.autoRelease && current.updatedAt === job.updatedAt &&
@@ -1999,7 +2085,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
   private async autoRelease(job: Job, run: Run): Promise<void> {
     if (this.store.batchFor(run.itemId)?.id === run.itemId) return;
     if (!job.autoRelease || !job.enabled || !job.releaseInstructions || !this.canAutoRelease(job, run.itemId)) return;
-    const blocker = autoReleaseBlocker(job, run);
+    const blocker = run.decision && !run.decision.autoRelease ? "the approving agent does not have release authority" : autoReleaseBlocker(job, run);
     if (blocker) {
       const note = `Not released automatically: ${blocker}`;
       this.store.updateRun(run.id, { autoReleaseNote: note });
@@ -2007,7 +2093,12 @@ export class Runner extends EventEmitter<RunnerEvents> {
       return;
     }
     try {
-      const release = await this.release(run, { auto: true });
+      const delegated = run.decision;
+      if (delegated) validateDecision(this.store, delegated, run);
+      const release = await this.release(run, { auto: true, ...(delegated && {
+        expectedHead: run.headCommit!,
+        decision: { ...delegated, action: "release", workId: run.id, head: run.headCommit, base: (await this.agentReleasePreview(run)).baseCommit },
+      }) });
       this.note(run.id, `Releasing automatically: run #${release.id}`);
     } catch (error) {
       const message = (error as Error).message;
@@ -2102,7 +2193,8 @@ export class Runner extends EventEmitter<RunnerEvents> {
         const dirty = (await git(worktree, ["status", "--porcelain"]).catch(() => "")) !== "";
         if (dirty) {
           const { headCommit, commits } = await this.commitChanges(job, kept, worktree, kept.baseCommit);
-          this.store.updateRun(kept.id, { headCommit, commits });
+          // Check evidence belongs to the previous head, never to a later checkpoint.
+          this.store.updateRun(kept.id, { headCommit, commits, ...(kept.headCommit !== headCommit && { checkStatus: null }) });
           this.note(runId, `Committed run #${kept.id}'s uncommitted work to ${kept.branch}`);
         }
       } else if (existsSync(worktree) && (await git(worktree, ["status", "--porcelain"]).catch(() => "")) !== "") {

@@ -13,6 +13,7 @@ import { BatchRefusedError, FollowUpRefusedError, JobPausedError, QueueFullError
 import type { Scheduler } from "./scheduler.ts";
 import { ItemHandedOffError, type Store } from "./store.ts";
 import { adminRoutes } from "./routes/admin.ts";
+import { agentRoutes } from "./routes/agent.ts";
 import { chatRoutes } from "./routes/chats.ts";
 import { createContext, type Route } from "./routes/context.ts";
 import { outcomeRoutes } from "./outcomes.ts";
@@ -92,10 +93,13 @@ export function createApp(deps: AppDeps) {
       piModels: deps.runner.piModels,
       env: deps.env,
     });
+  const agentSessions = deps.runner.agentSessions;
+  agentSessions.origin = `http://127.0.0.1:${config.port}`;
+  handoffs.agentSessions = agentSessions;
   const ctx = createContext({ ...deps, handoffs }, (deps.env ?? process.env).PATH ?? "");
   const { sessions } = ctx;
   const routes: Route[] = [
-    ...adminRoutes(ctx), ...teamRoutes(ctx), ...workspaceRoutes(ctx), ...jobRoutes(ctx), ...runRoutes(ctx), ...chatRoutes(ctx), ...handoffRoutes(ctx),
+    ...adminRoutes(ctx), ...agentRoutes(ctx), ...teamRoutes(ctx), ...workspaceRoutes(ctx), ...jobRoutes(ctx), ...runRoutes(ctx), ...chatRoutes(ctx), ...handoffRoutes(ctx),
     ...factoryRoutes(ctx), ...outcomeRoutes(ctx), ...(deps.manager ? managerRoutes(ctx, deps.manager) : []),
   ];
 
@@ -123,7 +127,7 @@ export function createApp(deps: AppDeps) {
   };
   ctx.callApi = callApi;
 
-  function checkRequest(req: IncomingMessage, pathname: string): void {
+  async function checkRequest(req: IncomingMessage, pathname: string): Promise<void> {
     // The coarse health probe is safe from any host, so the directory can check it over the LAN.
     if (req.method === "GET" && req.url === "/api/health") return;
     const hostname = (req.headers.host ?? "").replace(/:\d+$/, "").toLowerCase();
@@ -135,6 +139,10 @@ export function createApp(deps: AppDeps) {
       const token = secret ? store.authenticate(secret) : null;
       if (token) {
         sessions.set(req, token);
+      } else if (secret && (deps.manager?.channels.authenticate(secret) || agentSessions.authenticate(secret))) {
+        if (!/^\/api\/agent(?:\/|$)/.test(pathname)) throw new HttpError(403, "Use the agent API for this session.");
+        await agentSessions.verifyTopic(secret);
+        // The specific route authenticates again after reading the body. Don't create an owner session.
       } else if (secret && deps.manager?.authenticate(secret)) {
         // Native jobs_* tools get an ephemeral credential. They cannot answer their own dialogs,
         // issue credentials or restart the server that owns the turn.
@@ -146,7 +154,9 @@ export function createApp(deps: AppDeps) {
         sessions.set(req, { id: 0, name: "Job Manager", createdAt: "", lastUsedAt: null });
       } else {
         const chatTurn = secret ? deps.chats.authenticateTurn(secret) : null;
-        if (!chatTurn) throw new HttpError(401, "Sign in with an API token");
+        if (!chatTurn) throw new HttpError(401, /^\/api\/agent(?:\/|$)/.test(pathname)
+          ? "Agent session expired. Start a new turn, or exit Pi and reopen the topic from Agents."
+          : "Sign in with an API token");
         if (
           pathname.startsWith("/api/update") ||
           pathname.startsWith("/api/workspace/") ||
@@ -213,11 +223,12 @@ export function createApp(deps: AppDeps) {
   return async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (req.socket?.localPort) {
       deps.chats.setServerOrigin(`http://127.0.0.1:${req.socket.localPort}`);
+      agentSessions.origin = `http://127.0.0.1:${req.socket.localPort}`;
     }
     const url = new URL(req.url ?? "/", "http://localhost");
     const isApi = url.pathname.startsWith("/api/");
     try {
-      checkRequest(req, url.pathname);
+      await checkRequest(req, url.pathname);
       if (!isApi) {
         if (req.method !== "GET" && req.method !== "HEAD") throw new HttpError(405, "Method not allowed");
         await serveStatic(req, url.pathname, res);

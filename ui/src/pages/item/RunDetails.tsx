@@ -24,7 +24,9 @@ export function RunDetails({ run, job, handoff = null }: { run: Run; job: Job | 
         ? "None (command job)"
         : agentLabel(run.status === "awaiting_approval" && !run.agentOverride ? (job?.effectiveAgent ?? run.agent) : run.agent),
     ],
-    ["Started by", run.requestedBy === "autoRelease" ? "Auto-release" : (run.requestedBy ?? (run.followUpOf === null && run.trigger !== "manual" ? TRIGGER_LABELS[run.trigger] : "Manual"))],
+    ["Started by", run.decision
+      ? `${run.mode === "release" && run.decision.autoRelease ? "Auto-release · " : ""}Agent: ${run.decision.profile}`
+      : run.requestedBy === "autoRelease" ? "Auto-release" : (run.requestedBy ?? (run.followUpOf === null && run.trigger !== "manual" ? TRIGGER_LABELS[run.trigger] : "Manual"))],
     ...(run.scheduledFor ? [["Scheduled for", dateTime(run.scheduledFor)] as [string, ReactNode]] : []),
     ["Created", dateTime(run.createdAt)],
     [

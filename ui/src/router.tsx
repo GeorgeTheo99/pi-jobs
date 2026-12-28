@@ -26,6 +26,7 @@ export const router = createBrowserRouter([
     ),
     children: [
       { path: "/", element: <ManagerPage /> },
+      { path: "/channels/:profileKey", element: <ManagerPage /> },
       { path: "/outcomes", element: <WorkspacePage outcomes /> },
       { path: "/factory", element: <WorkspacePage /> },
       { path: "/inbox", element: <InboxPage /> },

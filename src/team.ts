@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import type { Assignment, ProfileRef, TeamConfig, TeamPreview } from "../shared/team.ts";
+import { noPermissions, type AgentPermissions, type Assignment, type ProfileRef, type TeamConfig, type TeamPreview } from "../shared/team.ts";
 import { agentCommand, interactivePiArgv, supportsSessions } from "./agents.ts";
 import { HttpError, safeEqual } from "./http.ts";
 import type { Job, Settings, Store } from "./store.ts";
@@ -27,7 +27,7 @@ export function profileRef({ config, version }: Registry, link: Assignment): Pro
   // Adding a second membership must not invalidate conversations on the first product.
   const scope = fingerprint([product, profile.key, profile.name, profile.remit, profile.launcher]);
   return { product: product?.key ?? null, productName: product?.name ?? null, profile: profile.key, profileName: profile.name,
-    launcher: profile.launcher, version, scope };
+    launcher: profile.launcher, version, scope, ...(profile.permissions && { permissions: profile.permissions }) };
 }
 
 export function jobProfile(team: Registry, jobId: number): ProfileRef | undefined {
@@ -78,8 +78,23 @@ function unique(keys: (string | number)[], name: string) {
   if (new Set(keys).size !== keys.length) throw new HttpError(400, `Duplicate ${name}`);
 }
 
+function flag(raw: unknown, name: string): boolean {
+  if (raw === undefined) return false;
+  if (typeof raw !== "boolean") throw new HttpError(400, `Use true or false for ${name}`);
+  return raw;
+}
+
+function permissions(raw: unknown): AgentPermissions {
+  const data = fields(raw, ["messages", "approve", "release"]);
+  const messages = data.messages === undefined ? "none" : data.messages;
+  if (messages !== "none" && messages !== "owner" && messages !== "agents" && messages !== "both") {
+    throw new HttpError(400, "Choose none, owner, agents or both for messages");
+  }
+  return { messages, approve: flag(data.approve, "approve"), release: flag(data.release, "release") };
+}
+
 export function parseTeam(input: unknown): TeamConfig {
-  const data = fields(input, ["schemaVersion", "products", "profiles", "jobs"]);
+  const data = fields(input, ["schemaVersion", "products", "profiles", "jobs", "managerPeers"]);
   if (data.schemaVersion !== 1) throw new HttpError(400, "Expected team schema version 1");
   const products = list(data.products === undefined ? [] : data.products, "projects").map(raw => {
     const p = fields(raw, ["key", "name", "brief"]);
@@ -87,12 +102,13 @@ export function parseTeam(input: unknown): TeamConfig {
   });
   unique(products.map(p => p.key), "project key");
   const profiles = list(data.profiles, "profiles").map(raw => {
-    const p = fields(raw, ["key", "name", "launcher", "remit", "products"]);
+    const p = fields(raw, ["key", "name", "launcher", "remit", "products", "permissions"]);
     const members = list(p.products === undefined ? [] : p.products, "project keys").map(key);
     unique(members, "membership");
     if (members.some(id => !products.some(p => p.key === id))) throw new HttpError(400, "Unknown project in agent membership");
     return { key: key(p.key), name: text(p.name, "agent name"), launcher: text(p.launcher, "launcher", 200),
-      remit: text(p.remit, "agent responsibilities", 4000), products: members };
+      remit: text(p.remit, "agent responsibilities", 4000), products: members,
+      ...(p.permissions !== undefined && { permissions: permissions(p.permissions) }) };
   });
   unique(profiles.map(p => p.key), "profile key");
   const jobs = list(data.jobs, "job assignments").map(raw => {
@@ -101,7 +117,8 @@ export function parseTeam(input: unknown): TeamConfig {
     return { jobId: j.jobId, product: j.product == null ? null : key(j.product), profile: key(j.profile) };
   });
   unique(jobs.map(j => j.jobId), "job assignment");
-  const config: TeamConfig = { schemaVersion: 1, products, profiles, jobs };
+  const config: TeamConfig = { schemaVersion: 1, products, profiles, jobs,
+    ...(flag(data.managerPeers, "managerPeers") && { managerPeers: true }) };
   if (Buffer.byteLength(JSON.stringify(config, null, 2)) > 1024 * 1024) throw new HttpError(413, "Team configuration exceeds 1 MiB");
   for (const link of jobs) profileRef({ config, version: 0 }, link);
   return config;
@@ -119,6 +136,13 @@ export function checkLaunchers(config: TeamConfig, settings: Settings) {
   }
 }
 
+/** Keep profile revocations monotonic even when an owner restores the prior configuration. */
+export function recordTeam(db: DatabaseSync, config: TeamConfig, changed: Set<string>) {
+  const result = db.prepare("INSERT INTO team_revisions(config) VALUES (?)").run(JSON.stringify(config));
+  const update = db.prepare("INSERT OR REPLACE INTO agent_epochs(profile, version) VALUES (?, ?)");
+  for (const key of changed) update.run(key, result.lastInsertRowid);
+}
+
 // Like bulk job previews, receipts bind an exact input to one owner token and server lifetime.
 const previewKey = randomBytes(32);
 
@@ -128,6 +152,11 @@ export function reviewTeam(store: Store, config: TeamConfig, expected?: unknown,
   const settings = store.getSettings();
   checkLaunchers(config, settings);
   const changes: string[] = [];
+  const changedProfiles = new Set<string>();
+  if (!!config.managerPeers !== !!old.config.managerPeers) {
+    changes.push(`${config.managerPeers ? "Allow" : "Stop"} messages between Manager and participating agents`);
+    changedProfiles.add("@manager");
+  }
   for (const group of ["products", "profiles"] as const) {
     for (const before of old.config[group]) {
       if (!config[group].some(p => p.key === before.key)) throw new HttpError(409, `Keep existing key ${before.key}. Remove memberships or assignments instead.`);
@@ -137,27 +166,54 @@ export function reviewTeam(store: Store, config: TeamConfig, expected?: unknown,
       if (fingerprint(before ?? null) !== fingerprint(entry)) changes.push(`${before ? "Edit" : "Add"} ${group === "profiles" ? "agent" : "project"} ${entry.name} (${entry.key})`);
     }
   }
+  const byId = new Map(store.listJobs().map(job => [job.id, job]));
+  const labels = { none: "neither", owner: "me only", agents: "agents only", both: "me and agents" };
+  for (const p of config.profiles) {
+    const prior = old.config.profiles.find(other => other.key === p.key);
+    if (fingerprint(prior ?? null) !== fingerprint(p)) changedProfiles.add(p.key);
+    const before = prior?.permissions ?? noPermissions;
+    const after = p.permissions ?? noPermissions;
+    if (before.messages !== after.messages) changes.push(`${p.name} · Messages: ${labels[before.messages]} → ${labels[after.messages]}`);
+    for (const right of ["approve", "release"] as const) {
+      if (before[right] === after[right]) continue;
+      const action = right === "approve" ? "approve runs" : "release changes";
+      const names = config.jobs.filter(j => j.profile === p.key).map(j => `${byId.get(j.jobId)?.name ?? "Job"} (#${j.jobId})`);
+      const scope = names.length ? names.join(", ") : "future job assignments";
+      changes.push(`${p.name} (${p.key}) · ${after[right] ? "Allow" : "Do not allow"} this agent to ${action} without asking on ${scope}`);
+    }
+  }
   const jobs = new Set([...old.config.jobs, ...config.jobs].map(j => j.jobId));
   const inputs = [];
-  const byId = new Map(store.listJobs().map(job => [job.id, job]));
   for (const id of jobs) {
     const job = byId.get(id);
     const before = jobProfile(old, id);
     const after = jobProfile({ config, version: 0 }, id);
     if (!job || job.kind !== "agent") throw new HttpError(409, `Choose an existing agent job instead of #${id}`);
-    if (before?.scope === after?.scope) continue;
+    if (before?.scope === after?.scope) {
+      // No pause for permission-only edits. Don't approve an expansion against a stale job preview.
+      if (after && ((after.permissions?.approve && !before?.permissions?.approve) || (after.permissions?.release && !before?.permissions?.release))) {
+        inputs.push([job.id, job.updatedAt, job.name, job.repoPath, job.baseRef, launcherFor(job, settings),
+          job.prompt, job.autoRelease, job.releaseInstructions, job.checkCommand, job.verifyCommand]);
+      }
+      continue;
+    }
+    if (before) changedProfiles.add(before.profile);
+    if (after) changedProfiles.add(after.profile);
     if (job.enabled || store.countRuns(id, ["queued", "running", "awaiting_approval"])) {
       throw new HttpError(409, `Pause ${job.name} and finish any pending runs before changing its assignment or brief`);
     }
     const launcher = launcherFor({ ...job, profile: after }, settings);
     inputs.push([job.id, job.updatedAt, job.repoPath, launcher]);
-    changes.push(`${job.name} (#${id}): ${after ? `${after.profileName} / ${after.productName ?? "No project"}` : "unassign"} · launcher ${launcher}`);
+    const rights = after?.permissions;
+    const grants = [rights?.approve && "approve runs", rights?.release && "release changes"].filter(Boolean);
+    changes.push(`${job.name} (#${id}): ${after ? `${after.profileName} / ${after.productName ?? "No project"}` : "unassign"} · launcher ${launcher}` +
+      (grants.length ? ` · can ${grants.join(" and ")} without asking` : ""));
   }
   const revision = createHmac("sha256", previewKey)
     .update(JSON.stringify([ownerId, old.version, config, inputs, settings.agents, settings.defaultAgent])).digest("hex");
   if (expected !== undefined) {
     if (typeof expected !== "string" || !safeEqual(expected, revision)) throw new HttpError(409, "Team or job changed. Preview again.");
-    if (changes.length) store.db.prepare("INSERT INTO team_revisions(config) VALUES (?)").run(JSON.stringify(config));
+    if (changes.length) recordTeam(store.db, config, changedProfiles);
   }
   return { config, revision, changes, applied: expected !== undefined };
 }

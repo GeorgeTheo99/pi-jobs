@@ -172,6 +172,7 @@ export function adminRoutes(ctx: AppContext): Route[] {
           if (error) throw new HttpError(400, "Fix the highlighted fields", { defaultAgent: error });
         }
         const saved = store.saveSettings(settings);
+        ctx.manager?.channels.reconcile();
         runner.pump();
         return visibleSettings(req, saved);
       },

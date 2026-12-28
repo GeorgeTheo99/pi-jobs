@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
-import { checkLaunchers, jobProfile, registry } from "./team.ts";
+import { checkLaunchers, jobProfile, recordTeam, registry } from "./team.ts";
 import type { ProfileRef, SessionProfile } from "../shared/team.ts";
 import { HttpError } from "./http.ts";
 import { initReports } from "./workspace-reports.ts";
@@ -121,7 +121,23 @@ export interface WatchRunRecord {
   checkedAt: string;
 }
 
+/** A delegated decision survives queueing and retries. Never infer rights from display names. */
+export interface AgentDecision {
+  profile: string;
+  product: string | null;
+  epoch: number;
+  action: "approve" | "release";
+  autoRelease: boolean;
+  discussion: string;
+  base: string | null;
+  workId: number;
+  jobUpdatedAt: string;
+  runtime: string;
+  head: string | null;
+}
+
 export interface Run {
+  decision?: AgentDecision;
   profileSnapshot?: ProfileRef & { runtime: string; jobUpdatedAt: string };
   id: number;
   jobId: number;
@@ -376,6 +392,31 @@ CREATE TABLE IF NOT EXISTS team_revisions (
   version INTEGER PRIMARY KEY,
   config TEXT NOT NULL
 );
+-- Per-profile revocation barrier. Removing and restoring a grant must not revive old authority.
+CREATE TABLE IF NOT EXISTS agent_epochs (
+  profile TEXT PRIMARY KEY,
+  version INTEGER NOT NULL
+);
+-- Keep Manager's old transcript physically separate, including on downgrade.
+CREATE TABLE IF NOT EXISTS agent_messages (
+  profile TEXT NOT NULL,
+  id INTEGER NOT NULL,
+  role TEXT NOT NULL,
+  text TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  scope TEXT,
+  PRIMARY KEY (profile, id)
+);
+CREATE TABLE IF NOT EXISTS peer_messages (
+  id INTEGER PRIMARY KEY,
+  sender TEXT NOT NULL,
+  recipient TEXT NOT NULL,
+  recipient_scope TEXT NOT NULL,
+  text TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  read_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS peer_inbox ON peer_messages(recipient, recipient_scope, id DESC);
 CREATE TABLE IF NOT EXISTS jobs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
@@ -607,6 +648,7 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ["jobs", "flow", "TEXT"],
   ["runs", "flow_snapshot", "TEXT"],
   ["runs", "profile_snapshot", "TEXT"],
+  ["runs", "agent_decision", "TEXT"],
   ["handoffs", "profile_snapshot", "TEXT"],
 ];
 
@@ -647,6 +689,7 @@ const RUN_COLUMNS: Record<keyof RunPatch, string> = {
   structuredResult: "result_json",
   flowSnapshot: "flow_snapshot",
   profileSnapshot: "profile_snapshot",
+  decision: "agent_decision",
   error: "error",
   startedAt: "started_at",
   finishedAt: "finished_at",
@@ -821,6 +864,7 @@ function toRun(row: Row): Run {
     agent: row.agent as AgentId,
     agentOverride: row.agent_override === 1,
     ...(row.profile_snapshot ? { profileSnapshot: JSON.parse(String(row.profile_snapshot)) } : {}),
+    ...(row.agent_decision ? { decision: JSON.parse(String(row.agent_decision)) } : {}),
     payload: row.payload as string | null,
     attempt: Number(row.attempt),
     retryOf: num(row.retry_of),
@@ -1513,8 +1557,8 @@ export class Store {
     const result = this.db
       .prepare(
         `INSERT INTO runs (job_id, trigger, status, agent, agent_override, payload, attempt, retry_of, not_before, follow_up_of, instructions,
-           mode, item_id, created_at)
-         VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           mode, item_id, created_at, agent_decision, requested_by)
+         VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         of.jobId,
@@ -1530,6 +1574,8 @@ export class Store {
         of.mode,
         of.itemId,
         now(),
+        of.decision ? JSON.stringify(of.decision) : null,
+        of.decision ? of.requestedBy : null,
       );
     return this.getRun(Number(result.lastInsertRowid))!;
   }
@@ -1634,7 +1680,7 @@ export class Store {
       const sets = entries.map(([key]) => `${RUN_COLUMNS[key]} = ?`).join(", ");
       const values = entries.map(([key, value]): SQLInputValue => {
         if (key === "phases") return JSON.stringify(value ?? []);
-        if (key === "structuredResult" || key === "profileSnapshot") return value == null ? null : JSON.stringify(value);
+        if (key === "structuredResult" || key === "profileSnapshot" || key === "decision") return value == null ? null : JSON.stringify(value);
         if (key === "flowSnapshot") return serializeFlow(value as JobFlow | null);
         if (typeof value === "boolean") return value ? 1 : 0;
         return value as SQLInputValue;
@@ -2157,10 +2203,24 @@ export class Store {
   }
 
   saveSettings(settings: Settings): Settings {
-    checkLaunchers(registry(this.db).config, settings);
-    this.db
-      .prepare("INSERT INTO settings (key, value) VALUES ('settings', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
-      .run(JSON.stringify(settings));
+    const { config } = registry(this.db);
+    checkLaunchers(config, settings);
+    const previous = this.getSettings().agents;
+    const changed = (id: AgentId) => agentCommand(previous, id) !== agentCommand(settings.agents, id);
+    const affected = new Set(config.profiles.filter(p => changed(p.launcher)).map(p => p.key));
+    if (config.profiles.length && JSON.stringify(previous) !== JSON.stringify(settings.agents)) {
+      for (const job of this.listJobs()) {
+        if (job.profile && job.agent && changed(job.agent)) affected.add(job.profile.profile);
+      }
+      affected.add("@manager");
+    }
+    this.transaction(() => {
+      // Changing a launch command in Settings is an authority boundary too, even if later restored.
+      if (affected.size) recordTeam(this.db, config, affected);
+      this.db
+        .prepare("INSERT INTO settings (key, value) VALUES ('settings', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+        .run(JSON.stringify(settings));
+    });
     return this.getSettings();
   }
 }

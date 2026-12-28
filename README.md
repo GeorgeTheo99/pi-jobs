@@ -11,7 +11,8 @@ the same triggers, in place of cron or launchd jobs.
 [**Manager**](#job-manager) is the home page: one continuing Pi session with live replies
 and clickable decisions. The [**Inbox**](#the-inbox) is still the queue, available with or
 without Pi. [**Agents**](#agent-profiles) gives each person on your team a reusable
-role and dedicated Pi conversations, separate from launcher settings and automated runs.
+role, a dedicated Pi conversation and optional messaging, approval and release permissions.
+Grant these per profile, independently of the launcher or model.
 
 Each run works in a fresh git worktree, runs your check command, and leaves its changes on a
 branch for review, like a pull request. **Approve & release** then has the agent release it the
@@ -88,7 +89,7 @@ and publish the tested commit with its immutable annotated version tag. Only an
 integration change (such as a new API major) needs coordinated client/setup changes.
 
 The updater builds in a temporary checkout, then waits up to 30 minutes for
-queued/running jobs and chats. Servers with the updater also drain watches,
+queued/running jobs, chats and active agent conversations. Servers with the updater also drain watches,
 background checks and writes. The first upgrade from older code can only check
 the database, so plan it for an idle period. Awaiting approval is not busy.
 While switching releases the service briefly stops. It first backs up SQLite in
@@ -586,7 +587,7 @@ proposal, retry, follow-up or release came from. A session started by an applied
 card links back to its parent chat. A linked chat can describe a repository fix without changing
 the run's status or counting as a verified release.
 
-- **Scoped `pi-jobs` CLI access + action cards.** Turn 1 sends a compact index of pi-jobs (settings, non-focused jobs without their full prompt text, recent runs, the focused job, item or selected Inbox items in full, and for an Inbox chat up to 100 waiting items), and resumed Pi turns send only the delta of changes since the previous turn. Every chat session has `pi-jobs` on `PATH` (and `$PI_JOBS_CLI`) authenticated with an ephemeral per-turn credential — never exposing permanent API tokens or webhook secrets — so the agent can run `pi-jobs doctor`, `pi-jobs job preflight <id>`, `pi-jobs job get/update/run/watch`, `pi-jobs items`, `pi-jobs item batch/close`, `pi-jobs run get/follow-up/approve/propose/reverify`, and can also propose changes at the end of its reply as cards for you to **Apply** (`batch_items`, `approve_run`, `propose_run`, `follow_up`, `close_items`, etc.). Read-only **Triage** turns enforce read-only CLI queries and propose action cards; unattended job runs keep `pi-jobs` CLI strictly read-only.
+- **Scoped `pi-jobs` CLI access + action cards.** Turn 1 sends a compact index of pi-jobs (settings, non-focused jobs without their full prompt text, recent runs, the focused job, item or selected Inbox items in full, and for an Inbox chat up to 100 waiting items), and resumed Pi turns send only the delta of changes since the previous turn. Every chat session has `pi-jobs` on `PATH` (and `$PI_JOBS_CLI`) authenticated with an ephemeral per-turn credential — never exposing permanent API tokens or webhook secrets — so the agent can run `pi-jobs doctor`, `pi-jobs job preflight <id>`, `pi-jobs job get/update/run/watch`, `pi-jobs items`, `pi-jobs item batch/close`, `pi-jobs run get/follow-up/approve/propose/reverify`, and can also propose changes at the end of its reply as cards for you to **Apply** (`batch_items`, `approve_run`, `propose_run`, `follow_up`, `close_items`, etc.). Read-only **Triage** turns enforce read-only CLI queries and propose action cards; unattended job runs keep ordinary CLI commands read-only. [Named agents](#messages-and-delegated-decisions) can separately use the scoped `pi-jobs agent` commands when authorized.
 - **Cards are API calls.** Applying a card makes the same request as the matching button, with the
   same validation (field limits and rules are checked when the card is planned too): create, change, organize into folders (`organize_jobs`, `rename_folder`), pause or delete a job, Run now, check a watch, send a
   message on an item, approve, dismiss, cancel, release, re-verify a partial release, close (one item, or many with one card that lists them) or mark replied, change Settings
@@ -840,8 +841,9 @@ A failing command is logged; it never holds up a run.
 ## Agent profiles
 
 Open **Agents → Add agent**. Give the agent a stable key, responsibilities and a Pi launcher.
-Review and save, enter a topic and select **Open in Pi**. No project, scheduled job or outcome
-is required. Opening the same topic focuses the live tmux window or resumes the saved Pi
+Choose **Messages**, review and save. For a web conversation select **Message**, or
+enter a topic and select **Open in Pi** for a separate terminal conversation. Neither
+requires a project, scheduled job or outcome. Opening the same topic focuses the live tmux window or resumes the saved Pi
 session after exit. Use **Sessions** to find previous conversations.
 
 **Projects are optional context.** Add a project to share a brief, then choose which agents may
@@ -863,7 +865,69 @@ a fresh Pi transcript, but still receives the item's job history. Use a separate
 projects. Reassigning a profile is not an item handoff. Use **Open in Pi** on the item to reserve it
 and **Return to pi-jobs** when finished. Command jobs and unassigned jobs need no changes.
 
-**Configuration.** Use **Import / export** for JSON, or the CLI from an interactive Pi session
+### Messages and delegated decisions
+
+In **Agents → Edit**, choose who each agent can message in pi-jobs. Existing profiles
+get no new access on upgrade. The form suggests **Me only** for a new profile.
+
+| Messages | Your conversation tab | Messages with other agents |
+| --- | --- | --- |
+| Me only | Yes | No |
+| Agents only | No | Yes |
+| Me and agents | Yes | Yes |
+| Neither | No | No |
+
+- Each enabled tab uses a separate, continuing Pi session with its profile's launcher.
+  The dot means a new message on this device; **!** means Pi needs an answer.
+  Reports sent to you from elsewhere appear as notifications in that agent's conversation.
+  Turning off the tab stops an active turn, not its jobs, and keeps history for later.
+  This is in-app messaging, not a new external notification service. **Open in Pi**
+  stays available for owner-initiated terminal topics regardless of the tab setting.
+- Both agents must allow peer messages. For Manager, use **Edit Manager messaging**.
+  Messages wait in the recipient's mailbox and the next eligible turn sees an unread count.
+  A peer message never starts a job or model turn, answers a dialog, or transfers permission.
+  If either side opts out, their messages are unavailable until both opt back in.
+  Old notifications and mail are not fed to a replacement role or launcher.
+- **Approve runs** and **Release changes** are independent. Both default off. An agent
+  with a grant can act without asking you on **assigned jobs only**. Its web channel
+  covers its assignments; a Pi topic or job is limited to assignments in that exact
+  project (including no project). No named role, including “CEO”, is required to approve.
+  The built-in Manager continues to act for you, not as an autonomous approver.
+- **Approve runs** allows a pending run to start. An unresolved choice, an active handoff,
+  a batch or a linked finding still needs owner review. An agent approval alone cannot
+  auto-release the result: the agent also needs release permission and the job must
+  already allow automatic release. Existing owner approvals and job rules are unchanged.
+- **Release changes** permits releasing the reviewed commit of eligible work, even if
+  you approved its start. The job must be enabled with release instructions, checks and
+  verification. The work must pass the automatic-release eligibility checks. Conflicts,
+  detected edits to checks or hooks, changed commits or base, and failed release retries
+  require a new review or an owner decision. Changing permissions invalidates old grants,
+  including queued decisions. It cannot undo actions already taken.
+
+In a profile channel, Pi topic or assigned work run, the agent uses its own scoped
+credential, not your client token. Examples **inside that agent's session**:
+
+```sh
+pi-jobs agent status                         # available peers, grants and work
+pi-jobs agent send @owner 'The build passed. Which device should I check?'
+pi-jobs agent send ellis 'Please review the mobile layout.'
+pi-jobs agent send @manager 'The new preview is available.'
+pi-jobs agent inbox                          # older messages: --before <messageId>
+pi-jobs agent read 42                        # mark one message read
+pi-jobs agent review 123                     # inspect the exact item and next command
+```
+
+The returned `pi-jobs agent approve` or `pi-jobs agent release` command includes the
+run ID and a session-bound review revision. Review again if anything changed. Releases
+and agent-approved runs cannot make further delegated decisions. Proposals, read-only
+questions, setup, checks and verification receive no such credential. A terminal topic's
+credential expires after 24 hours, when Pi exits, on server restart or when its grants
+change. Exit Pi and reopen the topic to reconnect. These are **pi-jobs API controls,
+not OS isolation**: a same-user shell is still trusted. See [Safety](#safety).
+
+### Team configuration
+
+Use **Import / export** for JSON, or the CLI from an interactive Pi session
 with a personal API token. Team files are separate from job definitions. The UI calls these
 projects; the configuration and API keep the original `products` and `product` fields. Omit the
 `products` lists when there are none. In a job assignment, omit `product` or set it to `null`
@@ -879,6 +943,8 @@ profiles:
     remit: Review interactions and provide reproducible evidence.
     launcher: pi
     products: [orchard]
+    permissions: { messages: both, approve: false, release: false }
+managerPeers: false
 jobs: []  # or [{ jobId: 12, profile: ellis, product: orchard }] for an existing paused job
 ```
 
@@ -891,14 +957,17 @@ pi-jobs team open ellis "Brainstorm"
 pi-jobs team open orchard ellis "Checkout accessibility"
 ```
 
-Imports cover the full team. Omitting an assignment unassigns the job without deleting it.
+Imports cover the full team. Use `none`, `owner`, `agents` or `both` for `messages`.
+Omitted permissions are off. Omitting an assignment unassigns the job without deleting it.
 Removing a project membership leaves general conversations available. Existing project and
 profile keys cannot be deleted.
 Launchers and numeric job IDs refer to this server. Preview the exact document again if it, the
 server or the relevant settings change. The API is `GET /api/team`, `POST /api/team` with
 `{config, base?, revision?}` (omit `revision` to preview; `base` is the GET revision), and
-`POST /api/team/open` with `{profile, topic, product?}`. Profiles grant no permissions, delegate
-no work and do not replace Job Manager.
+`POST /api/team/open` with `{profile, topic, product?}`. `GET /api/channels` lists your enabled
+agent tabs. Each `/api/channels/<key>` supports the same history, stream, messages, answer
+and cancel routes as Manager, without Manager settings. The `/api/agent` endpoints require a
+live agent credential; personal tokens cannot select a sender by name.
 
 ## Agents
 

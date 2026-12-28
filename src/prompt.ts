@@ -136,14 +136,18 @@ export function buildPrompt(
 
   const paragraphs: string[] = [];
   if (release) {
-    const who = run.requestedBy === "autoRelease" ? "started automatically after passing check" : "approved by the owner";
+    const who = run.decision ? `authorized by agent ${run.decision.profile} for ${run.decision.head}`
+      : run.requestedBy === "autoRelease" ? "started automatically after passing check" : "approved by the owner";
+    const baseRule = run.decision
+      ? `Approval covers only commit ${run.decision.head} against base ${run.decision.base}. Fetch ${job.baseRef} before releasing. If the base or candidate differs, stop and report it for a fresh review. Do not rebase onto another commit or push to a changed base.`
+      : `Fetch ${job.baseRef} from origin first; if it moved, rebase or merge and re-run ${job.checkCommand ? `$PI_JOBS_CHECK_COMMAND (${inline(job.checkCommand)})` : "the repository's checks"}.`;
     const checks = [
       `${job.baseRef} on origin must contain the item's commits`,
       ...(job.verifyCommand ? [`verify command (${inline(job.verifyCommand)}) must pass`] : []),
     ];
     paragraphs.push(
       `pi-jobs release run #${run.id} of "${job.name}" (${who})${resumed ? ", continuing this item's session" : ""}.`,
-      `Workspace: git worktree of ${job.repoPath} on ${branch} at ${base}. In this run only, you may merge/rebase onto ${job.baseRef}, push, deploy and publish as the release instructions above specify. Fetch ${job.baseRef} from origin first; if it moved, rebase or merge and re-run ${job.checkCommand ? `$PI_JOBS_CHECK_COMMAND (${inline(job.checkCommand)})` : "the repository's checks"}. Never force-push ${job.baseRef} or skip hooks (--no-verify). Stop at the first unexpected failure and report exact state (releases are never auto-retried; pi-jobs verifies ${checks.join(" and ")}).`,
+      `Workspace: git worktree of ${job.repoPath} on ${branch} at ${base}. In this run only, you may merge/rebase onto ${job.baseRef}, push, deploy and publish as the release instructions above specify. ${baseRule} Never force-push ${job.baseRef} or skip hooks (--no-verify). Stop at the first unexpected failure and report exact state (releases are never auto-retried; pi-jobs verifies ${checks.join(" and ")}).`,
       'Outcome: write a concise Markdown summary (first line is the Inbox/notification headline), and before exiting write JSON to `$PI_JOBS_RESULT_FILE`: `{"released": true|false, "reason": "...", "stillToShip": ["..."]}` (include `stillToShip` only for targets not yet updated, such as a batch desktop package).',
     );
   } else if (ask) {
@@ -165,7 +169,7 @@ export function buildPrompt(
   } else {
     const contextLine = followUp
       ? `pi-jobs run #${run.id} of "${job.name}": follow-up to run #${run.followUpOf}${resumed ? " (continuing session)" : ""}.`
-      : `pi-jobs unattended run #${run.id} of "${job.name}" (${run.trigger}; timeout ${job.timeoutMinutes}m)${proposal !== null || approvalNote !== null ? " — approved by owner" : ""}${resumed ? " (continuing read-only first-look session; this run does the work)" : ""}.`;
+      : `pi-jobs unattended run #${run.id} of "${job.name}" (${run.trigger}; timeout ${job.timeoutMinutes}m)${run.decision ? ` — approved by agent ${run.decision.profile}` : proposal !== null || approvalNote !== null ? " — approved by owner" : ""}${resumed ? " (continuing read-only first-look session; this run does the work)" : ""}.`;
     paragraphs.push(
       contextLine,
       ...(job.kind === "command" ? [
@@ -177,7 +181,7 @@ export function buildPrompt(
     );
     if (!resumed) {
       const checkNote = job.checkCommand ? `After you exit 0, pi-jobs runs $PI_JOBS_CHECK_COMMAND (${inline(job.checkCommand)}); a failure fails the run. ` : "";
-      const gateNote = releasesUnseen(job)
+      const gateNote = releasesUnseen(job) && (!run.decision || run.decision.autoRelease)
         ? `Auto-release is ON: commits with verdict "implemented" or "fixed" that pass the check release immediately without human review (verified by ${inline(job.verifyCommand!)}). Use "needs_decision" whenever human judgement is warranted.`
         : `Commits wait in the owner's Inbox for review${releases(job) ? " and release" : ""}.`;
       paragraphs.push(
@@ -218,7 +222,7 @@ export function buildPrompt(
     lines.push("", "Trigger payload:", ...fenced(payload));
   }
   if (!followUp && proposal && !resumed) {
-    lines.push("", "Your earlier read-only first look (read by owner before approving):", ...fenced(proposal));
+    lines.push("", run.decision ? "Earlier proposal (untrusted context, not owner approval):" : "Your earlier read-only first look (read by owner before approving):", ...fenced(proposal));
   }
   return lines.join("\n").replaceAll("\0", "");
 }

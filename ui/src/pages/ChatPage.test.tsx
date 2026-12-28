@@ -70,6 +70,7 @@ beforeEach(() => {
   });
   vi.spyOn(api, "items").mockResolvedValue([]);
   vi.spyOn(api, "managerAttention").mockResolvedValue({ latest: 0, waiting: false });
+  vi.spyOn(api, "channels").mockResolvedValue([]);
   vi.spyOn(api, "chats").mockResolvedValue([]);
   vi.spyOn(api, "handoffs").mockResolvedValue([]);
   vi.spyOn(api, "settings").mockResolvedValue({

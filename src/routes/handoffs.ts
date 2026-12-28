@@ -162,7 +162,7 @@ export function handoffRoutes(ctx: AppContext): Route[] {
         const handoff = store.getHandoff(Number(id));
         if (!handoff) throw new HttpError(404, "Handoff not found");
         if (handoff.profile?.topic && !ctx.sessions.get(req)?.id) throw new HttpError(403, "Open this topic with a personal API token");
-        return (action === "resume" ? handoffs.resume(handoff) : handoffs.focus(handoff)).catch(mapHandoffError);
+        return (action === "resume" ? handoffs.resume(handoff, ctx.sessions.get(req)?.name) : handoffs.focus(handoff)).catch(mapHandoffError);
       },
     ],
   ];

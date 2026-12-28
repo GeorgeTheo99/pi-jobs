@@ -1,6 +1,6 @@
 import type { JobDefinition, JobOperation } from "../../../src/job-file";
 import type { ManagerAnswer, ManagerFrame } from "../../../src/manager-types";
-import type { ProfileRef, SessionProfile, TeamConfig, TeamPreview, TeamView } from "../../../shared/team";
+import type { AgentChannel, ProfileRef, SessionProfile, TeamConfig, TeamPreview, TeamView } from "../../../shared/team";
 import type { FlowReport, JobFlow } from "../../../shared/job-flow";
 import type { Outcome, OutcomeChange, OutcomeDraft } from "../../../shared/outcomes";
 import type { FactoryMap } from "../../../shared/factory";
@@ -303,7 +303,8 @@ export interface Run {
   itemId: number;
   /** The agent session the item's runs continue; null for agents without sessions. */
   sessionId: string | null;
-  /** Who started or approved it: an API token's name, or "autoRelease". */
+  /** A delegated decision is recorded separately from the display name of a requester. */
+  decision?: { action: "approve" | "release"; profile: string; autoRelease: boolean };
   requestedBy?: string | null;
   /** The agent's final report (Markdown). Only single-run responses carry it; lists have summaryHeadline. */
   summary?: string | null;
@@ -787,6 +788,16 @@ export interface HealthInfo {
   settlesInMs?: number;
 }
 
+function conversation(path: string) {
+  return {
+    manager: async (before?: number, signal?: AbortSignal) => (await response("GET", path + (before ? `?before=${before}` : ""), undefined, tokenStore.get(), signal)).json() as Promise<ManagerFrame>,
+    managerStream: (signal: AbortSignal) => response("GET", `${path}/stream`, undefined, tokenStore.get(), signal),
+    tellManager: (message: string, instead?: { turn: string; id: string }) => request("POST", `${path}/messages`, { message, ...instead }),
+    answerManager: (turn: string, id: string, answer: ManagerAnswer) => request("POST", `${path}/answer`, { turn, id, ...answer }),
+    stopManager: (turn: string) => request("POST", `${path}/cancel`, { turn }),
+  };
+}
+
 export const api = {
   team: () => request<TeamView>("GET", "/api/team"),
   reviewTeam: (config: TeamConfig, base: string, revision?: string) =>
@@ -796,13 +807,11 @@ export const api = {
   health: () => request<HealthInfo>("GET", "/api/health"),
   /** Checks a token without storing it. */
   session: (token?: string) => request<{ token: ApiToken }>("GET", "/api/session", undefined, token ?? tokenStore.get()),
-  manager: async (before?: number, signal?: AbortSignal) => (await response("GET", "/api/manager" + (before ? `?before=${before}` : ""), undefined, tokenStore.get(), signal)).json() as Promise<ManagerFrame>,
-  managerStream: (signal: AbortSignal) => response("GET", "/api/manager/stream", undefined, tokenStore.get(), signal),
+  ...conversation("/api/manager"),
+  channels: () => request<AgentChannel[]>("GET", "/api/channels"),
+  channel: (key: string) => conversation(`/api/channels/${encodeURIComponent(key)}`),
   managerAttention: () => request<{ latest: number; waiting: boolean }>("GET", "/api/manager/attention"),
   changeManager: (change: { heartbeat: boolean } | { agent: string | null }) => request("PATCH", "/api/manager", change),
-  tellManager: (message: string, instead?: { turn: string; id: string }) => request("POST", "/api/manager/messages", { message, ...instead }),
-  answerManager: (turn: string, id: string, answer: ManagerAnswer) => request("POST", "/api/manager/answer", { turn, id, ...answer }),
-  stopManager: (turn: string) => request("POST", "/api/manager/cancel", { turn }),
   tokens: () => request<ApiToken[]>("GET", "/api/tokens"),
   /** `token` is optional: an owner-chosen token instead of a generated one. */
   createToken: (name: string, token?: string) =>

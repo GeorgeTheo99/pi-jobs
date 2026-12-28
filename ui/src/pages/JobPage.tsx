@@ -685,8 +685,9 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
                   {gate === "immediate"
                     ? "Starts work automatically whenever a schedule, watch item, or webhook fires (no Inbox approval step). Creating or saving this job does not start a run right away."
                     : gate === "approve"
-                      ? "Holds each triggered run in the Inbox as Needs approval. Nothing executes until you click Start."
-                      : "Runs a read-only investigation first to propose a plan, then waits in the Inbox for your approval before making any changes."}{" "}
+                      ? "Holds each triggered run in the Inbox as Needs approval."
+                      : "Runs a read-only investigation first, then waits for approval before making changes."}{" "}
+                  {gate !== "immediate" && job?.profile?.permissions?.approve && `${job.profile.profileName} can approve without asking you. `}
                   Manual runs (Run now) always start immediately.
                 </p>
               </div>
@@ -744,7 +745,7 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
                       <span className="control-label text-bone">Release gate</span>
                       <div role="radiogroup" aria-label="Release gate" className="segmented justify-self-start">
                         <SegmentButton checked={!draft.autoRelease} onClick={() => set("autoRelease", false)}>
-                          Manual approval
+                          {job?.profile?.permissions?.release ? "Require approval" : "Manual approval"}
                         </SegmentButton>
                         <SegmentButton
                           checked={draft.autoRelease}
@@ -756,6 +757,7 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
                           Auto-release on passing check
                         </SegmentButton>
                       </div>
+                      {job?.profile?.permissions?.release && <p className="text-[12px] text-fog">{job.profile.profileName} can release eligible checked changes without asking you.</p>}
                       {fields.autoRelease && <p className="text-[12px] text-red">{fields.autoRelease}</p>}
                       {draft.autoRelease && !draft.approveRuns && (draft.webhookEnabled || draft.watchCommand.trim()) && (
                         <p className="text-[12px] leading-snug text-amber">
@@ -1106,16 +1108,20 @@ export function JobOverview({ job }: { job: Job }) {
     !job.feedback && !job.schedule && !job.webhookToken && !job.watchCommand && "Runs only when started manually.",
     job.enabled && job.nextRunAt && `Next: ${dateTime(job.nextRunAt)}.`,
   ].filter(Boolean).join(" ");
+  const assigned = job.profile;
+  const approval = assigned?.permissions?.approve ? `approval from you or ${assigned.profileName}` : "your approval";
   const gate = job.feedback
     ? "Feedback waits for approval. Open in Pi skips the proposal."
     : job.approveRuns
-    ? job.proposeBeforeApproval ? "The agent prepares a proposal and waits for your approval." : "New items wait for your approval."
+    ? job.proposeBeforeApproval ? `The agent prepares a proposal and waits for ${approval}.` : `New items wait for ${approval}.`
     : "New items start automatically.";
   const results = [
     job.checkCommand && "Runs checks before review.",
     job.pushBranch && "Pushes the working branch.",
     job.releaseInstructions
-      ? job.autoRelease ? "Releases eligible changes automatically." : "Requires your approval to release."
+      ? job.autoRelease
+        ? assigned?.permissions?.approve && !assigned.permissions.release ? `Work approved by ${assigned.profileName} waits for your release decision. Other eligible changes release automatically.` : "Releases eligible changes automatically."
+        : assigned?.permissions?.release && job.checkCommand && job.verifyCommand ? `You or ${assigned.profileName} can release checked changes.` : "Requires your approval to release."
       : "Leaves changes on a branch for review.",
     job.verifyCommand && (job.autoReverify
       ? "Verifies the release and re-checks every 15 minutes until fully shipped."

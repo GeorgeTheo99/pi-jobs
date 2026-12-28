@@ -2,7 +2,7 @@
 
 **Architecture and delivery proposal · baseline `0.50.0` (`40232da`)**
 
-The first increment covers shared release-state rules, agent profiles, products, existing job assignments and dedicated Pi topics. See [Agent profiles](../../README.md#agent-profiles) for the supported configuration and commands. Topics use the existing tmux handoff service; they do not transfer live RPC sessions or run autonomous assignments. The broader target below, including configurable coordinators and delegation, is a proposal.
+The first increment covers shared release-state rules, agent profiles, products, existing job assignments and dedicated Pi topics. See [Agent profiles](../../README.md#agent-profiles) for the supported configuration and commands. Terminal topics use the existing tmux handoff service. [Agent messaging and scoped decisions](../../README.md#messages-and-delegated-decisions) add separate web channels, opt-in mailboxes, and reviewed approval/release of assigned work. These do not transfer live RPC sessions, dispatch new assignments or provide OS isolation. The broader target below, including configurable coordinators and assignment dispatch, is a proposal.
 
 [Current architecture](../architecture.svg) · [Item and handoff journey](item-thread.md) · [Outcome evaluation](outcome-factory.md) · [Existing workspace boundaries](../workspaces.md)
 

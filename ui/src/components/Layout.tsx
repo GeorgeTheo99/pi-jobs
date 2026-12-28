@@ -1,6 +1,7 @@
-import { Activity, CalendarClock, Ellipsis, Inbox, MessageSquarePlus, MessagesSquare, Search, Settings, Target, Terminal, Users, Workflow } from "lucide-react";
+import { Activity, CalendarClock, ChevronDown, Ellipsis, Inbox, MessageSquare, MessageSquarePlus, MessagesSquare, Search, Settings, Target, Terminal, Users, Workflow } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, Outlet, useLocation } from "react-router-dom";
+import { Link, Outlet, useLocation, useMatch } from "react-router-dom";
+import type { AgentChannel } from "../../../shared/team";
 import { api } from "@/lib/api";
 import { WAITING_STATES } from "@/lib/items";
 import { Feedback } from "./Feedback";
@@ -8,10 +9,10 @@ import { CommandPalette } from "./CommandPalette";
 import { DockContext, useDockBeside, type Dock } from "@/lib/dock";
 import { usePoll, useRefreshOnChange } from "@/lib/usePoll";
 import { withPi } from "@/lib/inbox";
-import { MANAGER_SEEN } from "@/lib/useManager";
+import { seenKey } from "@/lib/useManager";
 
+const manager = { to: "/", label: "Manager", icon: MessagesSquare };
 const workspace = [
-  { to: "/", label: "Manager", icon: MessagesSquare },
   { to: "/inbox", label: "Inbox", icon: Inbox },
   { to: "/outcomes", label: "Outcomes", icon: Target },
   { to: "/factory", label: "Factory", icon: Workflow },
@@ -30,6 +31,60 @@ function Brand() {
     <img src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" className="size-7" />
     <span className="text-[18px] font-bold tracking-[-0.04em]">pi-jobs</span>
   </Link>;
+}
+
+function signal({ latest, waiting, key }: { latest: number; waiting: boolean; key?: string }) {
+  if (waiting) return "question";
+  return latest > Number(window.localStorage?.getItem?.(seenKey(key)) ?? 0) ? "new" : null;
+}
+
+function Signal({ notice }: { notice: ReturnType<typeof signal> }) {
+  if (!notice) return null;
+  return <span className="nav-signal shrink-0">
+    <span aria-hidden>{notice === "new" ? "•" : "!"}</span>
+    <span className="sr-only">: {notice === "new" ? "New message" : "Pi needs an answer"}</span>
+  </span>;
+}
+
+function channelTabs(channels: AgentChannel[], profileKey?: string) {
+  const counts = new Map([[manager.label, 1]]);
+  for (const { name } of channels) counts.set(name, (counts.get(name) ?? 0) + 1);
+  return channels.map(channel => ({
+    key: channel.key, current: channel.key === profileKey,
+    label: counts.get(channel.name)! > 1 ? `${channel.name} (${channel.key})` : channel.name,
+    notice: channel.key === profileKey ? null : signal(channel),
+  } as const));
+}
+
+function ChannelTabs({ tabs, mobile = false }: { tabs: ReturnType<typeof channelTabs>; mobile?: boolean }) {
+  const menu = useRef<HTMLDivElement>(null);
+  function link(tab: typeof tabs[number], compact = false) {
+    return <Link key={tab.key} to={`/channels/${tab.key}`} aria-current={tab.current ? "page" : undefined}
+      onClick={() => menu.current?.hidePopover?.()} title={tab.label} className={compact ? "rail-link min-w-0 flex-1 gap-1 px-2" : "rail-link"}>
+      <MessageSquare aria-hidden className="size-[17px] shrink-0" />
+      <span className={compact ? "truncate" : "wrap-anywhere"}>{tab.label}</span>
+      <Signal notice={tab.notice} />
+    </Link>;
+  }
+  if (!mobile) return <div role="group" aria-label="Agent messages" className="max-h-[32dvh] space-y-1 overflow-y-auto">
+    {tabs.map(tab => link(tab))}
+  </div>;
+  const active = tabs.find(tab => tab.current);
+  const visible = active && active !== tabs[0] ? [tabs[0], active] : tabs.slice(0, 2);
+  const overflow = tabs.filter(tab => !visible.includes(tab));
+  return <nav aria-label="Agent messages" className="flex w-full items-center gap-1">
+    {visible.map(tab => link(tab, true))}
+    {!!overflow.length && <>
+      <button type="button" popoverTarget="all-channels" className="rail-link w-auto shrink-0 gap-1 px-2">
+        <span aria-hidden>All</span><span className="sr-only">All agent conversations</span><ChevronDown aria-hidden className="size-4" />
+        <Signal notice={overflow.some(t => t.notice === "question") ? "question" : overflow.some(t => t.notice) ? "new" : null} />
+      </button>
+      <div id="all-channels" popover="auto" ref={menu}
+        className="fixed inset-auto top-[calc(100px+var(--safe-top))] inset-x-3 m-0 max-h-[calc(100dvh-180px-var(--safe-top)-var(--safe-bottom))] w-auto overflow-auto rounded-xl border border-steel/60 bg-inkwell p-2 text-bone shadow-xl md:hidden">
+        {tabs.map(tab => link(tab))}
+      </div>
+    </>}
+  </nav>;
 }
 
 /** Count findings separately: they can outlive every waiting run. Share one poll with the Inbox. */
@@ -52,14 +107,17 @@ export function Layout() {
   const [searchOpen, setSearchOpen] = useState(false);
   const { pathname } = useLocation();
   const home = pathname === "/";
+  const profileKey = useMatch("/channels/:profileKey")?.params.profileKey;
+  const conversation = home || !!profileKey;
   const beside = useDockBeside();
   const { count: waiting, findings } = useWaiting(home && beside);
   const current = pathname.split("/")[1];
   const section = current === "chats" ? "/sessions" : "/" + current;
   const menu = useRef<HTMLDivElement>(null);
   const attention = usePoll(() => home ? Promise.resolve(null) : api.managerAttention(), home ? null : 10_000, [home]);
-  const alert = !home && attention.data && (attention.data.waiting || attention.data.latest > Number(window.localStorage?.getItem?.(MANAGER_SEEN) ?? 0))
-    ? (attention.data.waiting ? "Pi needs an answer" : "New message") : null;
+  const channels = usePoll(api.channels, 10_000);
+  useRefreshOnChange(channels.refresh);
+  const tabs = useMemo(() => channelTabs(channels.data ?? [], profileKey), [channels.data, profileKey]);
 
   const [node, setNode] = useState<HTMLElement | null>(null);
   // How to close the panel in the dock; null while the dock is empty.
@@ -104,20 +162,19 @@ export function Layout() {
   }, [over, node, dismiss]);
   function navLink({ to, label, icon: Icon }: typeof workspace[number], tab = false) {
     const count = to === "/inbox" && waiting > 0;
-    const notice = to === "/" && alert;
     return <Link key={to} to={to} aria-current={section === to ? "page" : undefined}
       onClick={() => menu.current?.hidePopover?.()} className={tab ? "tab-link" : "rail-link"}>
       <Icon aria-hidden className={tab ? "size-5" : "size-[17px]"} />
       {label}
       {count && <span className="nav-signal">{waiting}</span>}
-      {notice && <span className="nav-signal"><span aria-hidden>{attention.data?.waiting ? "!" : "•"}</span><span className="sr-only">{notice}</span></span>}
+      {to === "/" && !home && attention.data && <Signal notice={signal(attention.data)} />}
     </Link>;
   }
   const feedbackAction = <button type="button" className="rail-link" onClick={() => { menu.current?.hidePopover?.(); setFeedback(true); }}>
     <MessageSquarePlus aria-hidden className="size-[17px]" />Feedback
   </button>;
   return (
-    <div className={`${home ? "flex h-dvh flex-col md:grid-rows-[minmax(0,1fr)]" : "min-h-dvh"} md:grid md:grid-cols-[12.5rem_minmax(0,1fr)] lg:grid-cols-[14rem_minmax(0,1fr)] dock:grid-cols-[14rem_minmax(0,1fr)_auto]`}>
+    <div className={`${conversation ? "flex h-dvh flex-col md:grid-rows-[minmax(0,1fr)]" : "min-h-dvh"} md:grid md:grid-cols-[12.5rem_minmax(0,1fr)] lg:grid-cols-[14rem_minmax(0,1fr)] dock:grid-cols-[14rem_minmax(0,1fr)_auto]`}>
       <aside inert={over} className="sticky top-0 hidden h-dvh self-start border-r border-steel/30 bg-abyss md:block">
         <div className="flex h-full flex-col gap-6 overflow-y-auto px-3 py-6">
           <div className="flex items-center px-2.5"><Brand /></div>
@@ -126,6 +183,8 @@ export function Layout() {
             <Search aria-hidden className="size-4" /> Quick find <kbd className="ml-auto font-sans text-xs">⌘ K</kbd>
           </button>
           <nav aria-label="Main" className="flex flex-1 flex-col gap-1">
+            {navLink(manager)}
+            {!!tabs.length && <ChannelTabs tabs={tabs} />}
             {workspace.map(entry => navLink(entry))}
             <div className="mx-3 my-4 border-t border-steel/35" />
             {operations.map(entry => navLink(entry))}
@@ -135,17 +194,18 @@ export function Layout() {
         </div>
       </aside>
 
-      <header inert={over} className="flex items-center justify-between border-b border-steel/25 bg-abyss px-4 pt-[calc(4px+var(--safe-top))] pb-1 md:hidden">
+      <header inert={over} className="flex shrink-0 flex-wrap items-center justify-between border-b border-steel/25 bg-abyss px-4 pt-[calc(4px+var(--safe-top))] pb-1 md:hidden">
         <Brand />
         <button type="button" aria-label="Quick find" className="icon-btn -mr-2 size-11" onClick={() => setSearchOpen(true)}>
           <Search aria-hidden className="size-[19px]" />
         </button>
+        {!!tabs.length && <ChannelTabs tabs={tabs} mobile />}
       </header>
       {searchOpen && <CommandPalette onClose={() => setSearchOpen(false)} />}
       {feedback && <Feedback onClose={() => setFeedback(false)} />}
 
       <DockContext value={dock}>
-        <main inert={over} className={`mx-auto w-full min-w-0 px-4 sm:px-6 lg:px-9 ${home
+        <main inert={over} className={`mx-auto w-full min-w-0 px-4 sm:px-6 lg:px-9 ${conversation
           ? "min-h-0 max-w-[1480px] flex-1 pt-2 pb-[calc(70px+var(--safe-bottom))] md:pt-6 md:pb-6"
           : "max-w-[1344px] pt-5 pb-[calc(88px+var(--safe-bottom))] md:pt-7 md:pb-12"}`}>
           <Outlet context={findings} />
@@ -164,6 +224,7 @@ export function Layout() {
       />
 
       <nav inert={over} aria-label="Main" className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-5 border-t border-steel/40 bg-abyss pb-[var(--safe-bottom)] md:hidden">
+        {navLink(manager, true)}
         {workspace.map(entry => navLink(entry, true))}
         <button type="button" popoverTarget="more-pages" className="tab-link" data-active={more.some(e => e.to === section)}>
           <Ellipsis aria-hidden className="size-5" />More

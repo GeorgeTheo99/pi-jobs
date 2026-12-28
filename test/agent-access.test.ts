@@ -1,0 +1,638 @@
+import assert from "node:assert/strict";
+import { execFile, execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import path from "node:path";
+import { test, type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import type { AgentChannel, AgentPermissions, Communication, TeamConfig, TeamPreview, TeamView } from "../shared/team.ts";
+import { actorFor, appendChannel, type AgentActor } from "../src/agent-access.ts";
+import { createApp } from "../src/app.ts";
+import { ChatRunner } from "../src/chat.ts";
+import { loadConfig } from "../src/config.ts";
+import { createTmuxExecutor, HandoffService } from "../src/handoff.ts";
+import { JobManager } from "../src/manager.ts";
+import { buildPrompt } from "../src/prompt.ts";
+import { Scheduler } from "../src/scheduler.ts";
+import { parseTeam, profileRef, registry, reviewTeam } from "../src/team.ts";
+import { databaseBusy } from "../src/update.ts";
+import { git, setup, waitForFinish } from "./helpers.ts";
+
+const launcher = fileURLToPath(new URL("fixtures/pi-manager.mjs", import.meta.url));
+const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+const profile = (key: string, messages: Communication, approve = false, release = false) =>
+  ({ key, name: key.toUpperCase(), launcher: "pi", remit: `Role: ${key}`, products: ["studio"], permissions: { messages, approve, release } });
+
+async function fixture(t: TestContext) {
+  const ctx = setup();
+  const { runner, store, root } = ctx;
+  const settings = store.getSettings();
+  settings.agents.pi!.command = `'${launcher}' -p {prompt}`;
+  store.saveSettings(settings);
+  const stateDir = path.join(root, "state");
+  const config = { ...loadConfig({}), stateDir, repoRoots: [root] };
+  const calls = path.join(root, "calls");
+  const options = { stateDir, store, serverOrigin: "", env: { PATH: process.env.PATH, FIXTURE_CALLS: calls } };
+  const manager = new JobManager(options);
+  const scheduler = new Scheduler(() => {});
+  const chats = new ChatRunner({ store, stateDir, repos: runner.repos });
+  const server = createServer(createApp({ config, store, runner, manager, scheduler, chats }));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const base = options.serverOrigin = runner.agentSessions.origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const owner = store.createToken("owner");
+  const call = (url: string, body?: unknown, key = owner.secret) => fetch(`${base}/api/${url}`, {
+    method: body === undefined ? "GET" : "POST", body: JSON.stringify(body), signal: AbortSignal.timeout(15_000),
+    headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+  });
+  function issue(key: string, source: Exclude<AgentActor["source"], "manager"> = "topic", product: string | null = null) {
+    const actor = actorFor(store, profileRef(registry(store.db), { profile: key, product }), source);
+    const lease = runner.agentSessions.issue(actor, () => true);
+    return { ...lease, api: (url: string, body?: unknown) => call(url, body, lease.env.PI_JOBS_TOKEN),
+      cli: async (...args: string[]) => JSON.parse((await promisify(execFile)(process.execPath, [cli, "agent", ...args], {
+        env: { ...lease.env, PATH: process.env.PATH, PI_JOBS_RUN_ID: "agent-topic" }, timeout: 10_000,
+      })).stdout) };
+  }
+  const team: TeamConfig = { schemaVersion: 1, products: [{ key: "studio", name: "Studio", brief: "Private project" }],
+    profiles: [profile("ellis", "both"), profile("sam", "agents"), profile("lee", "owner"), profile("older", "none")], jobs: [] };
+  const save = () => {
+    const config = parseTeam(team);
+    const preview = reviewTeam(store, config);
+    store.transaction(() => reviewTeam(store, config, preview.revision));
+    manager.channels.reconcile();
+    return preview;
+  };
+  save();
+  t.after(async () => {
+    server.close(); server.closeAllConnections(); scheduler.stop();
+    await Promise.all([manager.shutdown(), chats.shutdown()]);
+    await ctx.cleanup();
+  });
+  return { ...ctx, team, save, manager, options, calls, issue, call, owner, stateDir };
+}
+
+test("a real isolated tmux topic can notify the owner, and a revoked topic gives a recovery path", async t => {
+  const { root, runner, store, manager, team, save, stateDir } = await fixture(t);
+  const socket = `pi-jobs-mail-${randomUUID()}`;
+  const baseArgs = ["-L", socket, "-f", "/dev/null"];
+  const env = { HOME: root, PATH: process.env.PATH, SHELL: "/bin/sh" };
+  const tmux = createTmuxExecutor(env, { baseArgs });
+  if (!await tmux.isAvailable()) return t.skip("tmux not installed");
+  const command = (...args: string[]) => promisify(execFile)("tmux", ["-L", socket, ...args], { env, timeout: 15_000 });
+  t.after(async () => { await command("kill-server").catch(() => {}); });
+  const script = path.join(root, "pi-terminal");
+  writeFileSync(script, [
+    "#!/bin/sh", `export PATH='${path.dirname(process.execPath)}':"$PATH"`,
+    "pi-jobs agent send @owner 'Sent from a terminal.' >/dev/null",
+    "tmux wait-for -S sent",
+    "tmux wait-for hold",
+  ].join("\n") + "\n", { mode: 0o700 });
+  const settings = store.getSettings();
+  settings.agents.pi!.command = `'${script}' -p {prompt}`;
+  store.saveSettings(settings);
+  const handoffs = new HandoffService({ store, stateDir, handoffDir: path.join(root, "handoffs"), tmux,
+    worktreeDir: runner.worktreeDir, logPath: id => runner.logPath(id), piModels: runner.piModels });
+  handoffs.agentSessions = runner.agentSessions;
+  const topic = () => handoffs.openTopic("ellis", null, "Follow up", "owner");
+  const initial = await topic();
+  await command("wait-for", "sent");
+  assert.equal(manager.channels.get("ellis").history().messages[0]?.text, "Sent from a terminal.");
+  assert.equal((await topic()).id, initial.id);
+  team.profiles[0]!.permissions!.messages = "owner";
+  save();
+  await assert.rejects(topic(), /Exit Pi there, then reopen/);
+  await assert.rejects(handoffs.focus(store.getHandoff(initial.id)!), /Exit Pi there, then reopen/);
+  await command("wait-for", "-S", "hold");
+});
+
+test("permissions are opt-in, owner-only, reviewed exactly and do not elevate open sessions", async t => {
+  const { team, store, call, issue, save } = await fixture(t);
+  const legacy = { ...profile("legacy", "none"), permissions: undefined };
+  const parse = (permissions: unknown) => parseTeam({ ...team, profiles: [{ ...legacy, permissions }] });
+  for (const bad of [null, [], { approve: 1 }, { release: "false" }, { messages: "all" }, { override: true }]) assert.throws(() => parse(bad));
+  assert.throws(() => parseTeam({ ...team, managerPeers: "true" }));
+  assert.deepEqual(parse({ messages: "owner" }).profiles[0]?.permissions, { messages: "owner", approve: false, release: false });
+  team.profiles.push(legacy);
+  save();
+  const older = issue("legacy");
+  assert.deepEqual((await (await older.api("agent")).json() as { permissions: AgentPermissions }).permissions, { messages: "none", approve: false, release: false });
+  assert.equal((await older.api("team", { config: team })).status, 403);
+  const { revision: base } = await (await call("team")).json() as TeamView;
+  team.profiles[4]!.permissions = { messages: "both", approve: true, release: true };
+  team.managerPeers = true;
+  const review = await (await call("team", { config: team, base })).json() as TeamPreview;
+  assert.match(review.changes.join(" "), /Manager.*approve runs.*release changes/);
+  assert.equal((await call("channels/legacy")).status, 403);
+  const other = store.createToken("other");
+  assert.equal((await call("team", { config: team, base, revision: review.revision }, other.secret)).status, 409);
+  assert.equal((await call("team", { config: team, base, revision: review.revision })).status, 200);
+  assert.equal((await older.api("agent")).status, 403, "an open session cannot gain new authority");
+  assert.equal((await call("channels/legacy")).status, 200);
+  assert.equal((await call("agent/messages", { to: "sam", message: "spoof" })).status, 403);
+});
+
+test("four message policies: both endpoints consent, attribution cannot be forged, mail and receipts survive inactive sessions", async t => {
+  const { call, issue, team, save, manager, store } = await fixture(t);
+  const from = issue("ellis");
+  const peer = issue("sam");
+  const ownerOnly = issue("lee");
+  const none = issue("older");
+  assert.deepEqual((await (await call("channels")).json() as AgentChannel[]).map(p => p.key), ["ellis", "lee"]);
+  for (const key of ["sam", "older"]) {
+    assert.equal((await call(`channels/${key}`)).status, 403);
+    assert.equal((await call(`channels/${key}/messages`, { message: "Hello" })).status, 403);
+  }
+  const send = (to: string) => ({ to, message: "Please check the mockup." });
+  assert.equal((await from.api("agent/messages", { ...send("sam"), from: "owner" })).status, 400);
+  assert.equal((await from.api("agent/messages", { to: "sam", message: "  " })).status, 400);
+  for (const to of ["@manager", "nobody", "ellis", "lee", "older"]) assert.equal((await from.api("agent/messages", send(to))).status, 403);
+  for (const who of [none, ownerOnly]) {
+    assert.equal((await who.api("agent/messages", send("sam"))).status, 403);
+    assert.equal((await who.api("agent/inbox")).status, 403);
+  }
+  for (const who of [none, peer]) assert.equal((await who.api("agent/messages", send("@owner"))).status, 403);
+  assert.equal((await ownerOnly.api("agent/messages", send("@owner"))).status, 200);
+  assert.equal((await from.api("agent/messages", send("@owner"))).status, 200);
+  const { id } = await from.cli("send", "sam", "Check my work.");
+  assert.equal((await from.api("agent/read", { id })).status, 404);
+  from.close();
+  assert.equal((await from.api("agent")).status, 401);
+  assert.equal(manager.busyForUpdate(), false);
+  assert.equal(manager.history().messages.length, 0);
+  assert.equal(manager.channels.get("ellis").history().messages[0]?.role, "notification");
+  assert.equal(manager.channels.list().find(c => c.key === "lee")!.latest, 1);
+  const mail = await peer.cli("inbox");
+  assert.deepEqual(mail.map((m: { sender: string }) => m.sender), ["ellis"]);
+  assert.equal(mail[0].readAt, null);
+  assert.equal((await peer.cli("inbox", "--before", String(id))).length, 0);
+  assert.equal((await peer.cli("read", String(id))).ok, true);
+  assert.ok((await peer.cli("inbox"))[0].readAt);
+  assert.equal(store.listTokens().length, 1, "no agent tokens in the personal token table");
+  team.profiles[0]!.permissions!.messages = "owner";
+  save();
+  assert.deepEqual(await peer.cli("inbox"), []);
+  assert.equal((await peer.api("agent/messages", send("ellis"))).status, 403);
+  team.profiles[0]!.permissions!.messages = "both";
+  save();
+  assert.equal((await peer.cli("inbox"))[0].text, "Check my work.");
+});
+
+test("owner channels stream independent Pi sessions, questions, notification history and revocation", async t => {
+  const { manager, issue, team, call, calls, stateDir, options } = await fixture(t);
+  const first = manager.channels.get("ellis");
+  const second = manager.channels.get("lee");
+  const post = (key: string, message: string) => call(`channels/${key}/messages`, { message });
+  const stream = await call("channels/ellis/stream");
+  assert.match(stream.headers.get("content-type")!, /text\/event-stream/);
+  const reader = stream.body!.getReader();
+  const frame = async () => JSON.parse(new TextDecoder().decode((await reader.read()).value).slice(6));
+  assert.equal((await frame()).channel.key, "ellis");
+  await issue("ellis").api("agent/messages", { to: "@owner", message: "Update while the tab is open" });
+  assert.equal((await frame()).messages[0].role, "notification");
+  assert.equal((await post("ellis", "[confirm]")).status, 200);
+  assert.equal((await post("ellis", "overlap")).status, 409);
+  assert.equal((await post("lee", "[confirm]")).status, 200);
+  while (!first.waiting) await once(first, "change");
+  while (!second.waiting) await once(second, "change");
+  assert.equal(manager.busyForUpdate(), true);
+  assert.equal(databaseBusy(stateDir), true);
+  assert.equal(manager.state().live, null);
+  assert.deepEqual(manager.channels.list().map(c => c.waiting), [true, true]);
+  const { id: turn, question } = first.state().live!;
+  const answer = { turn, id: question!.id, confirmed: false };
+  assert.equal((await call("channels/lee/answer", answer)).status, 409);
+  assert.equal((await call("manager/answer", answer)).status, 409);
+  assert.equal((await call("channels/ellis/answer", answer)).status, 200);
+  while (first.busy) await once(first, "change");
+  assert.equal(first.history().messages.at(-1)?.text, "Declined.");
+  assert.equal(second.waiting, true);
+  const sam = issue("sam");
+  assert.equal((await sam.api("agent/messages", { to: "ellis", message: "Question" })).status, 200);
+  assert.equal((await post("ellis", "[agent-mail]")).status, 200);
+  while (first.busy) await once(first, "change");
+  const reply = JSON.parse(first.history().messages.at(-1)!.text);
+  assert.equal(reply.profile, "ellis");
+  assert.equal(reply.unread, true);
+  assert.equal(reply.scoped, true);
+  assert.equal((await sam.cli("inbox"))[0].text, "Please review the copy.");
+  assert.equal((await post("ellis", "[auth]")).status, 200);
+  while (first.busy) await once(first, "change");
+  assert.equal(first.history().messages.at(-1)?.text, "jobs: 403; manager: 403; tokens: 403; preview: 403");
+  const sessions = readFileSync(calls, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  const ids = sessions.filter(s => s.dir.includes("/ellis/"));
+  assert.equal(new Set(ids.map(s => s.id)).size, 1);
+  assert.notEqual(ids[0].id, sessions.find(s => s.dir.includes("/lee/")).id);
+  team.profiles[2]!.permissions!.messages = "none";
+  const preview = await (await call("team", { config: team })).json() as TeamPreview;
+  assert.equal((await call("team", { config: team, revision: preview.revision })).status, 200);
+  while (second.busy) await once(second, "change");
+  assert.equal((await call("channels/lee")).status, 403);
+  assert.equal(databaseBusy(stateDir), false);
+  assert.equal(manager.busyForUpdate(), false);
+  await reader.cancel();
+  await manager.shutdown();
+  const next = new JobManager(options);
+  assert.deepEqual(next.channels.get("ellis").history(), first.history());
+  await next.shutdown();
+});
+
+test("restarts never replay interrupted turns, channel pagination and histories stay isolated", async t => {
+  const { store, manager, options } = await fixture(t);
+  for (let n = 0; n < 40; n++) {
+    appendChannel(store, "ellis", "notification", `Note ${n}`, Date.now());
+    appendChannel(store, "lee", "notification", "Private", Date.now());
+  }
+  store.db.prepare("INSERT INTO settings(key, value) VALUES (?, ?)").run("agentSession:ellis", JSON.stringify({ interrupted: true }));
+  await manager.shutdown();
+  const next = new JobManager(options);
+  const channel = next.channels.get("ellis");
+  assert.equal(channel.history().hasEarlier, true);
+  assert.equal(channel.history().messages.at(-1)?.id, 41);
+  assert.match(channel.history().messages.at(-1)!.text, /interrupted/);
+  assert.equal(channel.history(3).messages[0]?.text, "Note 0");
+  assert.equal(channel.since(36).length, 5);
+  assert.equal(next.history().messages.length, 0);
+  assert.equal(next.busyForUpdate(), false);
+  await next.shutdown();
+});
+
+// The only remote in these tests is a scratch bare repository. No real model or network.
+async function decisions(t: TestContext, approve: boolean, release: boolean, autoRelease = false) {
+  const app = await fixture(t);
+  const { root, repo, jobInput, runner, team, save, store } = app;
+  const remote = path.join(root, "origin.git");
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
+  git(repo, "remote", "add", "origin", remote);
+  git(repo, "push", "-q", "origin", "main");
+  const pi = path.join(root, "pi-scoped");
+  writeFileSync(pi, [
+    "#!/bin/sh", "set -eu",
+    "pi-jobs agent send @owner 'Checking changes.' >/dev/null",
+    "if test -n \"${PI_JOBS_RELEASE_COMMIT:-}\"; then",
+    "  git push -q origin HEAD:main", "  echo Released",
+    "else", "  echo ready > feature.txt", "  echo 'Verdict: implemented on this branch'", "fi", "",
+  ].join("\n"));
+  chmodSync(pi, 0o755);
+  const settings = store.getSettings();
+  settings.agents.pi!.command = `'${pi}' -p {prompt}`;
+  store.saveSettings(settings);
+  const noToken = 'test -z "$PI_JOBS_TOKEN" && test -z "$PI_JOBS_PROFILE"';
+  const input = jobInput({ enabled: false, approveRuns: true, autoRelease, checkCommand: noToken, verifyCommand: noToken,
+    setupCommand: noToken, releaseInstructions: "Publish only to the test remote" });
+  const { id } = store.createJob(input, null);
+  team.profiles[0] = profile("ellis", "both", approve, release);
+  team.profiles[1] = profile("sam", "both", true, true);
+  team.jobs.push({ jobId: id, profile: "ellis", product: "studio" });
+  save();
+  const job = store.updateJob(id, { ...input, enabled: true }, null)!;
+  const agent = () => app.issue("ellis", "topic", "studio");
+  const permissions = (values: Partial<AgentPermissions>) => {
+    Object.assign(team.profiles[0]!.permissions!, values);
+    return save();
+  };
+  const incoming = () => {
+    const result = runner.trigger(job, "webhook", "Something needs review");
+    assert.ok("run" in result);
+    assert.equal(result.run.status, "awaiting_approval");
+    return result.run;
+  };
+  return { ...app, job, remote, agent, permissions, incoming };
+}
+
+test("a new remit never imports earlier private mail, even before a first web turn", async t => {
+  const { store, manager, issue, team, save, owner } = await fixture(t);
+  const first = issue("ellis");
+  await first.cli("send", "@owner", "[hang]");
+  await issue("sam").cli("send", "ellis", "Private to the old role");
+  team.profiles[0]!.remit = "Now review contracts.";
+  save();
+  const next = issue("ellis");
+  assert.deepEqual(await next.cli("inbox"), []);
+  await next.cli("send", "@owner", "[select]");
+  const channel = manager.channels.get("ellis");
+  await channel.send("What was your last notification?", undefined, owner.token.id);
+  while (!channel.waiting && channel.busy) await once(channel, "change");
+  assert.equal(channel.state().live?.question?.method, "select", "only the new role's notification entered the Pi context");
+  assert.equal(channel.history().messages[0]?.text, "[hang]", "the owner still has the old history");
+  channel.cancel(channel.state().live!.id);
+  while (channel.busy) await once(channel, "change");
+  assert.equal(store.listTokens().length, 1);
+});
+
+test("a Manager peer grant rotates the process, not the owner's conversation", async t => {
+  const { manager, team, owner, calls, save } = await fixture(t);
+  async function send() {
+    await manager.send("What changed?", undefined, owner.token.id);
+    while (manager.busyForUpdate()) await once(manager, "change");
+  }
+  await send();
+  await send();
+  team.managerPeers = true;
+  save();
+  await send();
+  const sessions = readFileSync(calls, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  assert.equal(sessions.length, 2);
+  assert.equal(sessions[0].id, sessions[1].id);
+});
+
+test("resuming an abandoned topic revokes the old window and a killed window loses its lease", async t => {
+  const { runner, store } = await fixture(t);
+  const current = actorFor(store, profileRef(registry(store.db), { profile: "ellis", product: null }), "topic");
+  const leases = runner.agentSessions;
+  let cleared = 0;
+  const first = leases.issue(current, () => true, { id: "topic", live: async () => true, cleanup: () => cleared++ });
+  const next = leases.issue(current, () => true, { id: "topic", live: async () => false, cleanup: () => cleared++ });
+  assert.equal(leases.authenticate(first.env.PI_JOBS_TOKEN), null);
+  assert.equal(cleared, 1);
+  await assert.rejects(leases.verifyTopic(next.env.PI_JOBS_TOKEN), /topic has ended/);
+  assert.equal(leases.authenticate(next.env.PI_JOBS_TOKEN), null);
+  assert.equal(cleared, 2);
+});
+
+test("approval-only agents cannot release via automatic release or alternative owner routes", async t => {
+  const { runner, agent, issue, incoming, store, manager, remote, job, call } = await decisions(t, true, false, true);
+  const run = incoming();
+  const ellis = agent();
+  for (const who of [issue("sam", "topic", "studio"), issue("ellis")]) {
+    assert.equal((await who.api(`agent/review/${run.id}`)).status, 403);
+    assert.deepEqual((await who.cli("status")).jobs, []);
+  }
+  for (const path of ["team", "tokens", "settings", "jobs", "manager", "channels", "channels/ellis", "chats", "workspace"]) {
+    assert.equal((await ellis.api(path)).status, 403);
+  }
+  for (const path of [`runs/${run.id}/approve`, `runs/${run.id}/release`, `runs/${run.id}/ship`, `runs/${run.id}/follow-up`,
+    `runs/${run.id}/messages`, `jobs/${job.id}/run`, "jobs/bulk", "team", "manager/answer", "tokens"]) {
+    assert.equal((await ellis.api(path, {})).status, 403);
+  }
+  assert.equal((await call(`agent/approve/${run.id}`, {})).status, 403);
+  const status = await ellis.cli("status");
+  assert.equal(status.work[0].runId, run.id);
+  const review = await ellis.cli("review", String(run.id));
+  assert.equal(review.autoRelease, false);
+  assert.equal((await ellis.api(`agent/approve/${run.id}`, { revision: review.revision, agent: "other" })).status, 400);
+  assert.equal((await ellis.api(`agent/release/${run.id}`, { revision: review.revision })).status, 409);
+  assert.equal((await ellis.api(`agent/approve/${run.id}`, { revision: "wrong" })).status, 409);
+  const finish = waitForFinish(runner, run.id);
+  const queued = await ellis.cli("approve", String(run.id), review.revision);
+  assert.equal(queued.requestedBy, "agent:ellis");
+  const work = await finish;
+  assert.equal(work.status, "succeeded", work.error ?? "");
+  assert.equal(work.decision?.profile, "ellis");
+  assert.ok(work.commits);
+  assert.equal(work.checkStatus, "passed");
+  assert.equal(manager.channels.get("ellis").history().messages[0]?.text, "Checking changes.");
+  assert.match(store.getRun(run.id)!.autoReleaseNote!, /does not have release authority/);
+  assert.equal(store.itemRuns(run.itemId).length, 1);
+  assert.notEqual(git(remote, "rev-parse", "main"), work.headCommit);
+  assert.equal((await ellis.api(`agent/review/${run.id}`)).status, 403);
+  assert.equal((await ellis.api(`agent/approve/${run.id}`, { revision: review.revision })).status, 403);
+});
+
+test("release-only agent can ship a specific checked result but not approve work or release a stale candidate", async t => {
+  const { runner, agent, issue, incoming, store, remote, call } = await decisions(t, false, true);
+  const run = incoming();
+  const ellis = agent();
+  assert.equal((await ellis.api(`agent/review/${run.id}`)).status, 403);
+  const finish = waitForFinish(runner, run.id);
+  assert.equal((await call(`runs/${run.id}/approve`, { instructions: "Keep the release local to the test repository" })).status, 200);
+  const work = await finish;
+  assert.equal(work.status, "succeeded", work.error ?? "");
+  assert.equal(work.decision, undefined);
+  const channel = issue("ellis", "channel");
+  const review = await channel.cli("review", String(run.id));
+  assert.equal(review.preview.head, work.headCommit);
+  assert.equal(review.instructions, "Keep the release local to the test repository");
+  assert.equal(review.action, "release");
+  assert.equal((await ellis.api(`agent/release/${run.id}`, { revision: review.revision })).status, 409, "a different scope must review");
+  store.updateRun(run.id, { headCommit: git(remote, "rev-parse", "main") });
+  assert.equal((await channel.api(`agent/release/${run.id}`, { revision: review.revision })).status, 409);
+  store.updateRun(run.id, { headCommit: work.headCommit, checkStatus: "failed" });
+  assert.equal((await channel.api(`agent/review/${run.id}`)).status, 409);
+  store.updateRun(run.id, { checkStatus: "passed" });
+  const latest = await channel.cli("review", String(run.id));
+  const [a, b] = await Promise.all([1, 2].map(() => channel.api(`agent/release/${run.id}`, { revision: latest.revision })));
+  assert.deepEqual([a!.status, b!.status].sort(), [200, 409]);
+  const shipped = store.itemRuns(work.itemId).find(r => r.mode === "release")!;
+  assert.equal(shipped.requestedBy, "agent:ellis");
+  assert.equal(shipped.decision?.head, work.headCommit);
+  const prompt = buildPrompt(store.getJob(run.jobId)!, shipped, "branch", work.headCommit!);
+  assert.ok(prompt.includes(review.preview.baseCommit));
+  assert.match(prompt, /stop and report it for a fresh review/);
+  assert.doesNotMatch(prompt, /if it moved, rebase/);
+  const released = shipped.status === "running" || shipped.status === "queued" ? await waitForFinish(runner, shipped.id) : shipped;
+  assert.equal(released.status, "succeeded", released.error ?? "");
+  assert.equal(git(remote, "rev-parse", "main"), work.headCommit);
+  assert.equal((await channel.api(`agent/review/${run.id}`)).status, 409);
+});
+
+test("revocation and re-grant cannot revive queued decisions, retry provenance or old reviews", async t => {
+  const { runner, agent, store, incoming, permissions } = await decisions(t, true, true);
+  const item = incoming();
+  const ellis = agent();
+  const review = await ellis.cli("review", String(item.id));
+  const pump = runner.pump.bind(runner);
+  runner.pump = () => {};
+  await ellis.cli("approve", String(item.id), review.revision);
+  const queued = store.getRun(item.id)!;
+  assert.equal(queued.status, "queued");
+  assert.equal(queued.decision?.action, "approve");
+  permissions({ approve: false });
+  permissions({ approve: true });
+  assert.equal((await ellis.api("agent")).status, 403);
+  const finished = waitForFinish(runner, item.id);
+  runner.pump = pump;
+  pump();
+  const failed = await finished;
+  assert.equal(failed.failureKind, "config");
+  assert.match(failed.error!, /authority changed/);
+  assert.equal(failed.worktree, null);
+  const retry = store.createRetry(failed, new Date(0));
+  assert.deepEqual(retry.decision, queued.decision);
+  assert.equal(retry.requestedBy, "agent:ellis");
+  const next = waitForFinish(runner, retry.id);
+  pump();
+  assert.match((await next).error!, /authority changed/);
+  const waiting = incoming();
+  const updated = agent();
+  const current = await updated.cli("review", String(waiting.id));
+  permissions({ approve: false });
+  permissions({ approve: true });
+  assert.equal((await agent().api(`agent/approve/${waiting.id}`, { revision: current.revision })).status, 409);
+  assert.equal(store.getRun(waiting.id)!.status, "awaiting_approval");
+});
+
+test("approval receipts bind the individual session, latest proposal and handoff evidence", async t => {
+  const { incoming, agent, store, repo } = await decisions(t, true, false);
+  const run = incoming();
+  const first = agent();
+  const review = await first.cli("review", String(run.id));
+  const url = `agent/approve/${run.id}`;
+  assert.equal((await agent().api(url, { revision: review.revision })).status, 409, "a different topic cannot use this receipt");
+  const handoff = store.createHandoff({
+    jobId: run.jobId, itemId: run.itemId, runId: run.id, kind: "item", agent: "pi", cwd: repo,
+    branch: null, worktree: null, handoffFile: "test.md", sessionId: "test-session", tmuxSession: "0",
+    tmuxWindowId: "@1", tmuxTarget: "0:1", tmuxWindowName: "test", note: null, requestedBy: "owner",
+  });
+  assert.deepEqual((await first.cli("status")).work, []);
+  store.reportHandoff(run.itemId, handoff.sessionId!, "Avoid editing the landing page.");
+  store.returnHandoffs([handoff.id]);
+  assert.equal((await first.api(url, { revision: review.revision })).status, 409);
+  const next = await first.cli("review", String(run.id));
+  assert.equal(next.reports[0].message, "Avoid editing the landing page.");
+  const proposal = store.createProposal(run, "pi");
+  store.updateRun(proposal.id, { status: "succeeded", summary: "Choose one.", structuredResult: { plan: "decision", choices: ["A", "B"] } });
+  assert.equal((await first.api(url, { revision: next.revision })).status, 409);
+  assert.equal((await first.api(`agent/review/${run.id}`)).status, 409, "an agent cannot answer a pending owner choice");
+  assert.deepEqual((await first.cli("status")).work, []);
+  assert.equal(store.getRun(run.id)?.status, "awaiting_approval");
+});
+
+test("a permission-only grant names and binds its current assignments without pausing them", async t => {
+  const { job, store, team, incoming } = await decisions(t, false, false);
+  const waiting = incoming();
+  team.profiles[0]!.permissions!.release = true;
+  const proposed = parseTeam(team);
+  const preview = reviewTeam(store, proposed);
+  assert.ok(preview.changes.some(line => line.includes("release changes") && line.includes(job.name)));
+  store.updateJob(job.id, { ...job, name: "Different release target", releaseInstructions: "Stop for owner review" }, null);
+  assert.throws(() => reviewTeam(store, proposed, preview.revision), /Preview again/);
+  assert.equal(store.getJob(job.id)?.profile?.permissions?.release, false);
+  assert.equal(store.getRun(waiting.id)?.status, "awaiting_approval");
+});
+
+test("status skips ineligible candidates and paginates to older pending work", async t => {
+  const { store, job, agent, incoming } = await decisions(t, true, true);
+  const pending = incoming();
+  for (let i = 0; i < 51; i++) {
+    const item = store.createRun(job.id, "webhook", "pi", null);
+    store.updateRun(item.id, { status: "succeeded", commits: 1, checkStatus: "passed", summary: "No verdict." });
+  }
+  const role = agent();
+  const first = await role.cli("status");
+  assert.deepEqual(first.work, []);
+  assert.ok(first.nextBefore);
+  const second = await role.cli("status", "--before", String(first.nextBefore));
+  assert.deepEqual(second.work.map((item: { runId: number }) => item.runId), [pending.id]);
+  assert.equal(second.nextBefore, null);
+});
+
+test("a Settings launcher change cannot transfer grants to an old topic, not even after reverting it", async t => {
+  const { store, agent } = await decisions(t, true, true);
+  const before = store.getSettings();
+  const changed = structuredClone(before);
+  const original = agent();
+  changed.agents.pi!.command = `'${launcher}' -p {prompt}`;
+  store.saveSettings(changed);
+  assert.equal((await original.api("agent")).status, 403);
+  store.saveSettings(before);
+  assert.equal((await original.api("agent")).status, 403);
+  assert.equal((await agent().api("agent")).status, 200);
+});
+
+test("agent release is invalid after a change in the reviewed remote base, including after queueing", async t => {
+  const { runner, agent, incoming, repo, store, remote } = await decisions(t, false, true);
+  const run = incoming();
+  const finished = waitForFinish(runner, run.id);
+  runner.approve(run.id, "owner");
+  const work = await finished;
+  const ellis = agent();
+  const earlier = await ellis.cli("review", String(run.id));
+  function moveBase() {
+    git(repo, "-c", "user.name=Owner", "-c", "user.email=test@example.test", "commit", "-qm", "Moved main", "--allow-empty");
+    git(repo, "push", "-q", "origin", "main");
+  }
+  moveBase();
+  const path = `agent/release/${run.id}`;
+  assert.equal((await ellis.api(path, { revision: earlier.revision })).status, 409);
+  const reviewed = await ellis.cli("review", String(run.id));
+  assert.notEqual(earlier.revision, reviewed.revision);
+  assert.equal(reviewed.preview.baseCommit, git(remote, "rev-parse", "main"));
+  const pump = runner.pump.bind(runner);
+  runner.pump = () => {};
+  const queued = await ellis.cli("release", String(run.id), reviewed.revision);
+  assert.equal(queued.status, "queued");
+  moveBase();
+  const release = waitForFinish(runner, queued.runId);
+  runner.pump = pump;
+  pump();
+  assert.match((await release).error!, /base changed/);
+  assert.equal(store.getRun(queued.runId)!.status, "failed");
+  assert.notEqual(git(remote, "rev-parse", "main"), work.headCommit);
+});
+
+test("a queued release cannot publish a superseded result", async t => {
+  const { runner, agent, store, incoming, remote } = await decisions(t, false, true);
+  const run = incoming();
+  const finished = waitForFinish(runner, run.id);
+  runner.approve(run.id, "owner");
+  const work = await finished;
+  const ellis = agent();
+  const review = await ellis.cli("review", String(run.id));
+  const pump = runner.pump.bind(runner);
+  runner.pump = () => {};
+  const { runId } = await ellis.cli("release", String(run.id), review.revision);
+  const follow = store.createFollowUp(work, "pi", "Wait for an owner decision");
+  store.updateRun(follow.id, { status: "succeeded" });
+  const result = waitForFinish(runner, runId);
+  runner.pump = pump;
+  pump();
+  const refused = await result;
+  assert.match(refused.error!, /Work or discussion changed/);
+  assert.equal(refused.worktree, null);
+  assert.notEqual(git(remote, "rev-parse", "main"), work.headCommit);
+});
+
+test("a renamed check or hook still needs owner review even with a passed result", async t => {
+  const { runner, store, agent, incoming, repo, job } = await decisions(t, false, true);
+  git(repo, "mv", "README.md", "before");
+  git(repo, "-c", "user.name=Owner", "-c", "user.email=test@example.test", "commit", "-qm", "Base file");
+  git(repo, "push", "-q", "origin", "main");
+  const run = incoming();
+  const finished = waitForFinish(runner, run.id);
+  runner.approve(run.id, "owner");
+  const work = await finished;
+  const other = path.join(path.dirname(repo), "review-check");
+  git(repo, "worktree", "add", "-q", "--detach", other, work.headCommit!);
+  const hooks = path.join(other, ".githooks");
+  mkdirSync(hooks);
+  git(other, "mv", "before", ".githooks/release\tcheck");
+  git(other, "-c", "user.name=Owner", "-c", "user.email=test@example.test", "commit", "-qm", "Move hook");
+  const modified = store.updateRun(work.id, { headCommit: git(other, "rev-parse", "HEAD") });
+  assert.equal(modified.jobId, job.id);
+  const preview = await runner.releasePreview(modified);
+  assert.deepEqual(preview?.touchedHooks, [".githooks/release\tcheck"]);
+  assert.equal((await agent().api(`agent/review/${run.id}`)).status, 409);
+});
+
+test("grants together permit an eligible automatic release; Manager is an opt-in peer, never an approval relay", async t => {
+  const { runner, agent, manager, incoming, remote, team, owner, save, store } = await decisions(t, true, true, true);
+  const ellis = agent();
+  const run = incoming();
+  const finished = new Promise<import("../src/store.ts").Run>(resolve => runner.on("finished", result => {
+    if (result.itemId === run.itemId && result.mode === "release") resolve(result);
+  }));
+  const review = await ellis.cli("review", String(run.id));
+  assert.equal(review.autoRelease, true);
+  await ellis.cli("approve", String(run.id), review.revision);
+  const shipped = await finished;
+  assert.equal(shipped.status, "succeeded", shipped.error ?? "");
+  assert.equal(shipped.decision?.profile, "ellis");
+  assert.equal(git(remote, "rev-parse", "main"), shipped.decision?.head);
+  const settings = store.getSettings();
+  settings.agents.pi!.command = `'${launcher}' -p {prompt}`;
+  store.saveSettings(settings);
+  team.managerPeers = true;
+  save();
+  await agent().cli("send", "@manager", "Review this question.");
+  assert.equal(manager.history().messages.length, 0);
+  await manager.send("[agent-mail]", undefined, owner.token.id);
+  while (manager.busyForUpdate()) await once(manager, "change");
+  const reply = JSON.parse(manager.history().messages.at(-1)!.text);
+  assert.equal(reply.profile, "@manager");
+  assert.equal(reply.unread, true);
+  assert.equal(reply.result.to, "sam");
+});

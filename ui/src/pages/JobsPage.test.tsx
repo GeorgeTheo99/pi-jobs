@@ -64,6 +64,20 @@ test("saved job behavior is readable without editing or exposing a webhook token
   expect(screen.queryByText("Results")).toBeNull();
 });
 
+test("job summaries explain who can approve work and when an agent approval cannot release", () => {
+  const profile = { profile: "ellis", profileName: "Ellis", product: null, productName: null, launcher: "pi", scope: "demo", version: 2,
+    permissions: { messages: "none" as const, approve: true, release: false } };
+  const job = makeJob({ kind: "agent", profile, approveRuns: true, checkCommand: "npm test",
+    autoRelease: true, verifyCommand: "check", releaseInstructions: "Publish" });
+  const { rerender } = render(<JobOverview job={job} />);
+  expect(screen.getByText(/approval from you or Ellis/)).toBeTruthy();
+  expect(screen.getByText(/Work approved by Ellis waits for your release decision/)).toBeTruthy();
+  rerender(<JobOverview job={{ ...job, autoRelease: false, profile: { ...profile,
+    permissions: { ...profile.permissions, approve: false, release: true } } }} />);
+  expect(screen.getByText(/New items wait for your approval/)).toBeTruthy();
+  expect(screen.getByText(/You or Ellis can release checked changes/)).toBeTruthy();
+});
+
 function renderJobs(initialEntry = "/jobs") {
   const dockNode = document.createElement("div");
   document.body.appendChild(dockNode);

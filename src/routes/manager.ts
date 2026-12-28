@@ -1,4 +1,5 @@
 import type { ServerResponse } from "node:http";
+import type { Channel } from "../channels.ts";
 import { HttpError, intParam, readJson } from "../http.ts";
 import { MANAGER_PAGE, type JobManager } from "../manager.ts";
 import type { ManagerAnswer } from "../manager-types.ts";
@@ -8,10 +9,10 @@ import type { AppContext, Route } from "./context.ts";
 /** Authenticated fetch stream, not an EventSource with a token in the URL. Reconnects start with
  * the current question, partial text and recent history. No browser owns the underlying turn. */
 export class ManagerStream {
-  readonly #manager: JobManager;
+  readonly #manager: JobManager | Channel;
   readonly #authorized: () => boolean;
 
-  constructor(manager: JobManager, authorized: () => boolean) {
+  constructor(manager: JobManager | Channel, authorized: () => boolean) {
     this.#manager = manager;
     this.#authorized = authorized;
   }
@@ -74,16 +75,19 @@ function answer(body: Record<string, unknown>): ManagerAnswer {
 }
 
 export function managerRoutes(ctx: AppContext, manager: JobManager): Route[] {
+  const conversation = (key?: string) => key === undefined ? manager : manager.channels.get(key);
   const routes: Route[] = [
-    ["GET", /^\/api\/manager$/, async (_req, _, url) => {
+    ["GET", /^\/api\/channels$/, async () => manager.channels.list()],
+    ["GET", /^\/api\/(?:manager|channels\/([a-z][a-z0-9_-]{0,47}))$/, async (_req, [key], url) => {
+      const session = conversation(key);
       const before = intParam(url, "before");
       if (before !== undefined && (!Number.isSafeInteger(before) || before <= 0)) throw new HttpError(400, "Invalid message ID.");
-      return { ...manager.state(), ...manager.history(before) };
+      return { ...session.state(), ...session.history(before) };
     }],
     ["GET", /^\/api\/manager\/attention$/, async () => manager.attention()],
-    ["GET", /^\/api\/manager\/stream$/, async req => {
+    ["GET", /^\/api\/(?:manager|channels\/([a-z][a-z0-9_-]{0,47}))\/stream$/, async (req, [key]) => {
       const id = ctx.sessions.get(req)!.id;
-      return new ManagerStream(manager, () => ctx.store.listTokens().some(t => t.id === id));
+      return new ManagerStream(conversation(key), () => ctx.store.listTokens().some(t => t.id === id) && (!key || manager.channels.enabled(key)));
     }],
     ["PATCH", /^\/api\/manager$/, async req => {
       const body = await readJson(req);
@@ -96,19 +100,19 @@ export function managerRoutes(ctx: AppContext, manager: JobManager): Route[] {
       } else throw new HttpError(400, "Choose a Pi agent or change the heartbeat.");
       return { ok: true };
     }],
-    ["POST", /^\/api\/manager\/messages$/, async req => {
+    ["POST", /^\/api\/(?:manager|channels\/([a-z][a-z0-9_-]{0,47}))\/messages$/, async (req, [key]) => {
       const { message, turn, id } = await readJson(req);
       if (typeof message !== "string" || !message.trim() || message.length > MAX_INSTRUCTIONS) throw new HttpError(400, "Send a message of 1 to 20,000 characters.");
-      await manager.send(message.trim(), turn !== undefined || id !== undefined ? { turn, id } : undefined, ctx.sessions.get(req)!.id);
+      await conversation(key).send(message.trim(), turn !== undefined || id !== undefined ? { turn, id } : undefined, ctx.sessions.get(req)!.id);
       return { ok: true };
     }],
-    ["POST", /^\/api\/manager\/answer$/, async req => {
+    ["POST", /^\/api\/(?:manager|channels\/([a-z][a-z0-9_-]{0,47}))\/answer$/, async (req, [key]) => {
       const body = await readJson(req);
-      manager.answer(body.turn, body.id, answer(body));
+      conversation(key).answer(body.turn, body.id, answer(body));
       return { ok: true };
     }],
-    ["POST", /^\/api\/manager\/cancel$/, async req => {
-      manager.cancel((await readJson(req)).turn);
+    ["POST", /^\/api\/(?:manager|channels\/([a-z][a-z0-9_-]{0,47}))\/cancel$/, async (req, [key]) => {
+      conversation(key).cancel((await readJson(req)).turn);
       return { ok: true };
     }],
   ];
