@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.55.0",
+  "version": "0.56.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Meet your Chief of Staff. Opt into autonomous proposals, implementation and recovery while keeping releases with you. Agents now shows conversations, activity and schedules together, with updates from assigned jobs."
+    "releaseNotes": "Read agent messages together on the Chief of Staff page. Discuss a message there or reply directly, and keep read status across devices. Check-ins now focus on what changed and what needs your judgement."
   },
   "private": true,
   "license": "Apache-2.0",

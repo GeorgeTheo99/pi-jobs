@@ -10,7 +10,14 @@ export interface Profile {
   /** Omitted on older profiles: no delegated decisions or messaging. */
   permissions?: AgentPermissions;
 }
-export interface AgentChannel { key: string; name: string; latest: number; waiting: boolean; busy?: boolean }
+export interface AgentChannel {
+  key: string; name: string; latest: number; waiting: boolean; busy?: boolean; unread?: number; question?: string;
+}
+export interface AgentMail {
+  key: string; name: string; id: number; at: number; text: string;
+  role: "assistant" | "notification" | "report" | "notice"; read: boolean;
+}
+export interface AgentMailPage { messages: AgentMail[]; hasEarlier: boolean; nextBefore?: number }
 /** null is a general assignment, never a wildcard for all projects. */
 export interface Assignment { profile: string; product: string | null }
 export interface TeamConfig {

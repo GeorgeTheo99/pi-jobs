@@ -2,14 +2,15 @@ import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import type { AgentChannel, AgentPermissions, Communication, TeamConfig, TeamPreview, TeamView } from "../shared/team.ts";
+import type { AgentChannel, AgentMailPage, AgentPermissions, Communication, TeamConfig, TeamPreview, TeamView } from "../shared/team.ts";
 import { actorFor, appendChannel, epoch, type AgentActor } from "../src/agent-access.ts";
 import { createApp } from "../src/app.ts";
 import { ChatRunner } from "../src/chat.ts";
@@ -18,6 +19,7 @@ import { createTmuxExecutor, HandoffService } from "../src/handoff.ts";
 import { JobManager } from "../src/manager.ts";
 import { buildPrompt } from "../src/prompt.ts";
 import { Scheduler } from "../src/scheduler.ts";
+import { Store } from "../src/store.ts";
 import { parseTeam, profileRef, registry, reviewTeam } from "../src/team.ts";
 import { databaseBusy } from "../src/update.ts";
 import { git, setup, waitForFinish } from "./helpers.ts";
@@ -239,6 +241,111 @@ test("four message policies: both endpoints consent, attribution cannot be forge
   assert.equal((await peer.cli("inbox"))[0].text, "Check my work.");
 });
 
+test("owner mail is incoming only, with explicit shared reads and immediate revocation", async t => {
+  const { call, calls, store, issue, team, save } = await fixture(t);
+  const other = store.createToken("other");
+  const agent = issue("ellis");
+  const mail = async () => await (await call("manager/mail")).json() as AgentMailPage;
+  const counts = async () => (await (await call("channels")).json() as AgentChannel[]).map(c => c.unread);
+  const ref = { key: "ellis", id: 1 };
+  const receipt = { messages: [ref, { key: "lee", id: 2 }] };
+  assert.equal((await call("manager/mail", undefined, "invalid")).status, 401);
+  assert.equal((await agent.api("manager/mail")).status, 403);
+  assert.equal((await agent.api("manager/mail/read", receipt)).status, 403);
+  assert.equal((await agent.api("channels")).status, 403);
+  assert.equal((await agent.api("agent/messages", { to: "sam", message: "Peer only" })).status, 200);
+  store.db.exec("INSERT INTO manager_messages(role, text, at) VALUES ('assistant', 'General', 1)");
+  appendChannel(store, "sam", "assistant", "Disabled", 1);
+  appendChannel(store, "ellis", "notification", "Update", 1);
+  appendChannel(store, "lee", "assistant", "Reply", 2);
+  appendChannel(store, "lee", "report", "Result", 3);
+  appendChannel(store, "ellis", "notice", "Stopped", 4);
+  appendChannel(store, "ellis", "user", "Prompt", 5);
+  appendChannel(store, "ellis", "decision", "Approval body", 6);
+  appendChannel(store, "ellis", "review", "Review", 7);
+  const first = await mail();
+  assert.deepEqual(first.messages.map(m => m.text), ["Stopped", "Result", "Reply", "Update"]);
+  assert.deepEqual(first.messages.at(-1), { ...ref, name: "ELLIS", role: "notification", text: "Update", at: 1, read: false });
+  assert.ok(first.messages.every(m => !m.read));
+  assert.equal((await call("channels/ellis")).status, 200);
+  assert.deepEqual(await counts(), [2, 2]);
+  for (const id of [3, 4, 5, 999]) {
+    assert.equal((await call("manager/mail/read", { messages: [ref, { key: "ellis", id }] })).status, 404);
+  }
+  assert.deepEqual(await mail(), first, "failed writes roll back and fetching does not mark read");
+  assert.deepEqual(await (await call("manager/mail/read", receipt, other.secret)).json(), { ok: true });
+  assert.deepEqual((await mail()).messages.map(m => m.read), [false, true, false, true]);
+  assert.equal((await call("manager/mail/read", receipt)).status, 200, "receipts are idempotent");
+  assert.deepEqual(await counts(), [1, 1]);
+  store.deleteToken(other.token.id);
+  assert.equal((await call("manager/mail/read", receipt, other.secret)).status, 401);
+  team.profiles[0]!.permissions!.messages = "agents";
+  save();
+  assert.deepEqual((await mail()).messages.map(m => m.key), ["lee", "lee"]);
+  assert.deepEqual(await counts(), [1]);
+  assert.equal((await call("manager/mail/read", receipt)).status, 403);
+  assert.equal(existsSync(calls), false, "mail never launches Pi");
+});
+
+test("discuss only an explicitly selected inbound message with the Chief of Staff", async t => {
+  const { store, manager, call, save, team } = await fixture(t);
+  const denied = appendChannel(store, "lee", "user", "Never forward this.", 1);
+  const id = appendChannel(store, "ellis", "notification", "Agent context [split]", 2);
+  const from = { key: "ellis", id };
+  const message = "What do you think?";
+  assert.equal((await call("manager/messages", { message, from: { key: "lee", id: denied } })).status, 404);
+  assert.equal((await call("channels/lee/messages", { message, from })).status, 400);
+  assert.equal((await call("manager/messages", { message, from, turn: "other" })).status, 400);
+  assert.equal((await call("manager/messages", { message, from })).status, 200);
+  while (manager.busyForUpdate()) await once(manager, "change");
+  assert.match(manager.history().messages[0]!.text, /Agent context/);
+  assert.equal(manager.history().messages[1]!.text, "Split notification");
+  team.profiles[0]!.permissions!.messages = "agents";
+  save();
+  assert.equal((await call("manager/messages", { message, from })).status, 403);
+});
+
+test("owner mail pages use a stable cross-channel cursor and validate requests", async t => {
+  const { call, store } = await fixture(t);
+  for (let i = 1; i <= 33; i++) appendChannel(store, i % 2 ? "ellis" : "lee", "assistant", `Note ${i}`, 1);
+  const first = await (await call("manager/mail")).json() as AgentMailPage;
+  assert.equal(first.messages.length, 30);
+  assert.equal(first.messages[0]?.text, "Note 33");
+  assert.equal(first.messages.at(-1)?.text, "Note 4");
+  assert.ok(first.hasEarlier && first.nextBefore);
+  appendChannel(store, "lee", "notice", "New", 2);
+  const second = await (await call(`manager/mail?before=${first.nextBefore}&limit=2`)).json() as AgentMailPage;
+  assert.deepEqual(second.messages.map(m => m.text), ["Note 3", "Note 2"]);
+  const last = await (await call(`manager/mail?before=${second.nextBefore}&limit=300`)).json() as AgentMailPage;
+  assert.deepEqual(last.messages.map(m => m.text), ["Note 1"]);
+  assert.equal(last.hasEarlier, false);
+  assert.equal(last.nextBefore, undefined);
+  for (const query of ["limit=0", "limit=301", "limit=1.5", "before=-1", "before=no", "before=9007199254740992"]) {
+    assert.equal((await call(`manager/mail?${query}`)).status, 400);
+  }
+  const ref = { key: "lee", id: 1 };
+  for (const messages of [null, [], [null], [ref, {}], [ref, { ...ref, id: "2" }], [{ ...ref, id: 0 }],
+    [{ ...ref, key: "" }], [{ ...ref, all: true }], Array(301).fill(ref)]) {
+    assert.equal((await call("manager/mail/read", { messages })).status, 400);
+  }
+});
+
+test("owner read migration baselines old history only once", t => {
+  const { root, cleanup } = setup();
+  t.after(cleanup);
+  const file = path.join(root, "legacy.db");
+  const legacy = new DatabaseSync(file);
+  legacy.exec(`CREATE TABLE agent_messages(profile TEXT, id INTEGER, role TEXT, text TEXT, at INTEGER, scope TEXT, PRIMARY KEY(profile, id));
+    INSERT INTO agent_messages VALUES ('ellis', 1, 'assistant', 'Old', 1, NULL)`);
+  legacy.close();
+  const upgraded = new Store(file);
+  appendChannel(upgraded, "ellis", "notice", "New", 2);
+  upgraded.close();
+  const reopened = new Store(file);
+  assert.deepEqual(reopened.db.prepare("SELECT owner_read FROM agent_messages ORDER BY id").all().map(r => r.owner_read), [1, 0]);
+  reopened.close();
+});
+
 test("owner channels stream independent Pi sessions, questions, notification history and revocation", async t => {
   const { manager, issue, team, call, calls, stateDir, options } = await fixture(t);
   const first = manager.channels.get("ellis");
@@ -260,6 +367,14 @@ test("owner channels stream independent Pi sessions, questions, notification his
   assert.equal(databaseBusy(stateDir), true);
   assert.equal(manager.state().live, null);
   assert.deepEqual(manager.channels.list().map(c => c.waiting), [true, true]);
+  const summary = async () => (await (await call("channels")).json() as AgentChannel[])[0]!;
+  assert.equal((await summary()).unread, 1);
+  assert.equal((await call("manager/mail/read", { messages: [{ key: "ellis", id: 1 }] })).status, 200);
+  const pending = await summary();
+  assert.equal(pending.unread, 0);
+  assert.equal(pending.waiting, true);
+  assert.equal(pending.question, "Start the two runs?");
+  assert.doesNotMatch(JSON.stringify(pending), /#31|#35/);
   const { id: turn, question } = first.state().live!;
   const answer = { turn, id: question!.id, confirmed: false };
   assert.equal((await call("channels/lee/answer", answer)).status, 409);
@@ -267,6 +382,9 @@ test("owner channels stream independent Pi sessions, questions, notification his
   assert.equal((await call("channels/ellis/answer", answer)).status, 200);
   while (first.busy) await once(first, "change");
   assert.equal(first.history().messages.at(-1)?.text, "Declined.");
+  assert.equal((await summary()).question, undefined);
+  assert.equal((await summary()).unread, 1);
+  assert.doesNotMatch(JSON.stringify(await (await call("manager/mail")).json()), /#31|#35/);
   assert.equal(second.waiting, true);
   const sam = issue("sam");
   assert.equal((await sam.api("agent/messages", { to: "ellis", message: "Question" })).status, 200);

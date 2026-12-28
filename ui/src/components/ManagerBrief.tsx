@@ -38,7 +38,7 @@ export function ManagerBrief({ inbox }: { inbox: InboxContext }) {
   const active = work?.filter(entry => entry.queue === "In progress");
   const goals = outcomes.data?.filter(o => o.status === "open");
   const error = inbox.work?.error ?? inbox.error ?? jobs.error;
-  return <aside aria-label="Work summary" className="min-h-0 space-y-6 overflow-y-auto border-l border-steel/40 pr-1 pl-6 xl:pl-8">
+  return <aside aria-label="Work summary" className="min-h-0 space-y-6 overflow-y-auto pt-2 pr-1">
     <section>
       <Heading to="/inbox">Needs your attention</Heading>
       {error ? <ErrorNote error={error} /> : !waiting ? <Skeleton rows={2} /> : !waiting.length

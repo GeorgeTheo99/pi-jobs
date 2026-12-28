@@ -284,7 +284,7 @@ test("shared waiting and pending-release predicates re-export identically and ag
   const mgrWaitingItems = new Set([...mgrMarks.entries()].filter(([, m]) => isWaitingState(m.state)).map(([id]) => id));
   assert.deepEqual(mgrPendingItems, expectedPendingItemIds);
   assert.deepEqual(mgrWaitingItems, expectedWaitingItemIds);
-  assert.match(mgr.brief, new RegExp(`${expectedWaitingItemIds.size} waiting .*, ${expectedPendingItemIds.size} pending release\\(s\\)`));
+  assert.match(mgr.brief, new RegExp(`${expectedWaitingItemIds.size} waiting .*, ${expectedPendingItemIds.size} pending releases`));
 });
 
 test("characterizes intentional differences between SQL store.pendingReleases and item/Manager views", async (t) => {
@@ -545,7 +545,7 @@ test("restart preserves waiting approvals, interrupted proposals/releases, pendi
   assert.equal(isPendingRelease(byItem.get(survivingPartialWork.itemId)!), true);
 
   const postRestartMgr = managerInbox(reopened, null);
-  assert.match(postRestartMgr.brief, /4 waiting \(1 failed, 3 approval; 1 with Pi\), 1 pending release\(s\)/);
+  assert.match(postRestartMgr.brief, /4 waiting \(1 failed, 3 approval; 1 with Pi\), 1 pending release\b/);
 
   // Existing scheduled command jobs still run unchanged without waking Manager.
   const firedCmd = runner.fireSchedule(reopened.getJob(commandJob.id)!, false);

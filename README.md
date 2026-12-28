@@ -533,7 +533,7 @@ deployment or verification didn't finish.
 ### Chief of Staff
 
 Open **Chief of Staff** (`/`) and ask “Which failures are related?” or “What's ready to release?”
-The same conversation follows you across devices. On wide screens, the work summary links
+The same conversation follows you across devices. On wide screens, **Work** links
 to waiting items, open outcomes and recent work in progress. **Ask Chief of Staff** in Factory or
 Outcomes adds a question to your draft without sending it or answering any pending confirmation.
 Pi streams its reply and current activity. Choose an option or type your own answer.
@@ -555,10 +555,21 @@ session without changing job defaults. Existing Inbox chats and **Open in Pi** h
 separate. No tmux window is needed. Change the name in **Agents → Chief of Staff → Edit**.
 The home conversation and its history stay the same. The stable peer key is `@manager`.
 
-**Inbox reviews** are **On demand** by default. Chat, job schedules and watches work without
-the heartbeat. Choose **Inbox reviews → Start heartbeat** for **Automatic** reviews. Pi reviews
+**Agent messages** on the Chief of Staff page brings incoming messages, reports and waiting
+questions together. On wide screens, read them beside your conversation or switch to **Work**.
+On smaller screens, switch between **Conversation** and **Agent messages**. **Reply** opens
+the sender’s conversation. **Ask Chief of Staff** attaches just that message to your draft.
+Nothing is shared until you send it. A pending question can only be answered in its own chat.
+
+The Chief of Staff badge includes agent messages and flags outstanding questions. Read state
+for agent messages is shared across your devices: mark messages read in the feed, or view
+them directly in their conversation. Existing history starts read on upgrade. The feed doesn't
+include your outgoing messages, approvals or private peer mail. **Inbox** is still the work queue.
+
+**Check-ins** are **On demand** by default. Chat, job schedules and watches work without
+them. Choose **On demand → Start check-ins** for **Automatic** reviews. Pi reviews
 the Inbox on first use and the server keeps watching even with every browser closed.
-**Pause heartbeat** returns to on-demand reviews without stopping jobs or the conversation.
+**Pause check-ins** returns to on-demand reviews without stopping jobs or the conversation.
 
 - Every five minutes, local code checks the Inbox for changed decisions, failures, handoffs,
   pending releases, findings and broken watches. A quiet check with no work due makes **no model call**.
@@ -572,7 +583,7 @@ the Inbox on first use and the server keeps watching even with every browser clo
   Use a provider that respects Pi's tool selection. An Antigravity session can be used
   interactively but not for unattended reviews because it runs its own tools.
 
-**Autonomous work is a separate opt-in.** With the heartbeat on, select **Inbox reviews →
+**Autonomous work is a separate opt-in.** With check-ins on, select **Automatic →
 Start work and recover failures**. This covers existing and new items on enabled agent jobs.
 It can use additional model calls without a daily quota. Pausing the heartbeat also turns
 autonomy off. Stop already running work from its run page.
@@ -901,7 +912,7 @@ get no new access on upgrade. The form suggests **Me only** for a new profile.
 | Neither | No | No |
 
 - **Agents** shows chat activity, pending questions, last results and next scheduled runs.
-  Its navigation badge collects unread messages and questions. Each conversation uses a separate, continuing Pi session with its profile's launcher.
+  Each conversation uses a separate, continuing Pi session with its profile's launcher.
   Assigned agents post a personal note or an excerpt of their final report with a run link.
   Empty conversations can start with the latest matching result from the past day. Automatic
   report excerpts are for you, not inputs to the general chat or another agent.
@@ -991,7 +1002,10 @@ server or the relevant settings change. The API is `GET /api/team`, `POST /api/t
 `{config, base?, revision?}` (omit `revision` to preview; `base` is the GET revision), and
 `POST /api/team/open` with `{profile, topic, product?}`. `GET /api/channels` lists your enabled
 agent conversations. Each `/api/channels/<key>` supports the same history, stream, messages, answer
-and cancel routes as Manager, without Manager settings. The `/api/agent` endpoints require a
+and cancel routes as the Chief of Staff, without its settings. Personal tokens can use
+`GET /api/manager/mail` (optional `before` cursor and `limit`), `POST /api/manager/mail/read`
+with `messages: [{ key, id }]`, or include a single `from: { key, id }` in a new
+`POST /api/manager/messages` turn to discuss an incoming message. The `/api/agent` endpoints require a
 live agent credential; personal tokens cannot select a sender by name.
 
 ## Agents

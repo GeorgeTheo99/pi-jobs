@@ -1,6 +1,6 @@
 import type { JobDefinition, JobOperation } from "../../../src/job-file";
 import type { ManagerAnswer, ManagerFrame } from "../../../src/manager-types";
-import type { AgentChannel, ProfileRef, SessionProfile, TeamConfig, TeamPreview, TeamView } from "../../../shared/team";
+import type { AgentChannel, AgentMailPage, ProfileRef, SessionProfile, TeamConfig, TeamPreview, TeamView } from "../../../shared/team";
 import type { FlowReport, JobFlow } from "../../../shared/job-flow";
 import type { Outcome, OutcomeChange, OutcomeDraft } from "../../../shared/outcomes";
 import type { FactoryMap } from "../../../shared/factory";
@@ -818,6 +818,9 @@ export const api = {
   /** Checks a token without storing it. */
   session: (token?: string) => request<{ token: ApiToken }>("GET", "/api/session", undefined, token ?? tokenStore.get()),
   ...conversation("/api/manager"),
+  mail: (before?: number) => request<AgentMailPage>("GET", "/api/manager/mail" + (before ? `?before=${before}` : "")),
+  readMail: (messages: { key: string; id: number }[]) => request("POST", "/api/manager/mail/read", { messages }),
+  discussMail: (message: string, from: { key: string; id: number }) => request("POST", "/api/manager/messages", { message, from }),
   channels: () => request<AgentChannel[]>("GET", "/api/channels"),
   channel: (key: string) => conversation(`/api/channels/${encodeURIComponent(key)}`),
   managerAttention: () => request<ManagerAttention>("GET", "/api/manager/attention"),

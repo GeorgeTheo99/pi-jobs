@@ -1,6 +1,6 @@
 import { useId, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { DEFAULT_MANAGER_NAME } from "../../../shared/team";
+import { DEFAULT_MANAGER_NAME, type AgentChannel } from "../../../shared/team";
 import { api } from "@/lib/api";
 import { repoName } from "@/lib/format";
 import { usePoll } from "@/lib/usePoll";
@@ -14,7 +14,7 @@ const shortcuts = ([
   ["Settings", "/settings"],
 ] as const).map(([label, path]) => ({ label, path, detail: "" }));
 
-export function CommandPalette({ managerName, onClose }: { managerName: string; onClose: () => void }) {
+export function CommandPalette({ managerName, channels = [], onClose }: { managerName: string; channels?: AgentChannel[]; onClose: () => void }) {
   const { data, error } = usePoll(api.jobs, null);
   const outcomes = usePoll(api.outcomes, null);
   const navigate = useNavigate();
@@ -23,7 +23,10 @@ export function CommandPalette({ managerName, onClose }: { managerName: string; 
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
   const home = { label: managerName, path: "/", detail: managerName === DEFAULT_MANAGER_NAME ? "Home" : `Home · ${DEFAULT_MANAGER_NAME}` };
-  const results = [home, ...shortcuts, ...(outcomes.data ?? []).map(({ id, goal, status }) => ({
+  const conversations = channels.map(c => ({ label: c.name, path: `/channels/${c.key}`,
+    detail: c.waiting ? "Needs an answer" : c.unread ? `${c.unread} unread` : "Agent" }));
+  const results = [home, ...(channels.length ? [{ label: "Agent messages", path: "/?view=messages", detail: managerName }] : []),
+    ...shortcuts, ...conversations, ...(outcomes.data ?? []).map(({ id, goal, status }) => ({
     label: goal, path: `/outcomes?id=${id}`, detail: `Outcome #${id} · ${status === "verified" ? "owner verified" : status}`,
   })), ...(data ?? []).map((job) => ({
     label: job.name, path: `/jobs/${job.id}`, detail: `#${job.id} · ${repoName(job.repoPath)}${job.archived ? " · Archived" : ""}`,

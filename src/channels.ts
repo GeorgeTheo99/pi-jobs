@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { ownerChannel, type AgentChannel, type Profile } from "../shared/team.ts";
+import { ownerChannel, type AgentChannel, type AgentMail, type AgentMailPage, type Profile } from "../shared/team.ts";
 import { actorFor, agentBrief, appendChannel, epoch, mailboxScope, type AgentActor } from "./agent-access.ts";
 import { agentCommand, supportsSessions } from "./agents.ts";
 import { HttpError } from "./http.ts";
@@ -12,6 +12,7 @@ import type { Run, Store } from "./store.ts";
 import { executionScope, profileBrief, profileRef, registry } from "./team.ts";
 
 export const MESSAGE_PAGE = 30;
+const INCOMING = "role IN ('assistant', 'notification', 'report', 'notice')";
 interface Options { store: Store; stateDir: string; serverOrigin: string; env?: NodeJS.ProcessEnv }
 interface Binding { sessionId: string; scope: string; interrupted: boolean; lastNote: number }
 
@@ -62,6 +63,10 @@ export class Channel extends EventEmitter<{ change: []; close: [] }> {
       WHERE profile = ? AND id > ? ORDER BY id LIMIT ?`).all(this.#key, cursor, MESSAGE_PAGE) as unknown as ManagerMessage[];
   }
   get waiting() { return !!this.#active?.turn.live.question; }
+  get questionTitle() {
+    const title = this.#active?.turn.live.question?.title;
+    return sanitizeText(title?.split(/[\r\n]/, 1)[0]) || undefined;
+  }
   get busy() { return !!this.#active; }
 
   authenticate(secret: string) {
@@ -218,12 +223,48 @@ export class AgentChannels {
     if (!session) this.#sessions.set(key, session = new Channel(this.#options, key));
     return session;
   }
+  #ownerProfiles() {
+    return registry(this.#options.store.db).config.profiles.filter(p => ownerChannel(p.permissions?.messages ?? "none"));
+  }
   list(): AgentChannel[] {
     const { db } = this.#options.store;
-    const latest = new Map(db.prepare("SELECT profile, max(id) AS latest FROM agent_messages GROUP BY profile").all()
-      .map(r => [String(r.profile), Number(r.latest)]));
-    return registry(db).config.profiles.filter(p => ownerChannel(p.permissions?.messages ?? "none")).map(({ key, name }) =>
-      ({ key, name, latest: latest.get(key) ?? 0, waiting: this.#sessions.get(key)?.waiting ?? false, busy: this.#sessions.get(key)?.busy ?? false }));
+    const latest = db.prepare("SELECT coalesce(max(id), 0) AS id FROM agent_messages WHERE profile = ?");
+    const unread = db.prepare(`SELECT count(*) AS n FROM agent_messages WHERE profile = ? AND owner_read = 0 AND ${INCOMING}`);
+    return this.#ownerProfiles().map(({ key, name }) => {
+      const session = this.#sessions.get(key);
+      return { key, name, latest: Number(latest.get(key)!.id), unread: Number(unread.get(key)!.n),
+        waiting: session?.waiting ?? false, question: session?.questionTitle, busy: session?.busy ?? false };
+    });
+  }
+  mail(limit = MESSAGE_PAGE, before = Number.MAX_SAFE_INTEGER): AgentMailPage {
+    const names = new Map(this.#ownerProfiles().map(p => [p.key, p.name]));
+    if (!names.size) return { messages: [], hasEarlier: false };
+    // IDs are per channel. Walk the global rowid backwards instead of sorting every profile's history.
+    const rows = this.#options.store.db.prepare(`SELECT rowid AS cursor, profile AS key, id, at, text, role, owner_read
+      FROM agent_messages NOT INDEXED WHERE rowid < ? AND ${INCOMING} AND profile IN (SELECT value FROM json_each(?))
+      ORDER BY rowid DESC LIMIT ?`).all(before, JSON.stringify([...names.keys()]), limit + 1);
+    const messages = rows.slice(0, limit).map(row => ({ key: String(row.key), name: names.get(String(row.key))!,
+      id: Number(row.id), at: Number(row.at), text: String(row.text), role: row.role as AgentMail["role"], read: !!row.owner_read }));
+    const hasEarlier = rows.length > limit;
+    return { messages, hasEarlier, ...(hasEarlier && { nextBefore: Number(rows[limit - 1]!.cursor) }) };
+  }
+  sharedMessage(key: string, id: number) {
+    const agent = this.#ownerProfiles().find(p => p.key === key);
+    if (!agent) throw new HttpError(403, "This conversation is no longer available.");
+    const row = this.#options.store.db.prepare(`SELECT text FROM agent_messages WHERE profile=? AND id=? AND ${INCOMING}`).get(key, id);
+    if (!row) throw new HttpError(404, "This message is no longer available.");
+    return { name: agent.name, text: sanitizeText(String(row.text), 8000) };
+  }
+  readMail(messages: Pick<AgentMail, "key" | "id">[]) {
+    const { store } = this.#options;
+    store.transaction(() => {
+      const enabled = new Set(this.#ownerProfiles().map(p => p.key));
+      const mark = store.db.prepare(`UPDATE agent_messages SET owner_read = 1 WHERE profile = ? AND id = ? AND ${INCOMING}`);
+      for (const { key, id } of messages) {
+        if (!enabled.has(key)) throw new HttpError(403, "Messages with this agent are off or the agent is unavailable.");
+        if (!mark.run(key, id).changes) throw new HttpError(404, "Incoming message not found.");
+      }
+    });
   }
   notify(key: string) { this.#sessions.get(key)?.emit("change"); }
   reconcile() {

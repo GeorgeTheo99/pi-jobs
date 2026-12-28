@@ -37,7 +37,7 @@ export async function readFrames(res: Response, onFrame: (frame: ManagerFrame) =
 }
 
 /** The conversation mounts fresh for each profile key, including its draft and pending question. */
-export function useManager(key?: string) {
+export function useManager(key?: string, reading = true) {
   const client = useMemo(() => key ? api.channel(key) : api, [key]);
   const [data, setData] = useState<ManagerFrame | null>(null);
   const [offline, setOffline] = useState(false);
@@ -92,11 +92,12 @@ export function useManager(key?: string) {
 
   const latest = data?.messages.at(-1)?.id;
   useEffect(() => {
+    if (!reading) return;
     const seen = () => { if (latest && !document.hidden) window.localStorage?.setItem?.(seenKey(key), String(latest)); };
     seen();
     document.addEventListener("visibilitychange", seen);
     return () => document.removeEventListener("visibilitychange", seen);
-  }, [key, latest]);
+  }, [key, latest, reading]);
 
   const loadEarlier = useCallback(async (before: number) => {
     const page = await client.manager(before);

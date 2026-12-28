@@ -77,11 +77,12 @@ afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); resetCha
 test("wide and phone navigation summarize agent messages; names open separate conversations and drafts", async () => {
   const server = serve();
   setChatDraft("job-manager", "Manager draft");
-  const nav = await screen.findAllByRole("link", { name: /Agents.*needs an answer/ });
-  expect(nav.map(link => link.getAttribute("href"))).toEqual(["/team", "/team"]);
-  expect(screen.getAllByRole("link", { name: /Avery.*New message/ }).map(link => link.getAttribute("href"))).toEqual(["/", "/"]);
+  await screen.findAllByRole("link", { name: /Avery.*needs an answer/ });
+  const nav = await screen.findAllByRole("link", { name: "Agents" });
+  expect(nav.map(link => link.getAttribute("href"))).toEqual(["/team"]);
+  expect(screen.getAllByRole("link", { name: /Avery.*needs an answer/ }).map(link => link.getAttribute("href"))).toEqual(["/", "/"]);
   expect(screen.queryByRole("link", { name: /Ellis|Sasha|Editorial review/ })).toBeNull();
-  fireEvent.click(nav[1]);
+  fireEvent.click(nav[0]);
   const main = within(screen.getByRole("main"));
   const ellis = await main.findByRole("link", { name: /Ellis New message/ });
   expect(main.getByRole("link", { name: "Sasha Working in chat" })).toBeTruthy();
@@ -128,11 +129,11 @@ test("Agents refreshes unread and chat activity independently of Manager", async
   const channels = sampleChannels.slice(0, 2).map(channel => ({ ...channel }));
   const server = serve("/team", channels);
   await act(async () => {});
-  expect(screen.getAllByRole("link", { name: /Agents.*New message/ })).toHaveLength(2);
+  expect(screen.getAllByRole("link", { name: /Avery.*1\s*unread agent message/ })).toHaveLength(2);
   server.seen.set(seenKey("ellis"), "12");
   channels[1].busy = false;
   await act(async () => vi.advanceTimersByTimeAsync(10_000));
-  expect(screen.getAllByRole("link", { name: "Agents" })).toHaveLength(2);
+  expect(screen.queryByRole("link", { name: /Avery.*unread agent/ })).toBeNull();
   expect(screen.getByRole("link", { name: "Sasha" })).toBeTruthy();
   expect(server.requests.filter(path => path === "GET /api/channels")).toHaveLength(2);
 });

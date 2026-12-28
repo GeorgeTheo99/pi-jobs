@@ -279,6 +279,7 @@ export function TeamPage() {
   const config = team.data?.config;
   return <>
     <PageHeader title="Agents" actions={!edit && config && <>
+      {!!activity?.channels.length && <Link to="/?view=messages" className="btn btn-pi">Agent messages</Link>}
       <Link to="/sessions" className="btn btn-ghost">Sessions</Link>
       <button className="btn btn-ghost" onClick={() => setEdit({ type: "file" })}>Import / export</button>
       <button className="btn btn-ghost" onClick={() => setEdit({ type: "product" })}>Add project</button>

@@ -650,6 +650,7 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ["runs", "profile_snapshot", "TEXT"],
   ["runs", "agent_decision", "TEXT"],
   ["handoffs", "profile_snapshot", "TEXT"],
+  ["agent_messages", "owner_read", "INTEGER NOT NULL DEFAULT 0"],
 ];
 
 type Row = Record<string, SQLInputValue>;
@@ -958,6 +959,8 @@ export class Store {
         if (!columns.some((c) => c.name === column)) {
           this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
           if (table === "chat_turns" && column === "session_id") addedTurnSessionId = true;
+          // Pre-upgrade reads were browser-local. Preserve history without an unread backlog.
+          if (table === "agent_messages" && column === "owner_read") this.db.exec("UPDATE agent_messages SET owner_read = 1");
         }
       }
       // Replace only the column: rebuilding handoffs would cascade-delete its reports.
@@ -983,6 +986,7 @@ export class Store {
     });
     // After the columns exist: databases from before items get item_id from ALTER TABLE above.
     this.db.exec(`
+      CREATE INDEX IF NOT EXISTS agent_unread ON agent_messages(profile, role) WHERE owner_read = 0;
       CREATE INDEX IF NOT EXISTS runs_by_item ON runs(item_id, id);
       CREATE INDEX IF NOT EXISTS watch_roots ON runs(id) WHERE trigger='watch' AND id=item_id;
       CREATE INDEX IF NOT EXISTS finding_occurrences ON workspace_finding_history(job_id, key, run_id) WHERE event='found';

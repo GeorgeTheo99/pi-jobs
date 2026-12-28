@@ -21,6 +21,11 @@ const REVIEW = 60 * 60_000;
 export const MANAGER_PAGE = MESSAGE_PAGE;
 const INTERRUPTED = "Pi was interrupted by a server restart. Check the result before continuing.";
 
+// Keep quoted headlines and job names literal inside server-authored Markdown links.
+function plain(text: string) {
+  return text.replace(/[\\[\]*_`<>]/g, "\\$&");
+}
+
 interface Saved extends Omit<ManagerState, "defaultAgent" | "live"> {
   sessionId: string;
   snapshot: Record<string, string> | null;
@@ -179,9 +184,14 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
       if (["queued", "running"].includes(result.status)) return true;
       const title = sanitizeText(this.#store.getJob(result.jobId)?.name, 80);
       const detail = sanitizeText(result.structuredResult?.headline ?? result.error ?? result.summary, 320);
-      const release = result.mode === "change" && result.status === "succeeded" && result.commits
-        ? " The branch is ready for your review. Nothing was released." : "";
-      this.#append("review", `${title}: [run #${result.id}](/runs/${result.id}) ${result.status.replace("_", " ")}. ${detail}${release}`);
+      const link = `[${plain(title) || "View details"}](/runs/${result.id})`;
+      const sentence = result.status === "failed" ? `${link} ran into a problem.`
+        : result.status === "timed_out" ? `${link} ran out of time.`
+        : result.status === "canceled" ? `${link} was canceled.`
+        : result.mode === "change" && result.commits ? `The [changes for ${plain(title)}](/runs/${result.id}) are ready for you to review before release.`
+        : `[See ${plain(title)}](/runs/${result.id})`;
+      const success = result.status === "succeeded";
+      this.#append("review", (success ? [plain(detail), sentence] : [sentence, plain(detail)]).filter(Boolean).join("\n\n"));
       return false;
     });
     this.#save();
@@ -190,7 +200,7 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
 
   #queued(id: number, name: string, description: string) {
     (this.#saved.pending ??= []).push(id);
-    this.#append("review", `${sanitizeText(name, 80)}: ${description} [Run #${id}](/runs/${id})`);
+    this.#append("review", `${description}\n\n[${plain(sanitizeText(name, 80))}](/runs/${id})`);
     this.#save();
     this.emit("change");
   }
@@ -213,7 +223,7 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
         "Chief of Staff investigation. Diagnose the failure and check for partial effects. Recommend the smallest safe fix and how to verify it. Do not retry or change anything.", "ask");
       if (!next) continue;
       this.#store.updateRun(next.id, { requestedBy: "Chief of Staff" });
-      this.#queued(next.id, task.job.name, `I requested a read-only ${proposal ? "proposal" : "investigation"} for item #${task.work.itemId}.`);
+      this.#queued(next.id, task.job.name, proposal ? "I’ve asked for a plan before we make any changes." : "I’ve asked the team to find out what went wrong before we try again.");
       return;
     }
     return ready;
@@ -228,15 +238,16 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
     const { proceed, reason } = readDecision(text, plan);
     if (!proceed) {
       (state.held ??= []).push(plan.last.id);
-      this.#append("review", `${sanitizeText(plan.job.name)}: I left this for you. ${reason} [Review plan #${plan.last.id}](/runs/${plan.last.id})`);
+      this.#append("review", `${plain(reason)}\n\n[Review the plan for ${plain(sanitizeText(plan.job.name))}](/runs/${plan.last.id})`);
       return;
     }
     const next = plan.kind === "implement"
       ? runner.approve(plan.work.id, "Chief of Staff", null, undefined, plan.decision)
       : runner.recover(plan.work, plan.decision);
     if (!next) return;
-    const branch = plan.job.pushBranch ? " The job can push its review branch." : "";
-    this.#queued(next.id, plan.job.name, `I queued ${plan.kind === "recover" ? "a recovery" : "implementation"}. ${reason}${branch} Release stays with you.`);
+    const branch = plan.job.pushBranch ? " The team can push a review branch." : "";
+    const action = plan.kind === "recover" ? "I’ve asked the team to fix it and check the result." : "I’ve given the team the go-ahead.";
+    this.#queued(next.id, plan.job.name, `${plain(reason)} ${action}${branch}`);
   }
 
   /** Called from the server, including when all browsers are closed. No process or model for a quiet tick.
@@ -280,7 +291,7 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
     return { active, question: active.live.question };
   }
 
-  async send(message: string, instead?: { turn: unknown; id: unknown }, owner: number | null = null) {
+  async send(message: string, instead?: { turn: unknown; id: unknown }, owner: number | null = null, from?: { key: string; id: number }) {
     // Typed changes of direction are never converted to yes. Retire the old prompt before starting
     // the new one, and let the owner's message preempt a tool-free background review.
     if (this.#active && !instead) this.#idle();
@@ -294,7 +305,8 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
       await this.#reviewing;
     }
     this.#idle();
-    this.#startInteractive(message, brief, owner);
+    if (from && (!owner || !this.#store.listTokens().some(t => t.id === owner))) throw new HttpError(403, "Sign in again.");
+    this.#startInteractive(message, brief, owner, from && this.channels.sharedMessage(from.key, from.id));
   }
 
   answer(turn: unknown, id: unknown, answer: ManagerAnswer) {
@@ -366,7 +378,7 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
     this.emit("change");
   }
 
-  #startInteractive(message: string, brief: string, owner: number | null) {
+  #startInteractive(message: string, brief: string, owner: number | null, shared?: { name: string; text: string }) {
     const state = this.#saved;
     const launcher = this.#launcher();
     const peerEpoch = epoch(this.#store, MANAGER);
@@ -380,9 +392,9 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
     this.#peerActor = { source: "manager", profile: MANAGER, product: null, session: randomUUID(), epoch: peerEpoch };
     const peerBrief = agentBrief(this.#store, this.#peerActor);
     const role = `Your display name is ${JSON.stringify(this.state().name)}. You are Chief of Staff. Autonomous implementation is ${state.autonomous ? "on" : "off"}. Releases require the owner.\n\n`;
-    const request = role + peerBrief + managerPrompt(brief, message, this.#now(), notes.length ? JSON.stringify(notes.reverse()) : "");
+    const request = role + peerBrief + managerPrompt(brief, message, this.#now(), notes.length ? JSON.stringify(notes.reverse()) : "", shared);
     this.#store.transaction(() => {
-      this.#append("user", message);
+      this.#append("user", shared ? `About ${shared.name}’s message: “${sanitizeText(shared.text, 120)}”\n\n${message}` : message);
       state.interrupted = "user";
       this.#save();
     });

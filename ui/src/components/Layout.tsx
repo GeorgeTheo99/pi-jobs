@@ -23,7 +23,7 @@ const operations = [
   { to: "/sessions", label: "Sessions", icon: Terminal },
 ];
 const settings = { to: "/settings", label: "Settings", icon: Settings };
-const more = [...operations, settings];
+const more = [agents, ...operations, settings];
 
 function Brand() {
   return <Link to="/" aria-label="pi-jobs home" className="inline-flex items-center gap-2.5 rounded-md">
@@ -32,8 +32,9 @@ function Brand() {
   </Link>;
 }
 
-function signal({ latest, waiting, key }: { latest: number; waiting: boolean; key?: string }) {
+function signal({ latest, waiting, key, unread }: { latest: number; waiting: boolean; key?: string; unread?: number }) {
   if (waiting) return "question";
+  if (unread !== undefined) return unread > 0 ? "new" : null;
   return latest > Number(window.localStorage?.getItem?.(seenKey(key)) ?? 0) ? "new" : null;
 }
 
@@ -58,7 +59,10 @@ function useWaiting(showWork: boolean) {
   return { count, findings: { ...findings, work: showWork ? { data, error } : null } };
 }
 
-export type InboxContext = ReturnType<typeof useWaiting>["findings"];
+export type InboxContext = ReturnType<typeof useWaiting>["findings"] & {
+  channels?: AgentChannel[];
+  channelError?: Error | null;
+};
 export type TeamContext = {
   work: InboxContext["work"];
   channels: (AgentChannel & { notice: ReturnType<typeof signal> })[];
@@ -86,8 +90,10 @@ export function Layout() {
   const channels = usePoll(api.channels, 10_000);
   useRefreshOnChange(channels.refresh);
   const activity: TeamContext["channels"] = (channels.data ?? []).map(channel => ({ ...channel, notice: signal(channel) }));
-  const agentsNotice = activity.some(c => c.waiting) ? "question" : activity.some(c => c.notice && c.key !== profileKey) ? "new" : null;
   const managerNotice = !home && attention.data ? signal(attention.data) : null;
+  const unread = activity.reduce((n, channel) => n + (channel.unread ?? Number(channel.notice === "new")), 0);
+  const questions = activity.some(c => c.waiting);
+  const communication = managerNotice === "question" || questions ? "question" : managerNotice;
   const teamContext: TeamContext = { work: findings.work, channels: activity, manager: attention.data, managerNotice, error: channels.error ?? attention.error };
 
   const [node, setNode] = useState<HTMLElement | null>(null);
@@ -140,8 +146,8 @@ export function Layout() {
         {tab && label === DEFAULT_MANAGER_NAME ? <>Chief<span className="sr-only"> of Staff</span></> : label}
       </span>}
       {count && <span className="nav-signal">{waiting}</span>}
-      {to === manager.to && <Signal notice={managerNotice} />}
-      {to === agents.to && <Signal notice={agentsNotice} />}
+      {to === manager.to && (communication === "question" || !unread ? <Signal notice={communication} /> :
+        <span className="nav-signal"><span aria-hidden>{unread}</span><span className="sr-only">{unread} unread agent {unread === 1 ? "message" : "messages"}</span></span>)}
     </Link>;
   }
   const feedbackAction = <button type="button" className="rail-link" onClick={() => { menu.current?.hidePopover?.(); setFeedback(true); }}>
@@ -158,9 +164,9 @@ export function Layout() {
           </button>
           <nav aria-label="Main" className="flex flex-1 flex-col gap-1">
             {navLink(manager)}
-            {navLink(agents)}
             {workspace.map(entry => navLink(entry))}
             <div className="mx-3 my-4 border-t border-steel/35" />
+            {navLink(agents)}
             {operations.map(entry => navLink(entry))}
             <div className="mt-auto pt-8">{navLink(settings)}</div>
             {feedbackAction}
@@ -170,12 +176,11 @@ export function Layout() {
 
       <header inert={over} className="flex shrink-0 flex-wrap items-center justify-between border-b border-steel/25 bg-abyss px-4 pt-[calc(4px+var(--safe-top))] pb-1 md:hidden">
         <Brand />
-        <div className="ml-auto mr-1">{navLink(agents)}</div>
         <button type="button" aria-label="Quick find" className="icon-btn -mr-2 size-11" onClick={() => setSearchOpen(true)}>
           <Search aria-hidden className="size-[19px]" />
         </button>
       </header>
-      {searchOpen && <CommandPalette managerName={manager.label} onClose={() => setSearchOpen(false)} />}
+      {searchOpen && <CommandPalette channels={activity} managerName={manager.label} onClose={() => setSearchOpen(false)} />}
       {feedback && <Feedback onClose={() => setFeedback(false)} />}
 
       <DockContext value={dock}>
@@ -183,7 +188,7 @@ export function Layout() {
           ? "min-h-0 max-w-[1480px] flex-1 pt-2 pb-[calc(70px+var(--safe-bottom))] md:pt-6 md:pb-6"
           : "max-w-[1344px] pt-5 pb-[calc(88px+var(--safe-bottom))] md:pt-7 md:pb-12"}`}>
           <ManagerName value={manager.label}>
-            <Outlet context={team ? teamContext : findings} />
+            <Outlet context={team ? teamContext : home ? { ...findings, channels: channels.data, channelError: channels.error } : findings} />
           </ManagerName>
         </main>
       </DockContext>

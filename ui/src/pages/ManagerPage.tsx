@@ -1,8 +1,8 @@
-import { Activity, ArrowDown, ArrowRight, ArrowUp, CircleHelp, FileCheck, LoaderCircle, Square } from "lucide-react";
+import { ArrowDown, ArrowRight, ArrowUp, CircleHelp, FileCheck, LoaderCircle, Square, X } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useLocation, useOutletContext, useParams, useSearchParams } from "react-router-dom";
 import type { ManagerAnswer, ManagerMessage, ManagerQuestion } from "../../../src/manager-types";
-import { DEFAULT_MANAGER_NAME } from "../../../shared/team";
+import { DEFAULT_MANAGER_NAME, type AgentMail } from "../../../shared/team";
 import { AgentSelect } from "@/components/AgentSelect";
 import { ManagerHeader } from "@/components/ManagerHeader";
 import { DecisionBody } from "@/components/DecisionBody";
@@ -10,6 +10,7 @@ import { decisionLabel } from "@/lib/decisionLabel";
 import { Markdown } from "@/components/Markdown";
 import { LegacyFactory } from "./WorkspacePage";
 import type { InboxContext } from "@/components/Layout";
+import { AgentMessages, Report } from "@/components/AgentMessages";
 import { ManagerBrief } from "@/components/ManagerBrief";
 import { FlowProposalPreview } from "@/components/flow/FlowProposalPreview";
 import { outcomeView, splitOutcomeProposal } from "@/lib/outcomeProposal";
@@ -24,25 +25,23 @@ const Message = memo(function Message({ message, name, profile }: { message: Man
   const { role, text, at } = message;
   const iso = new Date(at).toISOString();
   const owner = role === "user";
-  const sender = owner ? "You" : role === "review" ? "Inbox review" : role === "notification" ? "Notification" : name;
-  const report = role === "report" ? /^Run #(\d+) · /.exec(text) : null;
+  const sender = owner ? "You" : name;
   const split = text.indexOf("\n\n");
   const recorded = role === "decision" && split > 0 ? { title: text.slice(0, split), body: text.slice(split + 2) } : null;
   const outcome = !profile && role === "assistant" ? splitOutcomeProposal(text) : null;
   const proposal = !profile && role === "assistant" ? splitFlowProposal(text) : null;
-  if (role === "notice") return <p className="text-sm text-coral" role="status">{text}</p>;
+  if (role === "notice") return <p data-mail-id={profile ? message.id : undefined} className="text-sm text-coral" role="status">{text}</p>;
   return (
-    <article className={owner ? "ml-auto w-fit max-w-[90%] rounded-xl rounded-br-sm bg-channel/85 px-4 py-3"
-      : role === "review" ? "max-w-[72ch] border-y border-steel/40 py-3 text-bone/90" : "max-w-[72ch]"}>
+    <article data-mail-id={profile && !owner && role !== "decision" ? message.id : undefined} className={owner ? "ml-auto w-fit max-w-[90%] rounded-xl rounded-br-sm bg-channel/85 px-4 py-3"
+      : "max-w-[72ch]"}>
       <header className={`mb-1.5 flex items-center gap-2 text-xs text-fog ${owner ? "justify-end" : ""}`}>
-        {role === "review" && <Activity aria-hidden className="size-4" />}
-        {role === "assistant" && <img alt="" src={`${import.meta.env.BASE_URL}favicon.svg`} className="size-[18px]" />}
+        {!owner && !profile && <img alt="" src={`${import.meta.env.BASE_URL}favicon.svg`} className="size-[18px]" />}
         <strong className={owner ? "sr-only" : "truncate text-[13px] font-semibold text-bone"}>{sender}</strong>
-        <time className="shrink-0" dateTime={iso} title={dateTime(iso)}>{new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</time>
+        <time className="shrink-0" dateTime={iso} title={dateTime(iso)}>
+          {new Date(at).toLocaleString(undefined, { ...(new Date(at).toDateString() !== new Date().toDateString() && { month: "short", day: "numeric" }), hour: "numeric", minute: "2-digit" })}
+        </time>
       </header>
-      {report ? <p className="text-[15px] leading-relaxed whitespace-pre-wrap wrap-anywhere">
-        <Link className="font-medium text-amber underline" to={`/runs/${report[1]}`}>Run #{report[1]}</Link> · {text.slice(report[0].length)}
-      </p> : owner || role === "notification" ? <p className="text-[15px] leading-relaxed whitespace-pre-wrap wrap-anywhere">{text}</p>
+      {role === "report" ? <Report text={text} /> : owner || role === "notification" ? <p className="text-[15px] leading-relaxed whitespace-pre-wrap wrap-anywhere">{text}</p>
         : recorded ? <><p className="mb-2 font-semibold">{recorded.title}</p><DecisionBody title={recorded.title} message={recorded.body} /></>
         : <Markdown text={outcome?.message ?? proposal?.message ?? text} />}
       {outcome && <div className="mt-4 space-y-2 rounded-lg border border-steel/60 bg-inkwell p-4 text-sm wrap-anywhere">
@@ -101,11 +100,18 @@ export function ManagerPage() {
 }
 
 function Conversation({ profileKey }: { profileKey?: string }) {
-  const { client, data, offline, unavailable, checkAccess, loadEarlier } = useManager(profileKey);
+  const inbox = useOutletContext<InboxContext>();
+  const [params, setParams] = useSearchParams();
+  const showWork = !profileKey && !!inbox?.work;
+  const channels = inbox?.channels ?? [];
+  const view = params.get("view");
+  const team = !profileKey && (!!channels.length || view === "messages");
+  const showMail = team && (view === "messages" || showWork && view !== "work");
+  const hideChat = showMail && !showWork;
+  const [quote, setQuote] = useState<AgentMail | null>(null);
+  const { client, data, offline, unavailable, checkAccess, loadEarlier } = useManager(profileKey, !hideChat);
   const profile = profileKey ? data?.channel?.name ?? profileKey : undefined;
   const name = profile ?? data?.name ?? DEFAULT_MANAGER_NAME;
-  const inbox = useOutletContext<InboxContext>();
-  const showWork = !profile && inbox?.work;
   const { state } = useLocation();
   const draftKey = profileKey ? `channel:${profileKey}` : "job-manager";
   const [draft, setDraft] = useState(() => getChatDraft(draftKey));
@@ -127,6 +133,34 @@ function Conversation({ profileKey }: { profileKey?: string }) {
   const working = live && !question && !live.review;
   const focusAfterDraft = useRef(!!state?.focusDraft);
   useEffect(() => {
+    if (quote && !hideChat && !question) editor.current?.focus();
+  }, [quote, hideChat, question]);
+  // A direct conversation counts only incoming messages actually brought into view.
+  // Background tabs, list previews and the shared feed never consume mail on load.
+  const seen = useRef(new Set<number>());
+  useEffect(() => {
+    const root = scroller.current;
+    if (!profileKey || !root || !messages?.length || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(entries => {
+      if (document.hidden) return;
+      const ids = entries.filter(e => e.isIntersecting).map(e => Number(e.target.getAttribute("data-mail-id")))
+        .filter(id => id > 0 && !seen.current.has(id));
+      if (!ids.length) return;
+      ids.forEach(id => seen.current.add(id));
+      void api.readMail(ids.map(id => ({ key: profileKey, id }))).catch(err => {
+        ids.forEach(id => seen.current.delete(id));
+        if (!checkAccess(err)) setError(err);
+      });
+    }, { root });
+    const watch = () => {
+      observer.disconnect();
+      if (!document.hidden) root.querySelectorAll("[data-mail-id]").forEach(node => observer.observe(node));
+    };
+    watch();
+    document.addEventListener("visibilitychange", watch);
+    return () => { observer.disconnect(); document.removeEventListener("visibilitychange", watch); };
+  }, [messages, profileKey, checkAccess]);
+  useEffect(() => {
     if (!data || question || !focusAfterDraft.current) return;
     focusAfterDraft.current = false;
     editor.current?.focus();
@@ -143,9 +177,9 @@ function Conversation({ profileKey }: { profileKey?: string }) {
       const decision = question?.method === "confirm" ? node.querySelector<HTMLElement>("#manager-question") : null;
       node.scrollTop = decision ? Math.max(0, decision.offsetTop - 24) : node.scrollHeight;
     }
-  }, [messages, live?.text, live?.activity, question?.id, question?.method]);
+  }, [messages, live?.text, live?.activity, question?.id, question?.method, hideChat]);
 
-  // The mobile channel tabs can arrive after the transcript. Keep the newest reply in view
+  // Channel activity can arrive after the transcript. Keep the newest reply in view
   // when the available height changes, unless the reader scrolled up or is reviewing a dialog.
   const hasConversation = !!messages?.length || !!live && !live.review;
   useLayoutEffect(() => {
@@ -156,7 +190,7 @@ function Conversation({ profileKey }: { profileKey?: string }) {
     });
     observer.observe(node);
     return () => observer.disconnect();
-  }, [hasConversation]);
+  }, [hasConversation, hideChat]);
 
   useEffect(() => {
     if (input && !question?.allowCustom) editor.current?.focus({ preventScroll: true });
@@ -196,7 +230,9 @@ function Conversation({ profileKey }: { profileKey?: string }) {
     if (decision !== null) return answer({ confirmed: decision });
     if (question?.options?.includes(value.trim())) return answer({ value: value.trim() });
     const instead = live && question ? { turn: live.id, id: question.id } : undefined;
-    void perform(() => client.tellManager(value.trim(), instead), () => {
+    void perform(() => quote && !instead ? api.discussMail(value.trim(), { key: quote.key, id: quote.id })
+      : client.tellManager(value.trim(), instead), () => {
+      if (!instead) setQuote(null);
       if (instead) setReply(null);
       else if (draft === value) updateDraft("");
       bottom();
@@ -205,16 +241,41 @@ function Conversation({ profileKey }: { profileKey?: string }) {
   }
   const submit = (event: FormEvent) => { event.preventDefault(); send(text); };
   const empty = !hasConversation;
+  const unread = channels.reduce((n, c) => n + (c.unread ?? 0), 0);
+  const waiting = channels.filter(c => c.waiting);
+  const tab = "min-h-11 cursor-pointer border-b-2 border-transparent px-1 text-sm font-medium text-fog hover:text-bone aria-pressed:border-amber aria-pressed:text-bone";
+  const switcher = team && <nav aria-label="Communication" className={`flex shrink-0 items-center gap-5 border-b border-steel/40 ${showWork ? "pb-3" : ""}`}>
+    {!showWork && <button className={tab} aria-pressed={!showMail} onClick={() => setParams({})}>Conversation{question && " •"}</button>}
+    <button className={tab} aria-pressed={showMail} onClick={() => setParams({ view: "messages" })}>
+      Agent messages{" "}{(unread > 0 || waiting.length > 0) && <span className="ml-2 font-semibold text-amber">
+        {waiting.length ? "!" : unread}<span className="sr-only">{waiting.length ? " Needs an answer" : " unread"}</span>
+      </span>}
+    </button>
+    {showWork && <button className={tab} aria-pressed={!showMail} onClick={() => setParams({ view: "work" })}>Work</button>}
+  </nav>;
+  const feed = showMail && <AgentMessages channels={channels} manager={name} blocked={!!question || busy} discuss={m => {
+    setQuote(m);
+    if (!showWork) setParams({});
+  }} />;
   const confirmation = question?.method === "confirm" ? typedConfirmation(text) : null;
 
   return (
-    <div className={showWork ? "grid h-full min-h-0 grid-cols-[minmax(0,1fr)_minmax(18rem,28%)] gap-9" : "h-full min-h-0"}>
+    <div className={showWork ? "grid h-full min-h-0 grid-cols-[minmax(0,1fr)_minmax(21rem,34%)] gap-8" : "h-full min-h-0"}>
       <div className="@container-size/manager mx-auto flex h-full min-h-0 w-full max-w-[52rem] flex-col">
       {profile ? <header className="shrink-0 border-b border-steel/40 pt-1 pb-2 sm:pb-3">
-        <Link to="/team" className="inline-block py-1 text-sm text-fog hover:text-amber">← Agents</Link>
+        <nav className="flex items-center justify-between text-sm text-fog">
+          <Link to="/?view=messages" className="py-2 hover:text-amber">← Agent messages</Link>
+          <Link to="/team" className="py-2 hover:text-amber">Agents</Link>
+        </nav>
         <h1 className="page-heading line-clamp-2 wrap-anywhere" title={profile}>{profile}</h1>
         {offline && <p role="alert" className="text-sm text-coral">Disconnected. Reconnecting…</p>}
       </header> : <ManagerHeader data={data} busy={busy} offline={offline} />}
+      {!profile && <ErrorNote error={inbox?.channelError ?? null} />}
+      {!showWork && switcher}
+      {!showMail && !!waiting.length && <Link to="/?view=messages" className="flex min-h-11 items-center text-sm text-amber wrap-anywhere">
+        {waiting.length === 1 ? `${waiting[0].name} needs an answer` : `${waiting.length} agents need an answer`} →
+      </Link>}
+      {hideChat ? feed : <>
       {!empty && <div ref={scroller} aria-label="Conversation" role="region" tabIndex={0}
         onScroll={event => {
           const node = event.currentTarget;
@@ -244,7 +305,7 @@ function Conversation({ profileKey }: { profileKey?: string }) {
       <div className={empty
         ? "my-auto min-h-0 w-full max-w-xl self-center overflow-y-auto overscroll-contain px-1 py-2"
         : "relative shrink-0 pt-2"}>
-        {empty && <>
+        {empty && !quote && <>
           {!profile && <h2 className="mb-2 text-2xl leading-tight font-semibold tracking-[-0.035em] sm:text-[32px]">What outcome are we aiming for?</h2>}
           <p className="mb-3 text-sm text-fog sm:mb-5">{profile ? "This agent can run commands and edit files on this server." : "This agent can manage jobs, run commands and edit files on this server."}</p>
         </>}
@@ -253,11 +314,18 @@ function Conversation({ profileKey }: { profileKey?: string }) {
         </button>}
         <ErrorNote error={error} />
         <form onSubmit={submit} className="manager-composer rounded-xl border border-steel/65 bg-inkwell px-3 pt-3 pb-2 transition-colors focus-within:border-amber/70 sm:px-4 sm:pb-3">
+          {quote && !question && <div className="mb-2 flex items-start gap-2 border-l-2 border-amber pl-2 text-sm">
+            <div className="min-w-0 flex-1 wrap-anywhere">
+              <strong>Share {quote.name}’s message with {name}</strong>
+              <p className="line-clamp-2 text-fog wrap-anywhere">{quote.text}</p>
+            </div>
+            <button type="button" className="icon-btn" aria-label="Remove message" onClick={() => setQuote(null)}><X aria-hidden className="size-4" /></button>
+          </div>}
           <textarea ref={editor} rows={1} maxLength={20000} value={text} readOnly={busy}
             onChange={e => replyId ? setReply({ id: replyId, text: e.target.value }) : updateDraft(e.target.value)}
             aria-label={question ? `Reply to ${name}` : `Message ${name}`}
             aria-describedby={question ? "manager-question" : undefined}
-            placeholder={input ? question.placeholder || "Type your answer" : question?.method === "confirm" ? "Yes, no, or different instructions" : question ? "Type a different instruction" : profile ? "Write a message" : "Ask a question or describe a goal"}
+            placeholder={input ? question.placeholder || "Type your answer" : question?.method === "confirm" ? "Yes, no, or different instructions" : question ? "Type a different instruction" : profile ? "Write a message" : quote ? `Ask ${name} about this message` : `Message ${name}`}
             onKeyDown={event => {
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && !working) {
                 event.preventDefault();
@@ -281,15 +349,19 @@ function Conversation({ profileKey }: { profileKey?: string }) {
             )}
           </div>
         </form>
-        {empty && !profile && <div className="mt-1 divide-y divide-steel/40 sm:mt-3">
+        {empty && !profile && !quote && <div className="mt-1 divide-y divide-steel/40 sm:mt-3">
           {suggestions.map(s => <button type="button" disabled={disabled} key={s} onClick={() => send(s)}
             className="group flex min-h-11 w-full cursor-pointer items-center justify-between gap-3 px-1 text-left text-sm font-medium hover:text-amber disabled:cursor-default disabled:opacity-50">
             {s}<ArrowRight aria-hidden className="size-4 shrink-0 text-fog group-hover:text-amber" />
           </button>)}
         </div>}
       </div>
+      </>}
       </div>
-      {showWork && <ManagerBrief inbox={inbox} />}
+      {showWork && <div className="flex min-h-0 min-w-0 flex-col border-l border-steel/40 pl-6">
+        {switcher}
+        {feed || <ManagerBrief inbox={inbox} />}
+      </div>}
     </div>
   );
 }

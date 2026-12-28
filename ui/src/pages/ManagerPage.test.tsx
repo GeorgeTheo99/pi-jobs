@@ -85,6 +85,41 @@ test("Factory reuses the conversation; only final assistant proposals open as dr
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "" } });
 });
 
+test.each([true, false])("read across agents and share exactly one note in a draft (wide: %s)", async wide => {
+  const channels = [
+    { key: "review", name: "Reviewer", latest: 1, unread: 1, waiting: false },
+    { key: "editor", name: "Editor", latest: 4, unread: 1, waiting: true, question: "Keep this headline?" },
+  ];
+  vi.spyOn(api, "mail").mockResolvedValue({ hasEarlier: false, messages: [
+    { ...channels[0], id: 1, text: "Run #14 · Links · succeeded\nTwo links fixed", at: 1, role: "report", read: false },
+    { ...channels[1], id: 4, text: "New headline ready", at: 2, role: "notification", read: false },
+  ] });
+  vi.spyOn(api, "readMail").mockResolvedValue({});
+  vi.spyOn(api, "discussMail").mockResolvedValue({});
+  setChatDraft("job-manager", "What would you change?");
+  render(<MemoryRouter><Routes>
+    <Route element={<Outlet context={{ channels, work: wide ? {} : null }} />}><Route path="/" element={<Manager />} /></Route>
+  </Routes></MemoryRouter>);
+  await act(async () => frame({ name: "Avery", messages: [{ id: 1, at: 1, role: "review", text: "I checked the order." }] }));
+  expect(screen.queryByText("Inbox review")).toBeNull();
+  if (!wide) fireEvent.click(screen.getByRole("button", { name: /Agent messages/ }));
+  expect(await screen.findByText("Two links fixed")).toBeTruthy();
+  expect(screen.getByText("New headline ready")).toBeTruthy();
+  expect(screen.getByRole("link", { name: /Keep this headline/ }).getAttribute("href")).toBe("/channels/editor");
+  expect(screen.getByRole("link", { name: "Reply to Editor" }).getAttribute("href")).toBe("/channels/editor");
+  expect(api.readMail).not.toHaveBeenCalled();
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Mark message from Editor read" })));
+  expect(api.readMail).toHaveBeenCalledWith([{ key: "editor", id: 4 }]);
+  fireEvent.click(screen.getAllByRole("button", { name: "Ask Avery" })[0]);
+  expect(api.discussMail).not.toHaveBeenCalled();
+  expect(screen.getByDisplayValue("What would you change?")).toBeTruthy();
+  expect(screen.getByText("Share Reviewer’s message with Avery")).toBeTruthy();
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Send" })));
+  expect(api.discussMail).toHaveBeenCalledWith("What would you change?", { key: "review", id: 1 });
+  expect(api.tellManager).not.toHaveBeenCalled();
+  expect(api.answerManager).not.toHaveBeenCalled();
+});
+
 test("an updated home name keeps the draft, messages and launcher in the same conversation", async () => {
   render(<ManagerPage />);
   await act(async () => frame({ messages: [{ id: 1, role: "assistant", text: "Ready", at: 10 }] }));
@@ -158,26 +193,26 @@ test("opening the page costs no turn; the owner can enable reviews, type or use 
   await act(async () => frame());
   expect(api.tellManager).not.toHaveBeenCalled();
   expect(api.changeManager).not.toHaveBeenCalled();
-  const reviews = screen.getByRole("button", { name: "Inbox reviews: On demand" });
+  const reviews = screen.getByRole("button", { name: "Check-ins: On demand" });
   expect(reviews.getAttribute("aria-expanded")).toBe("false");
-  expect(screen.queryByRole("button", { name: "Start heartbeat" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Start check-ins" })).toBeNull();
   fireEvent.click(reviews);
   expect(reviews.getAttribute("aria-expanded")).toBe("true");
-  expect(screen.getByText(/heartbeat is optional/i)).toBeTruthy();
+  expect(screen.getByText(/check in even when the app is closed/i)).toBeTruthy();
   expect(screen.getByText("Every 5 minutes")).toBeTruthy();
   expect(screen.getByText("On key changes or hourly")).toBeTruthy();
   expect(screen.getByText(/Reviews use model tokens/).textContent).toContain("24 calls on a quiet day");
   expect(api.changeManager).not.toHaveBeenCalled();
-  await act(async () => fireEvent.click(screen.getByText("Start heartbeat")));
+  await act(async () => fireEvent.click(screen.getByText("Start check-ins")));
   expect(api.changeManager).toHaveBeenCalledWith({ heartbeat: true });
   await act(async () => frame({ heartbeat: true, lastCheck: Date.now() + 5000, lastReview: Date.now() + 5000 }));
-  expect(screen.getByRole("button", { name: "Inbox reviews: Automatic" })).toBe(reviews);
+  expect(screen.getByRole("button", { name: "Check-ins: Automatic" })).toBe(reviews);
   await act(async () => fireEvent.click(screen.getByRole("checkbox", { name: /Start work and recover failures/ })));
   expect(api.changeManager).toHaveBeenCalledWith({ autonomous: true });
   await act(async () => frame({ heartbeat: true, autonomous: true, lastCheck: Date.now(), lastReview: Date.now() }));
-  expect(screen.getByRole("button", { name: "Inbox reviews: Autonomous" })).toBe(reviews);
+  expect(screen.getByRole("button", { name: "Check-ins: Autonomous" })).toBe(reviews);
   expect(screen.getAllByText("just now", { selector: "time" })).toHaveLength(2);
-  await act(async () => fireEvent.click(screen.getByText("Pause heartbeat")));
+  await act(async () => fireEvent.click(screen.getByText("Pause check-ins")));
   expect(api.changeManager).toHaveBeenCalledWith({ heartbeat: false });
   await act(async () => frame());
   fireEvent.keyDown(document, { key: "Escape" });
@@ -195,7 +230,7 @@ test("a background review leaves chat and the starter questions available", asyn
   const editor = screen.getByRole("textbox") as HTMLTextAreaElement;
   fireEvent.change(editor, { target: { value: "Keep this draft" } });
   await act(async () => frame({ heartbeat: true, live: { ...live, review: true } }));
-  expect(screen.getByRole("button", { name: "Inbox reviews: In progress" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Check-ins: In progress" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "What needs my attention?" })));
   expect(api.tellManager).toHaveBeenCalledWith("What needs my attention?", undefined);
@@ -206,17 +241,17 @@ test("failed heartbeat changes stay on demand, can be retried, and do not block 
   vi.mocked(api.changeManager).mockRejectedValueOnce(new Error("Could not update reviews"));
   render(<ManagerPage />);
   await act(async () => frame());
-  const reviews = screen.getByRole("button", { name: "Inbox reviews: On demand" });
+  const reviews = screen.getByRole("button", { name: "Check-ins: On demand" });
   fireEvent.click(reviews);
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Start heartbeat" })));
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Start check-ins" })));
   expect(screen.getByRole("alert").textContent).toBe("Could not update reviews");
-  expect(screen.getByRole("button", { name: "Inbox reviews: On demand" })).toBe(reviews);
+  expect(screen.getByRole("button", { name: "Check-ins: On demand" })).toBe(reviews);
   const editor = screen.getByRole("textbox");
   fireEvent.pointerDown(editor);
   expect(reviews.getAttribute("aria-expanded")).toBe("false");
   fireEvent.change(editor, { target: { value: "Continue" } });
   fireEvent.click(reviews);
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Start heartbeat" })));
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Start check-ins" })));
   expect(screen.queryByRole("alert")).toBeNull();
   expect(api.changeManager).toHaveBeenCalledTimes(2);
   fireEvent.focus(editor);

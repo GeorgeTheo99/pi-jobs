@@ -34,6 +34,8 @@ test("Factory Manager leads with context but only interactive turns offer decisi
   assert.match(interactive, /ask_user.*allow_custom/);
   assert.match(interactive, /Only the owner's reply authorizes work/);
   assert.match(heartbeat, /No tools or actions.*NO_UPDATE/);
+  assert.match(heartbeat, /Link the relevant phrase naturally/);
+  assert.doesNotMatch(heartbeat, /relevant IDs at the end|I'd check which/);
   assert.doesNotMatch(heartbeat, /ask_user|Owner message:|pi-jobs-flow/);
 });
 
@@ -176,7 +178,7 @@ for (const action of ["implement", "recover"] as const) {
     advance(5);
     await manager.check();
     await until(manager);
-    assert.ok(manager.history().messages.some(m => m.text.includes("Nothing was released")));
+    assert.ok(manager.history().messages.some(m => m.text.includes("ready for you to review before release")));
     manager.setAutonomous(false);
     manager.setAutonomous(true);
     assert.throws(() => validateDecision(store, next.decision!, next), /no longer authorized/);

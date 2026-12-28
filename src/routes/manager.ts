@@ -78,6 +78,29 @@ export function managerRoutes(ctx: AppContext, manager: JobManager): Route[] {
   const conversation = (key?: string) => key === undefined ? manager : manager.channels.get(key);
   const routes: Route[] = [
     ["GET", /^\/api\/channels$/, async () => manager.channels.list()],
+    ["GET", /^\/api\/manager\/mail$/, async (_req, _, url) => {
+      const limit = intParam(url, "limit");
+      const before = intParam(url, "before");
+      if (limit !== undefined && (limit < 1 || limit > 300)) throw new HttpError(400, "Choose a limit from 1 to 300.");
+      if (before !== undefined && (!Number.isSafeInteger(before) || before <= 0)) throw new HttpError(400, "Invalid mail cursor.");
+      return manager.channels.mail(limit, before);
+    }],
+    ["POST", /^\/api\/manager\/mail\/read$/, async req => {
+      const body = await readJson(req);
+      if (!ctx.store.listTokens().some(t => t.id === ctx.sessions.get(req)!.id)) throw new HttpError(403, "Sign in with a personal token.");
+      const { messages } = body;
+      if (Object.keys(body).length !== 1 || !Array.isArray(messages) || !messages.length || messages.length > 300) {
+        throw new HttpError(400, "Send 1 to 300 messages to mark as read.");
+      }
+      manager.channels.readMail(messages.map(m => {
+        if (!m || typeof m !== "object" || Object.keys(m).length !== 2 || typeof m.key !== "string" ||
+            !/^[a-z][a-z0-9_-]{0,47}$/.test(m.key) || !Number.isSafeInteger(m.id) || m.id < 1) {
+          throw new HttpError(400, "Send an agent key and positive message ID for each message.");
+        }
+        return { key: m.key, id: m.id };
+      }));
+      return { ok: true };
+    }],
     ["GET", /^\/api\/(?:manager|channels\/([a-z][a-z0-9_-]{0,47}))$/, async (_req, [key], url) => {
       const session = conversation(key);
       const before = intParam(url, "before");
@@ -102,9 +125,14 @@ export function managerRoutes(ctx: AppContext, manager: JobManager): Route[] {
       return { ok: true };
     }],
     ["POST", /^\/api\/(?:manager|channels\/([a-z][a-z0-9_-]{0,47}))\/messages$/, async (req, [key]) => {
-      const { message, turn, id } = await readJson(req);
+      const { message, turn, id, from } = await readJson(req);
       if (typeof message !== "string" || !message.trim() || message.length > MAX_INSTRUCTIONS) throw new HttpError(400, "Send a message of 1 to 20,000 characters.");
-      await conversation(key).send(message.trim(), turn !== undefined || id !== undefined ? { turn, id } : undefined, ctx.sessions.get(req)!.id);
+      if (from !== undefined) {
+        if (key || turn !== undefined || id !== undefined || !from || typeof from !== "object" || !("key" in from) || typeof from.key !== "string" ||
+            !("id" in from) || typeof from.id !== "number" ||
+            !Number.isSafeInteger(from.id) || from.id < 1) throw new HttpError(400, "Select one agent message to discuss in a new conversation turn.");
+        await manager.send(message.trim(), undefined, ctx.sessions.get(req)!.id, { key: from.key, id: from.id });
+      } else await conversation(key).send(message.trim(), turn !== undefined || id !== undefined ? { turn, id } : undefined, ctx.sessions.get(req)!.id);
       return { ok: true };
     }],
     ["POST", /^\/api\/(?:manager|channels\/([a-z][a-z0-9_-]{0,47}))\/answer$/, async (req, [key]) => {

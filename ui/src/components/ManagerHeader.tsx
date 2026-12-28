@@ -64,17 +64,17 @@ export function ManagerHeader({ data, busy, offline }: {
     <header className="relative z-10 flex shrink-0 flex-wrap items-center gap-x-2 border-b border-steel/40 pb-1 sm:pb-3">
       <h1 className="page-heading line-clamp-2 min-w-0 wrap-anywhere" title={data.name}>{data.name ?? DEFAULT_MANAGER_NAME}</h1>
       <div className="ml-auto" ref={reviews}>
-        <button ref={trigger} type="button" aria-expanded={open} aria-controls="manager-reviews" aria-label={`Inbox reviews: ${mode}`}
+        <button ref={trigger} type="button" aria-expanded={open} aria-controls="manager-reviews" aria-label={`Check-ins: ${mode}`}
           className="group flex min-h-11 cursor-pointer items-center gap-1 rounded-md text-[13px] text-fog hover:text-bone aria-expanded:text-bone"
           onClick={() => setOpen(!open)}>
           <Activity aria-hidden className={`size-4 ${heartbeat ? "text-green" : ""}`} />
-          <span><span className="@max-[28rem]:hidden">Inbox reviews:</span><span className="@min-[28rem]:hidden">Reviews:</span></span> <strong aria-live="polite" className="font-medium text-bone">{mode}</strong>
+          <strong aria-live="polite" className="font-medium text-bone">{mode}</strong>
           <ChevronDown aria-hidden className="size-3.5 group-aria-expanded:rotate-180" />
         </button>
         <div id="manager-reviews" hidden={!open}
           className="absolute top-full right-0 max-h-[calc(100cqh-5.5rem)] w-92 max-w-full space-y-3 overflow-y-auto overscroll-contain rounded-xl border border-steel bg-inkwell p-4 text-sm shadow-lg @min-[32rem]:max-h-[calc(100cqh-3.25rem)]">
-          <p><strong className="font-semibold">The heartbeat is optional.</strong> Jobs, watches and chat work without it.</p>
-          <p className="text-fog">Get Inbox updates here even with the app closed. Pausing also turns off autonomous work.</p>
+          <p className="font-semibold">I can check in even when the app is closed.</p>
+          <p className="text-fog">I’ll write when something needs your attention. Pausing turns off autonomous work, not scheduled jobs.</p>
           <dl className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-1 text-[13px]">
             <dt className="text-fog">Local check</dt><dd className="text-right">Every 5 minutes</dd>
             <dt className="text-fog">Pi review</dt><dd className="text-right">On key changes or hourly</dd>
@@ -87,11 +87,11 @@ export function ManagerHeader({ data, busy, offline }: {
                 aria-describedby="autonomy-cost" onChange={e => void update({ autonomous: e.target.checked })} />
               Start work and recover failures
             </label>
-            <p id="autonomy-cost" className="text-fog">Includes existing and new work on enabled agent jobs. The Chief of Staff can request plans, approve implementation and retry failed work. Jobs may push review branches. No daily cap on model calls. You approve releases.</p>
+            <p id="autonomy-cost" className="text-fog">I can request plans, approve implementation and retry failed work on enabled agent jobs, including work already waiting. Jobs may push review branches. There’s no daily cap on model calls. You approve releases.</p>
           </div>}
           <button type="button" disabled={offline || busy} aria-disabled={saving} aria-describedby="manager-review-cost"
             className="btn btn-pi aria-disabled:opacity-50" onClick={() => void update({ heartbeat: !heartbeat })}>
-            {saving ? "Saving…" : heartbeat ? "Pause heartbeat" : "Start heartbeat"}
+            {saving ? "Saving…" : heartbeat ? "Pause check-ins" : "Start check-ins"}
           </button>
           {(lastCheck !== null || lastReview !== null) && <dl className="space-y-1 border-t border-steel/50 pt-3 text-[13px]">
             <ReviewTime label="Last local check" at={lastCheck} now={now} />
