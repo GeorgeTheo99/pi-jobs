@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.50.0",
+  "version": "0.51.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Manager, Inbox, Outcomes and Factory now have their own navigation. Review waiting work beside the Manager conversation on wide screens, find goals with Quick find and follow linked runs back to their success criteria. The new Outcomes workspace keeps evidence, decisions and history together. Existing Factory bookmarks still work."
+    "releaseNotes": "Create reusable agent profiles, assign them to existing jobs and open dedicated Pi conversations by product and topic. Preview team changes in Agents or the CLI. Existing jobs keep their settings until you opt in."
   },
   "private": true,
   "license": "Apache-2.0",
