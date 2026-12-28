@@ -1,14 +1,15 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import type { ManagerFrame, ManagerLive } from "../../../src/manager-types";
 import { Layout } from "@/components/Layout";
 import { getChatDraft, resetChatStateForTests, setChatDraft } from "@/lib/chatState";
 import { seenKey } from "@/lib/useManager";
 import { ManagerPage } from "./ManagerPage";
+import { TeamPage } from "./TeamPage";
 
-const channels = [
+const sampleChannels = [
   { key: "ellis", name: "Ellis", latest: 12, waiting: false },
-  { key: "sasha", name: "Sasha", latest: 8, waiting: false },
+  { key: "sasha", name: "Sasha", latest: 8, waiting: false, busy: true },
   { key: "editor", name: "Editorial review for all shipping and returns documentation", latest: 21, waiting: true },
 ];
 const idle: ManagerFrame = {
@@ -17,7 +18,7 @@ const idle: ManagerFrame = {
 };
 const live: ManagerLive = { id: "turn", text: "Checking the draft", activity: "Working", review: false, question: null };
 
-function serve(initial = "/inbox") {
+function serve(initial = "/inbox", channels = sampleChannels) {
   let stream: ReadableStreamDefaultController<Uint8Array>;
   let channel: ManagerFrame["channel"];
   const seen = new Map([[seenKey("sasha"), "8"]]);
@@ -31,8 +32,13 @@ function serve(initial = "/inbox") {
     const { pathname, search } = new URL(url);
     requests.push(`${init.method} ${pathname}${search}`);
     if (pathname === "/api/channels") return Response.json(disabled ? [] : channels);
-    if (pathname === "/api/manager/attention") return Response.json({ latest: 5, waiting: false });
-    if (pathname === "/api/items" || pathname === "/api/workspace/findings") return Response.json([]);
+    if (pathname === "/api/manager/attention") return Response.json({ name: "Avery", latest: 5, waiting: false,
+      heartbeat: false, autonomous: false, busy: false, lastCheck: null });
+    if (pathname === "/api/items" || pathname === "/api/workspace/findings" || pathname === "/api/jobs" || pathname === "/api/outcomes") return Response.json([]);
+    if (pathname === "/api/team") return Response.json({ revision: "1", config: {
+      schemaVersion: 1, managerName: "Avery", jobs: [], products: [],
+      profiles: channels.map(({ key, name }) => ({ key, name, launcher: "pi", remit: "Review", products: [], permissions: { messages: "owner" } })),
+    } });
     if (disabled) return Response.json({ error: "Unavailable" }, { status: disabled });
     if (pathname.endsWith("/stream")) {
       channel = channels.find(c => pathname === `/api/channels/${c.key}/stream`);
@@ -50,7 +56,9 @@ function serve(initial = "/inbox") {
   });
   render(<MemoryRouter initialEntries={[initial]}><Routes>
     <Route element={<Layout />}>
+      <Route path="/" element={<p>Home conversation</p>} />
       <Route path="/inbox" element={<p>Queue</p>} />
+      <Route path="/team" element={<TeamPage />} />
       <Route path="/channels/:profileKey" element={<ManagerPage />} />
     </Route>
   </Routes></MemoryRouter>);
@@ -64,27 +72,31 @@ function serve(initial = "/inbox") {
   };
 }
 
-afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); resetChatStateForTests(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); resetChatStateForTests(); });
 
-test("wide and mobile tabs signal unseen messages and pending questions, with separate drafts and read markers", async () => {
+test("wide and phone navigation summarize agent messages; names open separate conversations and drafts", async () => {
   const server = serve();
   setChatDraft("job-manager", "Manager draft");
-  const rail = within(await screen.findByRole("group", { name: "Agent messages" }));
-  const mobile = within(screen.getByRole("navigation", { name: "Agent messages" }));
-  const ellis = rail.getByRole("link", { name: /Ellis: New message/ });
-  expect(rail.getByRole("link", { name: "Sasha" })).toBeTruthy();
-  expect(rail.getByRole("link", { name: /Editorial review.*needs an answer/ })).toBeTruthy();
-  expect(mobile.getByRole("button", { name: /All agent conversations.*needs an answer/ })).toBeTruthy();
-  expect(mobile.getByRole("link", { name: /Ellis: New message/ })).toBeTruthy();
+  const nav = await screen.findAllByRole("link", { name: /Agents.*needs an answer/ });
+  expect(nav.map(link => link.getAttribute("href"))).toEqual(["/team", "/team"]);
+  expect(screen.getAllByRole("link", { name: /Avery.*New message/ }).map(link => link.getAttribute("href"))).toEqual(["/", "/"]);
+  expect(screen.queryByRole("link", { name: /Ellis|Sasha|Editorial review/ })).toBeNull();
+  fireEvent.click(nav[1]);
+  const main = within(screen.getByRole("main"));
+  const ellis = await main.findByRole("link", { name: /Ellis New message/ });
+  expect(main.getByRole("link", { name: "Sasha Working in chat" })).toBeTruthy();
+  expect(main.getByRole("link", { name: /Editorial review.*Needs an answer/ })).toBeTruthy();
+  expect(main.getByRole("link", { name: /Avery New message/ }).getAttribute("href")).toBe("/");
   fireEvent.click(ellis);
   await server.frame({ messages: [{ id: 12, at: 10, role: "assistant", text: "Ellis reply" }] });
-  expect(ellis.getAttribute("aria-current")).toBe("page");
+  expect(nav.every(link => link.getAttribute("aria-current") === "page")).toBe(true);
   expect(server.seen.get(seenKey("ellis"))).toBe("12");
   expect(server.seen.has(seenKey())).toBe(false);
   fireEvent.change(screen.getByLabelText("Message Ellis"), { target: { value: "Only for Ellis" } });
   await server.frame({ live: { ...live, question: { id: "check", title: "Proceed?", method: "confirm" } } });
-  fireEvent.click(rail.getByRole("link", { name: "Sasha" }));
+  fireEvent.click(main.getByRole("link", { name: /Agents/ }));
   expect(server.connections[0].aborted).toBe(true);
+  fireEvent.click(await main.findByRole("link", { name: /^Sasha/ }));
   expect(screen.queryByText("Proceed?")).toBeNull();
   expect(screen.queryByText("Ellis reply")).toBeNull();
   await server.frame();
@@ -92,11 +104,37 @@ test("wide and mobile tabs signal unseen messages and pending questions, with se
   expect(screen.queryByText("What needs my attention?")).toBeNull();
   expect(screen.queryByRole("combobox")).toBeNull();
   expect(screen.queryByRole("button", { name: /Inbox reviews/ })).toBeNull();
-  fireEvent.click(rail.getByRole("link", { name: "Ellis" }));
+  fireEvent.click(nav[0]);
+  fireEvent.click(await main.findByRole("link", { name: "Ellis" }));
   await server.frame();
   expect(screen.getByDisplayValue("Only for Ellis")).toBeTruthy();
   expect(getChatDraft("job-manager")).toBe("Manager draft");
   expect(server.posts).toEqual([]);
+});
+
+test("Quick find opens the renamed home conversation by role with the keyboard", async () => {
+  serve();
+  await screen.findAllByRole("link", { name: /Avery/ });
+  fireEvent.keyDown(window, { key: "k", metaKey: true });
+  const search = screen.getByRole("combobox");
+  fireEvent.change(search, { target: { value: "chief of staff" } });
+  expect(screen.getByRole("option", { name: /Avery.*Home/, selected: true })).toBeTruthy();
+  await act(async () => fireEvent.keyDown(search, { key: "Enter" }));
+  expect(await screen.findByText("Home conversation")).toBeTruthy();
+});
+
+test("Agents refreshes unread and chat activity independently of Manager", async () => {
+  vi.useFakeTimers();
+  const channels = sampleChannels.slice(0, 2).map(channel => ({ ...channel }));
+  const server = serve("/team", channels);
+  await act(async () => {});
+  expect(screen.getAllByRole("link", { name: /Agents.*New message/ })).toHaveLength(2);
+  server.seen.set(seenKey("ellis"), "12");
+  channels[1].busy = false;
+  await act(async () => vi.advanceTimersByTimeAsync(10_000));
+  expect(screen.getAllByRole("link", { name: "Agents" })).toHaveLength(2);
+  expect(screen.getByRole("link", { name: "Sasha" })).toBeTruthy();
+  expect(server.requests.filter(path => path === "GET /api/channels")).toHaveLength(2);
 });
 
 test("profile history, streaming, send, stop and answer are scoped; notifications stay literal and proposals have no actions", async () => {
@@ -130,11 +168,10 @@ test("profile history, streaming, send, stop and answer are scoped; notification
 
 test("a disabled direct link does not attempt history or retry a denied stream", async () => {
   vi.useFakeTimers();
-  const server = serve();
+  const server = serve("/team");
   await act(async () => {});
-  const rail = within(screen.getByRole("group", { name: "Agent messages" }));
   server.disable(403);
-  await act(async () => fireEvent.click(rail.getByRole("link", { name: "Sasha" })));
+  await act(async () => fireEvent.click(screen.getByRole("link", { name: /^Sasha/ })));
   await act(async () => vi.advanceTimersByTimeAsync(4500));
   expect(screen.getByRole("alert").textContent).toContain("unavailable");
   expect(server.requests.filter(path => path.includes("/channels/sasha"))).toEqual(["GET /api/channels/sasha/stream"]);

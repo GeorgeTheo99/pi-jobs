@@ -10,7 +10,7 @@ import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { AgentChannel, AgentPermissions, Communication, TeamConfig, TeamPreview, TeamView } from "../shared/team.ts";
-import { actorFor, appendChannel, type AgentActor } from "../src/agent-access.ts";
+import { actorFor, appendChannel, epoch, type AgentActor } from "../src/agent-access.ts";
 import { createApp } from "../src/app.ts";
 import { ChatRunner } from "../src/chat.ts";
 import { loadConfig } from "../src/config.ts";
@@ -75,6 +75,36 @@ async function fixture(t: TestContext) {
   return { ...ctx, team, save, manager, options, calls, issue, call, owner, stateDir };
 }
 
+test("assigned reports reach the owner once, not a replacement profile or its general session", async t => {
+  const { store, team, save, jobInput, manager, owner, calls } = await fixture(t);
+  const { id } = store.createJob(jobInput({ enabled: false }), null);
+  team.jobs.push({ jobId: id, profile: "ellis", product: "studio" });
+  save();
+  const job = store.getJob(id)!;
+  const finish = () => store.updateRun(store.createRun(id, "schedule", "pi", null).id, {
+    profileSnapshot: { ...job.profile!, runtime: "test", jobUpdatedAt: job.updatedAt },
+    status: "succeeded", finishedAt: new Date().toISOString(), summary: "Project result. token=example",
+  });
+  const result = finish();
+  const channel = manager.channels.get("ellis");
+  manager.channels.seedReports();
+  manager.channels.report(result);
+  manager.channels.seedReports();
+  assert.equal(channel.history().messages.length, 1);
+  const first = channel.history().messages[0]!;
+  assert.equal(first.role, "report");
+  assert.match(first.text, /Project result/);
+  assert.doesNotMatch(first.text, /example/);
+  await channel.send("Hello", undefined, owner.token.id);
+  while (channel.busy) await once(channel, "change");
+  assert.doesNotMatch(readFileSync(calls, "utf8"), /Project result/);
+  const old = finish();
+  team.profiles[0]!.remit = "Now review contracts.";
+  save();
+  manager.channels.report(old);
+  assert.equal(channel.history().messages.filter(m => m.role === "report").length, 1);
+});
+
 test("a real isolated tmux topic can notify the owner, and a revoked topic gives a recovery path", async t => {
   const { root, runner, store, manager, team, save, stateDir } = await fixture(t);
   const socket = `pi-jobs-mail-${randomUUID()}`;
@@ -125,7 +155,7 @@ test("permissions are opt-in, owner-only, reviewed exactly and do not elevate op
   team.profiles[4]!.permissions = { messages: "both", approve: true, release: true };
   team.managerPeers = true;
   const review = await (await call("team", { config: team, base })).json() as TeamPreview;
-  assert.match(review.changes.join(" "), /Manager.*approve runs.*release changes/);
+  assert.match(review.changes.join(" "), /Chief of Staff.*approve runs.*release changes/);
   assert.equal((await call("channels/legacy")).status, 403);
   const other = store.createToken("other");
   assert.equal((await call("team", { config: team, base, revision: review.revision }, other.secret)).status, 409);
@@ -133,6 +163,34 @@ test("permissions are opt-in, owner-only, reviewed exactly and do not elevate op
   assert.equal((await older.api("agent")).status, 403, "an open session cannot gain new authority");
   assert.equal((await call("channels/legacy")).status, 200);
   assert.equal((await call("agent/messages", { to: "sam", message: "spoof" })).status, 403);
+});
+
+test("renaming the Chief of Staff updates the home conversation and peers without changing identity or permissions", async t => {
+  const { call, issue, store, team, save, manager } = await fixture(t);
+  assert.equal(manager.state().name, "Chief of Staff");
+  team.managerPeers = true;
+  save();
+  const originalEpoch = epoch(store, "@manager");
+  const agent = issue("ellis");
+  const peer = async () => {
+    const { peers } = await (await agent.api("agent")).json() as { peers: { key: string; name: string }[] };
+    return peers.find(p => p.key === "@manager");
+  };
+  const config = { ...team, managerName: "  Avery  " };
+  const preview = await (await call("team", { config })).json() as TeamPreview;
+  assert.deepEqual(preview.changes, ["Rename Chief of Staff to Avery"]);
+  assert.equal(preview.config.managerName, "Avery");
+  assert.equal((await peer())?.name, "Chief of Staff");
+  assert.equal((await call("team", { config: { ...config, managerName: "Other" }, revision: preview.revision })).status, 409);
+  const changes: (string | undefined)[] = [];
+  manager.on("change", () => changes.push(manager.state().name));
+  assert.equal((await call("team", { config: preview.config, revision: preview.revision })).status, 200);
+  assert.deepEqual(changes, ["Avery"]);
+  assert.equal(manager.attention().name, "Avery");
+  assert.deepEqual(await peer(), { key: "@manager", name: "Avery" });
+  assert.equal(epoch(store, "@manager"), originalEpoch);
+  assert.deepEqual(save().changes, ["Rename Avery to Chief of Staff"]);
+  assert.equal(manager.state().name, "Chief of Staff");
 });
 
 test("four message policies: both endpoints consent, attribution cannot be forged, mail and receipts survive inactive sessions", async t => {

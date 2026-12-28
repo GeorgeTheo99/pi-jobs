@@ -1,6 +1,8 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
-import { api, type HandoffRecord, type Job } from "@/lib/api";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { Layout } from "@/components/Layout";
+import { api, type HandoffRecord, type ItemData, type Job, type Run } from "@/lib/api";
+import { dateTime } from "@/lib/format";
 import type { TeamConfig } from "../../../shared/team";
 import { TeamPage } from "./TeamPage";
 
@@ -15,7 +17,7 @@ function show(team = config, jobs: Job[] = []) {
   vi.spyOn(api, "jobs").mockResolvedValue(jobs);
   render(<MemoryRouter><TeamPage /></MemoryRouter>);
 }
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 function mockLaunchers() {
   vi.spyOn(api, "settings").mockResolvedValue({
@@ -78,24 +80,111 @@ test("editing a legacy agent grants nothing until the owner chooses and reviews 
   expect(review).toHaveBeenLastCalledWith(expected, "2", "preview");
 });
 
-test("only owner-enabled agents link to messages, and Manager peer access requires a separate review", async () => {
+test("the Chief of Staff is the first agent and a reviewed rename keeps its home link distinct", async () => {
+  const team: TeamConfig = { ...config, managerPeers: true, profiles: [{ ...config.profiles[0]!, permissions: { messages: "owner", approve: false, release: false } }] };
+  const review = vi.spyOn(api, "reviewTeam").mockImplementation(async (config, _, revision) => {
+    if (revision) vi.mocked(api.team).mockResolvedValue({ config, revision: "3" });
+    return { config, changes: ["Rename Chief of Staff to Ellis"], applied: !!revision, revision: "preview" };
+  });
+  show(team);
+  const list = within(await screen.findByRole("list", { name: "Agents" }));
+  expect(list.getAllByRole("heading")[0]?.textContent).toContain("Chief of Staff");
+  fireEvent.click(list.getByRole("button", { name: "Edit Chief of Staff" }));
+  expect(screen.getByRole("checkbox", { name: /Allow messages/, checked: true })).toBeTruthy();
+  expect(screen.queryByLabelText("Approve runs")).toBeNull();
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Ellis" } });
+  fireEvent.click(screen.getByText("Review changes"));
+  await screen.findByText("Rename Chief of Staff to Ellis");
+  const expected = { ...team, managerName: "Ellis" };
+  expect(review).toHaveBeenCalledWith(expected, "2", undefined);
+  fireEvent.click(screen.getByText("Save changes"));
+  expect((await screen.findByRole("link", { name: "Ellis (ellis)" })).getAttribute("href")).toBe("/channels/ellis");
+  expect(screen.getByRole("link", { name: "Ellis" }).getAttribute("href")).toBe("/");
+  expect(review).toHaveBeenLastCalledWith(expected, "2", "preview");
+});
+
+test("only owner-enabled agents link to messages, and Chief of Staff peer access requires a separate review", async () => {
   const review = vi.spyOn(api, "reviewTeam").mockImplementation(async config => ({
-    config, changes: ["Allow messages with Manager"], applied: false, revision: "preview",
+    config, changes: ["Allow messages with Avery"], applied: false, revision: "preview",
   }));
-  const team = { ...config, profiles: (["owner", "both", "agents", "none"] as const).map(messages => ({
+  const team = { ...config, managerName: "Avery", profiles: (["owner", "both", "agents", "none"] as const).map(messages => ({
     ...config.profiles[0]!, key: messages, name: messages, permissions: { messages, approve: true, release: false },
   })) };
   show(team);
-  expect((await screen.findAllByRole("link", { name: /^Message / })).map(link => link.getAttribute("href")))
-    .toEqual(["/channels/owner", "/channels/both"]);
+  expect((await screen.findByRole("link", { name: "owner" })).getAttribute("href")).toBe("/channels/owner");
+  expect(screen.getByRole("link", { name: "both" }).getAttribute("href")).toBe("/channels/both");
+  expect(screen.queryByRole("link", { name: /^(agents|none|Message)/ })).toBeNull();
   expect(screen.getAllByText("Open in Pi")).toHaveLength(4);
-  fireEvent.click(screen.getByText("Edit Manager messaging"));
-  fireEvent.click(screen.getByRole("checkbox", { name: /Allow Manager/, checked: false }));
+  fireEvent.click(screen.getByLabelText("Edit Avery"));
+  fireEvent.click(screen.getByRole("checkbox", { name: /Allow messages/, checked: false }));
   fireEvent.click(screen.getByText("Review changes"));
-  await screen.findByText("Allow messages with Manager");
+  await screen.findByText("Allow messages with Avery");
   expect(review).toHaveBeenCalledWith({ ...team, managerPeers: true }, "2", undefined);
   fireEvent.click(screen.getByText("Cancel"));
   expect(review).toHaveBeenCalledTimes(1);
+});
+
+test("assignments show concurrent runs, latest completion and next trigger without resetting the topic on refresh", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-01T10:00:00Z"));
+  vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  vi.spyOn(api, "managerAttention").mockResolvedValue({ name: "Chief of Staff", latest: 0, waiting: false,
+    busy: true, heartbeat: true, autonomous: true, lastCheck: Date.parse("2026-12-01T09:58:00Z") });
+  vi.spyOn(api, "channels").mockResolvedValue([]);
+  vi.spyOn(api, "findings").mockResolvedValue([]);
+  const team = { ...config, jobs: [1, 2, 3].map(jobId => ({ jobId, profile: "ellis", product: null })) };
+  const loadTeam = vi.spyOn(api, "team").mockResolvedValue({ config: team, revision: "1" });
+  const next = "2026-12-01T12:00:00Z";
+  const result = { id: 4, jobId: 1, status: "failed", finishedAt: "2026-12-01T09:55:00Z" } as Run;
+  const items = vi.spyOn(api, "items").mockResolvedValue([{ jobId: 1, runs: [
+    { id: 1, jobId: 1, status: "running" }, { id: 2, jobId: 1, status: "queued" },
+    { id: 3, jobId: 1, status: "succeeded", finishedAt: "2026-12-01T09:20:00Z" }, result,
+  ] }] as ItemData[]);
+  const jobs = vi.spyOn(api, "jobs").mockResolvedValue([
+    { id: 1, name: "Audit", enabled: true, nextRunAt: next, lastRun: result },
+    { id: 2, name: "Review", enabled: false, nextRunAt: next, lastRun: null },
+    { id: 3, name: "Explore", enabled: true, nextRunAt: null, lastRun: null },
+  ] as Job[]);
+  render(<MemoryRouter initialEntries={["/team"]}><Routes>
+    <Route element={<Layout />}><Route path="/team" element={<TeamPage />} /></Route>
+  </Routes></MemoryRouter>);
+  await act(async () => {});
+  const agents = within(screen.getByRole("list", { name: "Agents" }));
+  expect(agents.getByRole("link", { name: "Chief of Staff Working in chat" }).getAttribute("href")).toBe("/");
+  expect(agents.getByText(/Inbox reviews: Autonomous/).textContent).toContain("Last check 2 minutes ago");
+  const assignments = within(screen.getByRole("list", { name: "Jobs assigned to Ellis" }));
+  expect(assignments.getByRole("link", { name: "Audit" }).getAttribute("href")).toBe("/jobs/1");
+  expect(assignments.getByRole("link", { name: "Running" }).getAttribute("href")).toBe("/runs/1");
+  expect(assignments.getByRole("link", { name: "Queued" }).getAttribute("href")).toBe("/runs/2");
+  expect(assignments.getByRole("link", { name: /Failed 5 minutes ago/ }).getAttribute("href")).toBe("/runs/4");
+  expect(assignments.getByText(dateTime(next))).toBeTruthy();
+  expect(assignments.getByText("Paused")).toBeTruthy();
+  expect(assignments.getByText("On demand")).toBeTruthy();
+  expect(assignments.getAllByText("Never run")).toHaveLength(2);
+  fireEvent.change(screen.getByLabelText("Project for Ellis"), { target: { value: "shed" } });
+  fireEvent.change(screen.getByLabelText("Topic for Ellis"), { target: { value: "Keep me" } });
+  items.mockResolvedValue([]);
+  jobs.mockResolvedValue([{ id: 1, name: "Audit", enabled: true, lastRun: { ...result, status: "succeeded" } }] as Job[]);
+  loadTeam.mockResolvedValue({ config: team, revision: "2" });
+  await act(async () => vi.advanceTimersByTimeAsync(10_000));
+  expect(assignments.queryByText("Running")).toBeNull();
+  expect(assignments.getByText("Succeeded")).toBeTruthy();
+  expect(screen.getByDisplayValue("Keep me")).toBeTruthy();
+  expect(screen.getByDisplayValue("Shed")).toBeTruthy();
+});
+
+test("refreshing the team while editing keeps the draft and its original revision", async () => {
+  vi.useFakeTimers();
+  const review = vi.spyOn(api, "reviewTeam").mockRejectedValue(new Error("Team changed"));
+  show();
+  await act(async () => {});
+  fireEvent.click(screen.getByLabelText("Edit project Orchard"));
+  fireEvent.change(screen.getByLabelText("Shared project brief"), { target: { value: "Keep this draft" } });
+  vi.mocked(api.team).mockResolvedValue({ config, revision: "3" });
+  await act(async () => vi.advanceTimersByTimeAsync(10_000));
+  await act(async () => fireEvent.click(screen.getByText("Review changes")));
+  expect(review).toHaveBeenCalledWith(expect.anything(), "2", undefined);
+  expect(screen.getByDisplayValue("Keep this draft")).toBeTruthy();
 });
 
 test("no project chooser is required to open a general conversation", async () => {

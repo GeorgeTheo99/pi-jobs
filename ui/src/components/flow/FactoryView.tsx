@@ -1,5 +1,5 @@
 import { ArrowLeft, ChevronDown, GitFork, ListChecks, Workflow } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useContext, useLayoutEffect, useRef, useState } from "react";
 import { Link, useOutletContext, useSearchParams } from "react-router-dom";
 import { type InboxContext } from "../Layout";
 import { OpenInPi } from "../OpenInPi";
@@ -7,6 +7,7 @@ import { ErrorNote, PageHeader, Skeleton } from "../ui";
 import { api, type Job } from "@/lib/api";
 import { factoryNetwork, factoryWork, queues, records, stages, type Connection, type WorkView } from "@/lib/factory";
 import { useItems } from "@/lib/useItems";
+import { ManagerName } from "@/lib/useManager";
 import { usePoll } from "@/lib/usePoll";
 import { flowUrl, repoName } from "@/lib/format";
 import { ConnectionSummary, FactoryJobs, FactoryNetwork } from "./FactoryNetwork";
@@ -96,6 +97,7 @@ export function FactoryView({ onAsk }: { onAsk?: (prompt: string) => void }) {
   const { items, jobs, jobList, error } = useItems(8000);
   const factory = usePoll(api.factory, 15_000);
   const findings = useOutletContext<InboxContext>();
+  const manager = useContext(ManagerName);
   const [params, setParams] = useSearchParams();
   const header = <PageHeader title="Factory" />;
   const [draft, setDraft] = useState<PlanDraft | null>(null);
@@ -182,8 +184,8 @@ export function FactoryView({ onAsk }: { onAsk?: (prompt: string) => void }) {
   const subject = edge ? `connection from job #${edge.from.id} to job #${edge.to.id}` : job ? `job #${job.id}` : `stage “${view}”`;
   const actions = runIds.length > 500 ? <p className="text-sm text-fog">Select a smaller group to open it in Pi.</p> :
     (!!runIds.length || !!jobIds.length) && <div className="flex flex-wrap items-center gap-2">
-      {onAsk && <button type="button" className="btn btn-ghost" onClick={() =>
-        onAsk(`Review the Factory ${subject}${runIds.length ? ` for run IDs ${runIds.join(", ")}` : ""}. What needs attention, and why? Recommend only.`)}>Ask Manager</button>}
+      {onAsk && <button type="button" className="btn btn-ghost whitespace-normal wrap-anywhere" onClick={() =>
+        onAsk(`Review the Factory ${subject}${runIds.length ? ` for run IDs ${runIds.join(", ")}` : ""}. What needs attention, and why? Recommend only.`)}>Ask {manager}</button>}
       <OpenInPi scope={runIds.length ? "activity" : "jobs"} jobIds={jobIds.length ? jobIds : undefined} runIds={runIds.length ? runIds : undefined} title={runIds.length ? `${title} · ${runIds.length} runs` : title} />
     </div>;
   const planButton = canPlan && <button type="button" className="btn btn-ghost" onClick={() => plan({ from: job && !job.archived ? job.id : undefined })}>Plan a connection</button>;

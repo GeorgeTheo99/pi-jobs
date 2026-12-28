@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { access, authorized, epoch, type AgentActor } from "./agent-access.ts";
+import { access, authorized, epoch, MANAGER, type AgentActor } from "./agent-access.ts";
 import { agentCommand } from "./agents.ts";
 import { HttpError, safeEqual } from "./http.ts";
 import { autoReleaseBlocker } from "./items.ts";
@@ -18,8 +18,9 @@ export function assigned(actor: AgentActor, link: { profile: string; product: st
 function runtime(store: Store, job: Job) {
   const settings = store.getSettings();
   const command = agentCommand(settings.agents, launcherFor(job, settings));
-  if (!command || !job.profile) throw new HttpError(409, "The assigned Pi launcher is not available.");
-  return executionScope(job.profile, command, job.repoPath);
+  if (!command) throw new HttpError(409, "The assigned launcher is not available.");
+  return job.profile ? executionScope(job.profile, command, job.repoPath)
+    : createHash("sha256").update(JSON.stringify([command, job.repoPath])).digest("hex");
 }
 
 /** Independent of the queued work's own changing status and execution progress. */
@@ -34,10 +35,29 @@ function discussion(store: Store, runs: Run[]) {
   return { handoff, messages, reports, revision };
 }
 
+/** The built-in coordinator has an explicit, revocable implementation grant. It never
+ * inherits a profile's release permission or the interactive owner's token. */
+export function managerDecision(store: Store, job: Job, work: Run, runs: Run[], generation: number): AgentDecision {
+  return {
+    profile: MANAGER, product: job.profile?.product ?? null, epoch: generation, action: "approve", workId: work.id,
+    jobUpdatedAt: job.updatedAt, runtime: runtime(store, job), head: null, discussion: discussion(store, runs).revision,
+    base: null, autoRelease: false,
+  };
+}
+
 /** Reused after asynchronous Git checks and at dispatch, including after restart and on retries. */
 export function validateDecision(store: Store, decision: AgentDecision, run: Run, head?: string) {
   const job = store.getJob(run.jobId);
-  if (!job?.profile || job.kind !== "agent" || job.profile.profile !== decision.profile || job.profile.product !== decision.product ||
+  const coordinator = decision.profile === MANAGER;
+  if (!job || job.kind !== "agent") throw new HttpError(403, "Agent job no longer available.");
+  if (coordinator) {
+    const grant = store.db.prepare(`SELECT 1 FROM settings WHERE key='jobManager'
+      AND json_extract(value,'$.heartbeat')=1 AND json_extract(value,'$.autonomous')=1
+      AND json_extract(value,'$.generation')=?`).get(decision.epoch);
+    if (!grant || decision.action !== "approve" || decision.autoRelease || run.mode !== "change") {
+      throw new HttpError(403, "Autonomous implementation is no longer authorized.");
+    }
+  } else if (!job.profile || job.profile.profile !== decision.profile || job.profile.product !== decision.product ||
       epoch(store, decision.profile) !== decision.epoch || !access(registry(store.db).config, decision.profile)[decision.action]) {
     throw new HttpError(403, "Agent authority changed. Review this item again.");
   }
@@ -57,7 +77,11 @@ export function validateDecision(store: Store, decision: AgentDecision, run: Run
   if (latest?.id !== (decision.action === "approve" ? run.id : work.id) || discussion(store, runs).revision !== decision.discussion) {
     throw new HttpError(409, "Work or discussion changed. Review the latest item.");
   }
+  if (coordinator && (runs.some(r => r.repliedAt || r.closedAt) || store.handoffsForItem(run.itemId, 1).length)) {
+    throw new HttpError(409, "This item needs the owner's review.");
+  }
   if (decision.action === "release") {
+    if (runs.some(r => r.decision?.profile === MANAGER)) throw new HttpError(409, "Only the owner can release this item.");
     if (!decision.head || !job.releaseInstructions || work.status !== "succeeded" || !work.commits || work.headCommit !== decision.head ||
         (head !== undefined && head !== decision.head) || work.profileSnapshot?.runtime !== decision.runtime || work.profileSnapshot.jobUpdatedAt !== job.updatedAt) {
       throw new HttpError(409, "The reviewed commit or its job changed. Review the latest checked result.");

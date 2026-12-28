@@ -6,7 +6,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { readFile, readdir, rm, rmdir, stat } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { access, actorFor, agentBrief, AgentSessions, epoch } from "./agent-access.ts";
+import { access, actorFor, agentBrief, AgentSessions, epoch, MANAGER } from "./agent-access.ts";
 import { validateDecision } from "./agent-decisions.ts";
 import { HttpError } from "./http.ts";
 import { agentCommand, buildArgv, commandProgram, piModelOf, resolveExecutable, supportsSessions, withLiveStream, withSession, type StreamProtocol } from "./agents.ts";
@@ -378,6 +378,24 @@ export class Runner extends EventEmitter<RunnerEvents> {
     this.note(run.id, `Queued (${mode === "ask" ? "question" : "follow-up"} on run #${previous.id}, agent: ${agent})`);
     this.pump();
     return this.store.getRun(run.id)!;
+  }
+
+  /** Continue a reviewed recovery on the existing item, never the release path. */
+  recover(work: Run, decision: AgentDecision): Run {
+    if (decision.profile !== MANAGER || decision.workId !== work.id || !["failed", "timed_out"].includes(work.status)) {
+      throw new FollowUpRefusedError("Review the failed work first.");
+    }
+    validateDecision(this.store, decision, work);
+    if (this.store.countRuns(work.jobId, WAITING_STATUSES) >= MAX_QUEUED_PER_JOB) throw new QueueFullError("Job queue is full");
+    const job = this.store.getJob(work.jobId)!;
+    const next = this.store.transaction(() => {
+      const run = this.store.createFollowUp(work, launcherFor(job, this.store.getSettings()),
+        "Recover the original task using the latest investigation as context. Check for partial effects first. Fix the cause on this branch and verify the result. Do not repeat external actions or release.", "change");
+      return this.store.updateRun(run.id, { decision, requestedBy: "Chief of Staff" });
+    });
+    this.note(next.id, `Queued recovery of run #${work.id} by Chief of Staff; owner release required`);
+    this.pump();
+    return this.store.getRun(next.id)!;
   }
 
   /**
@@ -1389,6 +1407,13 @@ export class Runner extends EventEmitter<RunnerEvents> {
       const committed = await this.commitChanges(job, run, worktree, baseCommit);
       const { headCommit } = committed;
       endPhase(checkpointPhase, "succeeded", 0);
+      if (run.decision?.profile === MANAGER && committed.commits > 0) {
+        const paths = (await gitRaw(job.repoPath, ["diff", "--name-only", "--no-renames", "-z", baseCommit, headCommit!, "--"], 16 * 1024 * 1024)).split("\0");
+        const commands = [job.setupCommand, job.checkCommand, job.verifyCommand, job.watchCommand].join("\n");
+        if (paths.some(file => file && (commands.includes(file) || /^(?:\.githooks|\.github\/workflows|\.husky)\//.test(file)))) {
+          throw new HttpError(409, "Changes to checks or hooks need owner review. Nothing was pushed.");
+        }
+      }
 
       // The agent phase is complete: stop its timer and give `checkCommand` its own independent budget.
       totalAwakeMs += Math.round(timer.elapsedAwakeMs());
@@ -1492,6 +1517,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       let pushedTo: string | null = null;
       let pushError: string | null = null;
       if (status === "succeeded" && commits > 0 && job.pushBranch && !release) {
+        if (run.decision?.profile === MANAGER) validateDecision(this.store, run.decision, run);
         tracker.setPhase("push", `Pushing ${branch} to ${REMOTE}…`, "terminal");
         const pushPhase = beginPhase("push");
         try {
@@ -2085,7 +2111,8 @@ export class Runner extends EventEmitter<RunnerEvents> {
   private async autoRelease(job: Job, run: Run): Promise<void> {
     if (this.store.batchFor(run.itemId)?.id === run.itemId) return;
     if (!job.autoRelease || !job.enabled || !job.releaseInstructions || !this.canAutoRelease(job, run.itemId)) return;
-    const blocker = run.decision && !run.decision.autoRelease ? "the approving agent does not have release authority" : autoReleaseBlocker(job, run);
+    const blocker = this.store.itemRuns(run.itemId).some(r => r.decision?.profile === MANAGER)
+      ? "only the owner can release this item" : run.decision && !run.decision.autoRelease ? "the approving agent does not have release authority" : autoReleaseBlocker(job, run);
     if (blocker) {
       const note = `Not released automatically: ${blocker}`;
       this.store.updateRun(run.id, { autoReleaseNote: note });

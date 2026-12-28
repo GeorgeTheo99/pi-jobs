@@ -2,6 +2,7 @@ import { Activity, ArrowDown, ArrowRight, ArrowUp, CircleHelp, FileCheck, Loader
 import { memo, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useLocation, useOutletContext, useParams, useSearchParams } from "react-router-dom";
 import type { ManagerAnswer, ManagerMessage, ManagerQuestion } from "../../../src/manager-types";
+import { DEFAULT_MANAGER_NAME } from "../../../shared/team";
 import { AgentSelect } from "@/components/AgentSelect";
 import { ManagerHeader } from "@/components/ManagerHeader";
 import { DecisionBody } from "@/components/DecisionBody";
@@ -19,11 +20,12 @@ import { getChatDraft, setChatDraft } from "@/lib/chatState";
 import { dateTime } from "@/lib/format";
 import { useManager } from "@/lib/useManager";
 
-const Message = memo(function Message({ message, profile }: { message: ManagerMessage; profile?: string }) {
+const Message = memo(function Message({ message, name, profile }: { message: ManagerMessage; name: string; profile: boolean }) {
   const { role, text, at } = message;
   const iso = new Date(at).toISOString();
   const owner = role === "user";
-  const sender = owner ? "You" : role === "review" ? "Inbox review" : role === "notification" ? "Notification" : profile ?? "Pi";
+  const sender = owner ? "You" : role === "review" ? "Inbox review" : role === "notification" ? "Notification" : name;
+  const report = role === "report" ? /^Run #(\d+) · /.exec(text) : null;
   const split = text.indexOf("\n\n");
   const recorded = role === "decision" && split > 0 ? { title: text.slice(0, split), body: text.slice(split + 2) } : null;
   const outcome = !profile && role === "assistant" ? splitOutcomeProposal(text) : null;
@@ -38,7 +40,9 @@ const Message = memo(function Message({ message, profile }: { message: ManagerMe
         <strong className={owner ? "sr-only" : "truncate text-[13px] font-semibold text-bone"}>{sender}</strong>
         <time className="shrink-0" dateTime={iso} title={dateTime(iso)}>{new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</time>
       </header>
-      {owner || role === "notification" ? <p className="text-[15px] leading-relaxed whitespace-pre-wrap wrap-anywhere">{text}</p>
+      {report ? <p className="text-[15px] leading-relaxed whitespace-pre-wrap wrap-anywhere">
+        <Link className="font-medium text-amber underline" to={`/runs/${report[1]}`}>Run #{report[1]}</Link> · {text.slice(report[0].length)}
+      </p> : owner || role === "notification" ? <p className="text-[15px] leading-relaxed whitespace-pre-wrap wrap-anywhere">{text}</p>
         : recorded ? <><p className="mb-2 font-semibold">{recorded.title}</p><DecisionBody title={recorded.title} message={recorded.body} /></>
         : <Markdown text={outcome?.message ?? proposal?.message ?? text} />}
       {outcome && <div className="mt-4 space-y-2 rounded-lg border border-steel/60 bg-inkwell p-4 text-sm wrap-anywhere">
@@ -99,6 +103,7 @@ export function ManagerPage() {
 function Conversation({ profileKey }: { profileKey?: string }) {
   const { client, data, offline, unavailable, checkAccess, loadEarlier } = useManager(profileKey);
   const profile = profileKey ? data?.channel?.name ?? profileKey : undefined;
+  const name = profile ?? data?.name ?? DEFAULT_MANAGER_NAME;
   const inbox = useOutletContext<InboxContext>();
   const showWork = !profile && inbox?.work;
   const { state } = useLocation();
@@ -167,7 +172,7 @@ function Conversation({ profileKey }: { profileKey?: string }) {
   }
 
   if (unavailable) return <p role="alert" className="py-4">This conversation is unavailable. Check messaging permissions in <Link className="text-amber underline" to="/team">Agents</Link>.</p>;
-  if (!data) return offline ? <p role="alert">Can't reach {profile ? "this agent" : "Job Manager"}. Reconnecting…</p> : <Skeleton rows={3} />;
+  if (!data) return offline ? <p role="alert">Can't reach this agent. Reconnecting…</p> : <Skeleton rows={3} />;
 
   function updateDraft(value: string) {
     setDraft(value);
@@ -206,6 +211,7 @@ function Conversation({ profileKey }: { profileKey?: string }) {
     <div className={showWork ? "grid h-full min-h-0 grid-cols-[minmax(0,1fr)_minmax(18rem,28%)] gap-9" : "h-full min-h-0"}>
       <div className="@container-size/manager mx-auto flex h-full min-h-0 w-full max-w-[52rem] flex-col">
       {profile ? <header className="shrink-0 border-b border-steel/40 pt-1 pb-2 sm:pb-3">
+        <Link to="/team" className="inline-block py-1 text-sm text-fog hover:text-amber">← Agents</Link>
         <h1 className="page-heading line-clamp-2 wrap-anywhere" title={profile}>{profile}</h1>
         {offline && <p role="alert" className="text-sm text-coral">Disconnected. Reconnecting…</p>}
       </header> : <ManagerHeader data={data} busy={busy} offline={offline} />}
@@ -224,7 +230,7 @@ function Conversation({ profileKey }: { profileKey?: string }) {
             beforeLoad.current = previous;
           })}>Earlier messages</button>}
           <div role="log" aria-label="Messages" aria-live="polite" className="space-y-6">
-            {data.messages.map(message => <Message key={message.id} message={message} profile={profile} />)}
+            {data.messages.map(message => <Message key={message.id} message={message} name={name} profile={!!profile} />)}
           </div>
           {live?.text && <Markdown text={profile ? live.text : live.text.split(/```pi-jobs-(?:flow|outcome)/)[0]} className="max-w-[72ch]" />}
           {question ? <Question key={replyId} question={question} onAnswer={answer} busy={disabled} /> : live && !live.review && (
@@ -240,7 +246,7 @@ function Conversation({ profileKey }: { profileKey?: string }) {
         : "relative shrink-0 pt-2"}>
         {empty && <>
           {!profile && <h2 className="mb-2 text-2xl leading-tight font-semibold tracking-[-0.035em] sm:text-[32px]">What outcome are we aiming for?</h2>}
-          <p className="mb-3 text-sm text-fog sm:mb-5">{profile ? "This agent can run commands and edit files on this server." : "Pi can manage jobs, run commands and edit files on this server."}</p>
+          <p className="mb-3 text-sm text-fog sm:mb-5">{profile ? "This agent can run commands and edit files on this server." : "This agent can manage jobs, run commands and edit files on this server."}</p>
         </>}
         {!empty && away && !question && <button type="button" className="btn btn-ghost absolute bottom-full left-1/2 mb-2 -translate-x-1/2 bg-inkwell" onClick={bottom}>
           <ArrowDown aria-hidden className="size-4" />Latest
@@ -249,9 +255,9 @@ function Conversation({ profileKey }: { profileKey?: string }) {
         <form onSubmit={submit} className="manager-composer rounded-xl border border-steel/65 bg-inkwell px-3 pt-3 pb-2 transition-colors focus-within:border-amber/70 sm:px-4 sm:pb-3">
           <textarea ref={editor} rows={1} maxLength={20000} value={text} readOnly={busy}
             onChange={e => replyId ? setReply({ id: replyId, text: e.target.value }) : updateDraft(e.target.value)}
-            aria-label={question ? `Reply to ${profile ?? "Pi"}` : `Message ${profile ?? "Job Manager"}`}
+            aria-label={question ? `Reply to ${name}` : `Message ${name}`}
             aria-describedby={question ? "manager-question" : undefined}
-            placeholder={input ? question.placeholder || "Type your answer" : question?.method === "confirm" ? "Yes, no, or different instructions" : question ? "Type a different instruction" : profile ? "Write a message" : "Ask Pi or describe a goal"}
+            placeholder={input ? question.placeholder || "Type your answer" : question?.method === "confirm" ? "Yes, no, or different instructions" : question ? "Type a different instruction" : profile ? "Write a message" : "Ask a question or describe a goal"}
             onKeyDown={event => {
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && !working) {
                 event.preventDefault();
@@ -262,7 +268,7 @@ function Conversation({ profileKey }: { profileKey?: string }) {
           <div className="mt-1 flex items-center justify-between gap-2">
             {profile ? <span className="truncate text-[13px] text-fog">{agentLabel(data.agent ?? data.defaultAgent)}</span> :
               <AgentSelect value={data.agent} onChange={agent => void perform(() => api.changeManager({ agent }))}
-                defaultLabel={`Default: ${agentLabel(data.defaultAgent)}`} ariaLabel="Job Manager agent" disabled={disabled || !!live} piOnly
+                defaultLabel={`Default: ${agentLabel(data.defaultAgent)}`} ariaLabel={`Pi launcher for ${name}`} disabled={disabled || !!live} piOnly
                 className="field w-auto max-w-[min(44vw,260px)] truncate border-transparent bg-transparent px-1 py-1 text-[13px] text-fog" />}
             {working ? (
               <button type="button" className="btn btn-ghost" disabled={disabled} onClick={() => void perform(() => client.stopManager(live.id))}>

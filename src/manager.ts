@@ -6,7 +6,11 @@ import { agentBrief, epoch, MANAGER, type AgentActor } from "./agent-access.ts";
 import { AgentChannels, MESSAGE_PAGE } from "./channels.ts";
 import { resolveHandoffAgent } from "./handoff.ts";
 import { HttpError } from "./http.ts";
-import { managerInbox, managerRuns } from "./manager-inbox.ts";
+import type { Runner } from "./runner.ts";
+import { managerInbox, managerRuns, sanitizeText } from "./manager-inbox.ts";
+import { managerName } from "../shared/team.ts";
+import { registry } from "./team.ts";
+import { candidate, decisionPrompt, readDecision, type Plan } from "./manager-work.ts";
 import { managerPrompt } from "./manager-prompt.ts";
 import { ManagerTurn } from "./manager-rpc.ts";
 import type { ManagerAnswer, ManagerHistory, ManagerMessage, ManagerState } from "./manager-types.ts";
@@ -22,10 +26,14 @@ interface Saved extends Omit<ManagerState, "defaultAgent" | "live"> {
   snapshot: Record<string, string> | null;
   interrupted: "user" | "review" | null;
   lastNote?: number;
+  generation?: number;
+  pending?: number[];
+  held?: number[];
 }
 
 interface Options {
   store: Store;
+  runner?: Pick<Runner, "propose" | "followUp" | "approve" | "recover" | "drained">;
   repos?: Pick<RepoState, "mergedRuns">;
   stateDir: string;
   serverOrigin: string;
@@ -81,7 +89,7 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
 
   state(): ManagerState {
     const { agent, heartbeat, lastCheck, lastReview, reviewError } = this.#saved;
-    return { agent, heartbeat, lastCheck, lastReview, reviewError, live: this.#active?.live ?? this.#review?.live ?? null,
+    return { name: managerName(registry(this.#store.db).config), agent, heartbeat, autonomous: !!this.#saved.autonomous, lastCheck, lastReview, reviewError, live: this.#active?.live ?? this.#review?.live ?? null,
       defaultAgent: resolveHandoffAgent(this.#store.getSettings(), null) };
   }
 
@@ -96,7 +104,9 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
 
   attention() {
     const row = this.#store.db.prepare("SELECT max(id) AS latest FROM manager_messages").get();
-    return { latest: Number(row?.latest ?? 0), waiting: !!this.#active?.live.question };
+    const { name, heartbeat, autonomous, lastCheck } = this.state();
+    return { name, heartbeat, autonomous, lastCheck, busy: !!this.#active || !!this.#review,
+      latest: Number(row?.latest ?? 0), waiting: !!this.#active?.live.question };
   }
 
   /** Native jobs_* calls act for the token that started this interactive turn. Check revocation
@@ -135,13 +145,98 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
     this.emit("change");
   }
 
+  setAutonomous(enabled: boolean) {
+    if (enabled && !this.#saved.heartbeat) throw new HttpError(409, "Start the heartbeat first.");
+    if (!!this.#saved.autonomous === enabled) return;
+    this.#saved.generation = (this.#saved.generation ?? 0) + 1;
+    this.#saved.autonomous = enabled;
+    if (enabled) this.#saved.lastCheck = null;
+    else this.#review?.stop();
+    this.#save();
+    this.emit("change");
+  }
+
   setHeartbeat(enabled: boolean) {
     if (this.#saved.heartbeat === enabled) return;
     this.#saved.heartbeat = enabled;
-    if (!enabled) this.#review?.stop();
+    if (!enabled) {
+      this.#saved.autonomous = false;
+      this.#review?.stop();
+    }
     this.#save();
     this.emit("change");
     if (enabled) void this.check().catch(() => console.error("Job Manager could not start a review"));
+  }
+
+  #followThrough() {
+    const state = this.#saved;
+    if (!state.pending?.length) return;
+    state.pending = state.pending.filter(id => {
+      const first = this.#store.getRun(id);
+      if (!first) return false;
+      let result = first;
+      for (const run of this.#store.itemRuns(first.itemId)) if (run.retryOf === result.id) result = run;
+      if (["queued", "running"].includes(result.status)) return true;
+      const title = sanitizeText(this.#store.getJob(result.jobId)?.name, 80);
+      const detail = sanitizeText(result.structuredResult?.headline ?? result.error ?? result.summary, 320);
+      const release = result.mode === "change" && result.status === "succeeded" && result.commits
+        ? " The branch is ready for your review. Nothing was released." : "";
+      this.#append("review", `${title}: [run #${result.id}](/runs/${result.id}) ${result.status.replace("_", " ")}. ${detail}${release}`);
+      return false;
+    });
+    this.#save();
+    this.emit("change");
+  }
+
+  #queued(id: number, name: string, description: string) {
+    (this.#saved.pending ??= []).push(id);
+    this.#append("review", `${sanitizeText(name, 80)}: ${description} [Run #${id}](/runs/${id})`);
+    this.#save();
+    this.emit("change");
+  }
+
+  #coordinate(candidates: number[]) {
+    const state = this.#saved;
+    const runner = this.#options.runner;
+    if (!runner || runner.drained || !state.autonomous || this.#active) return;
+    let ready: Plan | undefined;
+    for (const id of candidates.toReversed()) {
+      const task = candidate(this.#store, id, state.generation!);
+      if (!task) continue;
+      if (task.decision) {
+        if (state.held?.includes(task.last.id)) continue;
+        ready ??= task;
+        continue;
+      }
+      const proposal = task.kind === "propose";
+      const next = proposal ? runner.propose(id) : runner.followUp(task.work,
+        "Chief of Staff investigation. Diagnose the failure and check for partial effects. Recommend the smallest safe fix and how to verify it. Do not retry or change anything.", "ask");
+      if (!next) continue;
+      this.#store.updateRun(next.id, { requestedBy: "Chief of Staff" });
+      this.#queued(next.id, task.job.name, `I requested a read-only ${proposal ? "proposal" : "investigation"} for item #${task.work.itemId}.`);
+      return;
+    }
+    return ready;
+  }
+
+  #apply(plan: Plan, text: string) {
+    const state = this.#saved;
+    const runner = this.#options.runner;
+    if (!state.autonomous || !runner || runner.drained || this.#closing || this.#active) return;
+    const current = candidate(this.#store, plan.work.id, state.generation!);
+    if (current?.revision !== plan.revision) return;
+    const { proceed, reason } = readDecision(text, plan);
+    if (!proceed) {
+      (state.held ??= []).push(plan.last.id);
+      this.#append("review", `${sanitizeText(plan.job.name)}: I left this for you. ${reason} [Review plan #${plan.last.id}](/runs/${plan.last.id})`);
+      return;
+    }
+    const next = plan.kind === "implement"
+      ? runner.approve(plan.work.id, "Chief of Staff", null, undefined, plan.decision)
+      : runner.recover(plan.work, plan.decision);
+    if (!next) return;
+    const branch = plan.job.pushBranch ? " The job can push its review branch." : "";
+    this.#queued(next.id, plan.job.name, `I queued ${plan.kind === "recover" ? "a recovery" : "implementation"}. ${reason}${branch} Release stays with you.`);
   }
 
   /** Called from the server, including when all browsers are closed. No process or model for a quiet tick.
@@ -157,6 +252,14 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
     try {
       const inbox = await this.#inbox();
       if (!state.heartbeat || this.#closing) return;
+      this.#followThrough();
+      const plan = this.#coordinate(inbox.candidates);
+      // Plan decisions get their own isolated input. Never mix mail or unrelated
+      // Inbox entries into a decision. Keep the hourly overview even on busy days.
+      if (plan && state.lastReview !== null && now - state.lastReview < REVIEW) {
+        this.#startReview(inbox.brief, inbox.snapshot, now, plan);
+        return;
+      }
       if (inbox.changed || state.lastReview === null || now < state.lastReview || now - state.lastReview >= REVIEW) {
         this.#startReview(inbox.brief, inbox.snapshot, now);
         return;
@@ -220,7 +323,7 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
     };
   }
 
-  #startReview(brief: string, snapshot: Record<string, string>, now: number) {
+  #startReview(brief: string, snapshot: Record<string, string>, now: number, plan?: Plan) {
     const state = this.#saved;
     // A bounded projection, not a replay of an unbounded session (or its tool calls).
     // A tool's full instructions or command diff are for the owner's review, not the heartbeat.
@@ -232,10 +335,18 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
     state.interrupted ??= "review";
     this.#save();
     this.#review = turn;
-    const request = managerPrompt(brief, null, now, recent.length ? JSON.stringify(recent.reverse()) : "");
+    const request = plan ? decisionPrompt(plan) : managerPrompt(brief, null, now, recent.length ? JSON.stringify(recent.reverse()) : "");
     this.#reviewing = turn.run(request).then(({ error, stopped }) => {
+      if (!stopped && !error && plan) {
+        try {
+          state.reviewError = null;
+          this.#apply(plan, update);
+        } catch {
+          state.reviewError = "Couldn’t start the reviewed work. Check the job and its queue.";
+        }
+      }
       this.#store.transaction(() => {
-        if (!stopped && !error) {
+        if (!stopped && !error && !plan) {
           state.lastReview = now;
           state.snapshot = snapshot;
           state.reviewError = null;
@@ -243,7 +354,7 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
             const last = this.#store.db.prepare("SELECT text FROM manager_messages WHERE role = 'review' ORDER BY id DESC LIMIT 1").get();
             if (last?.text !== update) this.#append("review", update);
           }
-        } else if (!stopped) state.reviewError = error;
+        } else if (!stopped && error) state.reviewError = error;
         if (state.interrupted === "review") state.interrupted = null;
         this.#save();
       });
@@ -268,7 +379,8 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
       WHERE role = 'review' AND id > ? ORDER BY id DESC LIMIT 4`).all(state.lastNote ?? 0);
     this.#peerActor = { source: "manager", profile: MANAGER, product: null, session: randomUUID(), epoch: peerEpoch };
     const peerBrief = agentBrief(this.#store, this.#peerActor);
-    const request = peerBrief + managerPrompt(brief, message, this.#now(), notes.length ? JSON.stringify(notes.reverse()) : "");
+    const role = `Your display name is ${JSON.stringify(this.state().name)}. You are Chief of Staff. Autonomous implementation is ${state.autonomous ? "on" : "off"}. Releases require the owner.\n\n`;
+    const request = role + peerBrief + managerPrompt(brief, message, this.#now(), notes.length ? JSON.stringify(notes.reverse()) : "");
     this.#store.transaction(() => {
       this.#append("user", message);
       state.interrupted = "user";

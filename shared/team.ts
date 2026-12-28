@@ -10,16 +10,22 @@ export interface Profile {
   /** Omitted on older profiles: no delegated decisions or messaging. */
   permissions?: AgentPermissions;
 }
-export interface AgentChannel { key: string; name: string; latest: number; waiting: boolean }
+export interface AgentChannel { key: string; name: string; latest: number; waiting: boolean; busy?: boolean }
 /** null is a general assignment, never a wildcard for all projects. */
 export interface Assignment { profile: string; product: string | null }
 export interface TeamConfig {
   schemaVersion: 1;
-  /** The built-in Manager always answers the owner. Peer messages are opt-in. */
+  /** Display name only; the built-in agent keeps its @manager identity and conversation. */
+  managerName?: string;
+  /** The built-in agent always answers the owner. Peer messages are opt-in. */
   managerPeers?: boolean;
   products: Product[];
   profiles: Profile[];
   jobs: (Assignment & { jobId: number })[];
+}
+export const DEFAULT_MANAGER_NAME = "Chief of Staff";
+export function managerName(config: TeamConfig): string {
+  return config.managerName ?? DEFAULT_MANAGER_NAME;
 }
 export interface TeamView { config: TeamConfig; revision: string; hasTerminal?: boolean }
 export interface TeamPreview extends TeamView { changes: string[]; applied: boolean }

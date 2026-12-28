@@ -6,7 +6,9 @@ import { agentCommand, supportsSessions } from "./agents.ts";
 import { HttpError } from "./http.ts";
 import { ManagerTurn } from "./manager-rpc.ts";
 import type { ManagerAnswer, ManagerHistory, ManagerMessage, ManagerState } from "./manager-types.ts";
-import type { Store } from "./store.ts";
+import { sanitizeText } from "./manager-inbox.ts";
+import { plainLine } from "./report.ts";
+import type { Run, Store } from "./store.ts";
 import { executionScope, profileBrief, profileRef, registry } from "./team.ts";
 
 export const MESSAGE_PAGE = 30;
@@ -169,6 +171,43 @@ export class AgentChannels {
       });
     }
   }
+  /** Deliver the assigned agent's own report to the owner, not to peers or the
+   * general Pi session. In particular, a project report is not a shared brief. */
+  report(run: Run) {
+    const { store } = this.#options;
+    const ref = run.profileSnapshot;
+    if (!ref || !run.finishedAt || !["succeeded", "failed", "timed_out"].includes(run.status)) return;
+    const job = store.getJob(run.jobId);
+    if (!job?.profile || job.profile.profile !== ref.profile || job.profile.scope !== ref.scope ||
+        ref.version < epoch(store, ref.profile) || !ownerChannel(ref.permissions?.messages ?? "none") ||
+        !this.enabled(ref.profile)) return;
+    const at = Date.parse(run.finishedAt);
+    // Prefer a personal note the agent already sent while doing this work.
+    const previous = store.db.prepare(`SELECT 1 FROM agent_messages WHERE profile=? AND
+      ((role='notification' AND at BETWEEN ? AND ?) OR (role='report' AND text LIKE ?)) LIMIT 1`)
+      .get(ref.profile, Date.parse(run.startedAt ?? run.createdAt), at, `Run #${run.id} · %`);
+    if (previous) return;
+    const summary = run.structuredResult?.headline || run.error || run.summary;
+    const detail = sanitizeText(summary?.slice(0, 1500).split("\n").map(plainLine).join(" "), 420);
+    const title = `Run #${run.id} · ${sanitizeText(job.name, 90)} · ${run.status.replace("_", " ")}`;
+    appendChannel(store, ref.profile, "report", detail ? title + "\n" + detail : title, at);
+    this.notify(ref.profile);
+  }
+
+  /** On upgrade, give an empty conversation one recent result, never a backlog. */
+  seedReports() {
+    const { store } = this.#options;
+    const latest = store.db.prepare(`SELECT id FROM runs WHERE finished_at >= ? AND status IN ('succeeded','failed','timed_out')
+      AND json_extract(profile_snapshot, '$.profile')=? ORDER BY finished_at DESC LIMIT 1`);
+    const since = new Date(Date.now() - 86_400_000).toISOString();
+    for (const channel of this.list()) {
+      if (channel.latest) continue;
+      const row = latest.get(since, channel.key);
+      const run = row && store.getRun(Number(row.id));
+      if (run && !store.itemRuns(run.itemId).some(r => r.id > run.id)) this.report(run);
+    }
+  }
+
   enabled(key: string) {
     const agent = registry(this.#options.store.db).config.profiles.find(p => p.key === key);
     return ownerChannel(agent?.permissions?.messages ?? "none");
@@ -184,7 +223,7 @@ export class AgentChannels {
     const latest = new Map(db.prepare("SELECT profile, max(id) AS latest FROM agent_messages GROUP BY profile").all()
       .map(r => [String(r.profile), Number(r.latest)]));
     return registry(db).config.profiles.filter(p => ownerChannel(p.permissions?.messages ?? "none")).map(({ key, name }) =>
-      ({ key, name, latest: latest.get(key) ?? 0, waiting: this.#sessions.get(key)?.waiting ?? false }));
+      ({ key, name, latest: latest.get(key) ?? 0, waiting: this.#sessions.get(key)?.waiting ?? false, busy: this.#sessions.get(key)?.busy ?? false }));
   }
   notify(key: string) { this.#sessions.get(key)?.emit("change"); }
   reconcile() {

@@ -28,9 +28,9 @@ const TIMESTAMP_PATTERN =
 const TEMP_PATH_PATTERN = /\/(?:private\/)?(?:tmp|var\/folders)\/\S+/g;
 
 /** Single-line, control-free, secret-redacted text safe to embed inside untrusted brief lines. */
-function sanitizeText(raw: string | null | undefined, max = 140): string {
+export function sanitizeText(raw: string | null | undefined, max = 140): string {
   if (!raw) return "";
-  const cleaned = stripVTControlCharacters(raw.slice(0, 1024))
+  const cleaned = stripVTControlCharacters(raw.slice(0, Math.max(max + 256, 1024)))
     .replace(URL_CREDENTIALS, "$1[redacted]@")
     .replace(AUTH_HEADER, "$1[redacted]")
     .replace(LABELED_SECRET_RE, "$1$2[redacted]")
@@ -180,6 +180,7 @@ export function managerInbox(store: Store, previous: Snapshot | null, runs = man
   const ids = [...grouped.keys()];
   const snapshot: Snapshot = {};
   const entries: Entry[] = [];
+  const candidates: number[] = [];
   const counts = new Map<ItemState, number>();
   let pending = 0, held = 0, waiting = 0;
   const add = (key: string, mark: unknown, line: string, priority: number, group?: number, update?: string) => {
@@ -210,6 +211,10 @@ export function managerInbox(store: Store, previous: Snapshot | null, runs = man
       const handoff = handoffs.get(id);
       const withPi = handoff && !handoff.returnedAt ? handoff.id : null;
       if (withPi) held++;
+      if (!handoff && !batch && !view.replied && job?.enabled && job.kind === "agent" && work.mode === "change" &&
+          (state === "approval" || state === "failed")) {
+        candidates.push(work.id);
+      }
       const report = handoff ? store.handoffReports(id).at(-1) : null;
       const commit = itemHeadCommit(listed);
       const head = commit && /^[a-f\d]{7,64}$/i.test(commit) ? commit : null;
@@ -289,5 +294,5 @@ export function managerInbox(store: Store, previous: Snapshot | null, runs = man
     append("Changes", delta, other.length ? MAX_BRIEF_CHARS * 0.75 : MAX_BRIEF_CHARS);
   }
   append(previous && changed ? "Also waiting (unchanged)" : "Actionable queue", lines(other), MAX_BRIEF_CHARS);
-  return { snapshot, changed, brief };
+  return { snapshot, changed, brief, candidates };
 }

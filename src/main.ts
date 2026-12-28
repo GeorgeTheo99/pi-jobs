@@ -145,7 +145,13 @@ const chats = new ChatRunner({
   piModels: runner.piModels,
   repos: runner.repos,
 });
-const manager = new JobManager({ store, repos: runner.repos, stateDir: config.stateDir, serverOrigin: `http://127.0.0.1:${config.port}` });
+const manager = new JobManager({ store, runner, repos: runner.repos, stateDir: config.stateDir, serverOrigin: `http://127.0.0.1:${config.port}` });
+manager.channels.seedReports();
+runner.on("finished", (run, { retrying }) => {
+  if (retrying) return;
+  try { manager.channels.report(run); }
+  catch { console.error("Could not post the agent's run report"); }
+});
 const handle = createApp({ config, store, runner, scheduler, chats, manager, notifier });
 // The manager checks its persisted clock first. Defer new work while an updater waits to drain.
 const checkManager = () => {

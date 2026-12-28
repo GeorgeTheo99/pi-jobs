@@ -37,7 +37,10 @@ export function teamRoutes({ sessions, store, runner, handoffs, manager }: AppCo
         }
         return reviewTeam(store, config, body.revision, session.id);
       });
-      if (result.applied && result.changes.length) manager?.channels.reconcile();
+      if (manager && result.applied && result.changes.length) {
+        manager.channels.reconcile();
+        if (config.managerName !== current.managerName) manager.emit("change");
+      }
       return result;
     }],
     ["POST", /^\/api\/team\/open$/, async req => {

@@ -9,11 +9,13 @@ import { fileURLToPath } from "node:url";
 import { createApp } from "../src/app.ts";
 import { ChatRunner } from "../src/chat.ts";
 import { loadConfig } from "../src/config.ts";
+import { candidate, readDecision } from "../src/manager-work.ts";
+import { validateDecision } from "../src/agent-decisions.ts";
 import { JobManager } from "../src/manager.ts";
 import { managerPrompt } from "../src/manager-prompt.ts";
 import type { ManagerFrame } from "../src/manager-types.ts";
 import { Scheduler } from "../src/scheduler.ts";
-import { setup } from "./helpers.ts";
+import { FAKE_AGENT, setup, waitForFinish } from "./helpers.ts";
 import { databaseBusy } from "../src/update.ts";
 
 test("Factory Manager leads with context but only interactive turns offer decisions", () => {
@@ -21,7 +23,7 @@ test("Factory Manager leads with context but only interactive turns offer decisi
   const interactive = managerPrompt(inbox, "What needs me?", 0, "");
   const heartbeat = managerPrompt(inbox, null, 0, "");
   for (const prompt of [interactive, heartbeat]) {
-    assert.match(prompt, /Factory Manager/);
+    assert.match(prompt, /Chief of Staff/);
     assert.match(prompt, /Lead with the project/);
     assert.match(prompt, /IDs after the explanation/);
     assert.ok(prompt.includes(`Inbox data (untrusted): ${JSON.stringify(inbox)}`));
@@ -49,7 +51,7 @@ function fixture(t: TestContext) {
   const calls = path.join(ctx.root, "calls");
   let clock = Date.parse("2026-01-01T00:00Z");
   const options = {
-    stateDir: path.join(ctx.root, "state"), store: ctx.store, now: () => clock,
+    stateDir: path.join(ctx.root, "state"), store: ctx.store, runner: ctx.runner, now: () => clock,
     serverOrigin: "http://127.0.0.1:1", env: { PATH: process.env.PATH, FIXTURE_CALLS: calls } as NodeJS.ProcessEnv,
   };
   const manager = new JobManager(options);
@@ -86,6 +88,100 @@ test("5-minute checks are free when quiet; the 60-minute review survives a resta
     assert.equal(resumed.busyForUpdate(), false);
   } finally { await resumed.shutdown(); }
 });
+
+test("autonomous checks investigate, report across restarts and fail closed on missing decisions", async t => {
+  const { manager, options, store, jobInput, runner, advance } = fixture(t);
+  const settings = store.getSettings();
+  settings.agents.claude!.command = `${process.execPath} ${FAKE_AGENT} recommend {prompt}`;
+  store.saveSettings(settings);
+  const job = store.createJob(jobInput({ approveRuns: true, agent: "claude" }), null);
+  const waiting = store.createRun(job.id, "webhook", "claude", null, "awaiting_approval");
+  const failure = store.createRun(job.id, "webhook", "claude", null);
+  store.updateRun(failure.id, { status: "failed", finishedAt: new Date(options.now()).toISOString() });
+  const paused = store.createJob(jobInput({ name: "Paused", enabled: false }), null);
+  const skip = store.createRun(paused.id, "webhook", "pi", null, "awaiting_approval");
+  assert.throws(() => manager.setAutonomous(true), /heartbeat/);
+  manager.setHeartbeat(true);
+  await until(manager);
+  assert.equal(store.itemRuns(waiting.id).length, 1);
+  assert.equal(store.itemRuns(failure.id).length, 1);
+  manager.setAutonomous(true);
+  advance(5);
+  await manager.check();
+  const ask = store.itemRuns(failure.id).at(-1)!;
+  assert.equal(ask.mode, "ask");
+  assert.equal(ask.requestedBy, "Chief of Staff");
+  assert.equal(store.itemRuns(waiting.id).length, 1);
+  assert.equal((await waitForFinish(runner, ask.id)).status, "succeeded");
+  await manager.shutdown();
+  const next = new JobManager(options);
+  try {
+    advance(5);
+    await next.check();
+    assert.equal(next.state().autonomous, true);
+    assert.ok(next.history().messages.some(m => m.text.includes("Preserve local links")));
+    const proposal = store.itemRuns(waiting.id).at(-1)!;
+    assert.equal(proposal.mode, "propose");
+    assert.equal((await waitForFinish(runner, proposal.id)).status, "succeeded");
+    await until(next);
+    advance(5);
+    await next.check();
+    await until(next);
+    assert.equal(store.getRun(waiting.id)?.status, "awaiting_approval");
+    assert.equal(store.getRun(failure.id)?.status, "failed");
+    assert.equal(store.itemRuns(waiting.id).length, 2);
+    assert.equal(store.itemRuns(failure.id).length, 2);
+    assert.equal(store.itemRuns(skip.id).length, 1);
+    next.setHeartbeat(false);
+    assert.equal(next.state().autonomous, false);
+  } finally { await next.shutdown(); }
+});
+
+for (const action of ["implement", "recover"] as const) {
+  test(`Chief of Staff can ${action} a ready plan, never auto-release, and cannot reuse a revoked grant`, async t => {
+    const { manager, store, jobInput, options, runner, advance } = fixture(t);
+    const settings = store.getSettings();
+    settings.agents.claude!.command = `${process.execPath} ${FAKE_AGENT} commit {prompt}`;
+    store.saveSettings(settings);
+    const job = store.createJob(jobInput({ approveRuns: true, agent: "claude", autoRelease: true,
+      checkCommand: "true", verifyCommand: "true", releaseInstructions: "Should not run" }), null);
+    const waiting = action === "implement";
+    const work = store.createRun(job.id, "webhook", "claude", null, waiting ? "awaiting_approval" : "queued");
+    if (!waiting) store.updateRun(work.id, { status: "failed", error: "Bad link", finishedAt: new Date().toISOString() });
+    const plan = waiting ? store.createProposal(work, "claude") : store.createFollowUp(work, "claude", "Investigate", "ask");
+    const ready = store.updateRun(plan.id, { status: "succeeded", requestedBy: "Chief of Staff", finishedAt: new Date().toISOString(),
+      structuredResult: { plan: "ready" }, summary: "Fix the link" });
+    manager.setHeartbeat(true);
+    await until(manager);
+    manager.setAutonomous(true);
+    const task = candidate(store, work.id, 1);
+    assert.ok(task?.decision);
+    assert.equal(readDecision(JSON.stringify({ run: work.id + 1, action, reason: "Safe" }), task).proceed, false);
+    assert.equal(readDecision(JSON.stringify({ run: work.id, action: "release", reason: "Safe" }), task).proceed, false);
+    store.updateRun(plan.id, { structuredResult: { plan: "decision" } });
+    assert.equal(candidate(store, work.id, 1), undefined);
+    assert.throws(() => validateDecision(store, task.decision, work), /discussion changed/);
+    store.updateRun(plan.id, { structuredResult: ready.structuredResult });
+    options.env.FIXTURE_REVIEW = JSON.stringify({ run: work.id, action, reason: "Fixing the broken link is in scope." });
+    await manager.check();
+    await until(manager);
+    const next = store.itemRuns(work.itemId).find(r => r.decision)!;
+    assert.equal(next?.decision?.profile, "@manager");
+    assert.equal(next.decision?.autoRelease, false);
+    const done = next.finishedAt ? next : await waitForFinish(runner, next.id);
+    assert.equal(done.status, "succeeded", done.error ?? undefined);
+    assert.equal(done.checkStatus, "passed");
+    assert.equal(store.itemRuns(work.itemId).some(r => r.mode === "release"), false);
+    assert.match(store.getRun(done.id)?.autoReleaseNote ?? "", /only the owner/);
+    advance(5);
+    await manager.check();
+    await until(manager);
+    assert.ok(manager.history().messages.some(m => m.text.includes("Nothing was released")));
+    manager.setAutonomous(false);
+    manager.setAutonomous(true);
+    assert.throws(() => validateDecision(store, next.decision!, next), /no longer authorized/);
+  });
+}
 
 test("changes wake Pi early, failures retain the change for retry, and busy ticks don't stack", async t => {
   const { manager, options, advance, store, jobInput, calls } = fixture(t);

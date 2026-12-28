@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { noPermissions, type AgentPermissions, type Assignment, type ProfileRef, type TeamConfig, type TeamPreview } from "../shared/team.ts";
+import { managerName, noPermissions, type AgentPermissions, type Assignment, type ProfileRef, type TeamConfig, type TeamPreview } from "../shared/team.ts";
 import { agentCommand, interactivePiArgv, supportsSessions } from "./agents.ts";
 import { HttpError, safeEqual } from "./http.ts";
 import type { Job, Settings, Store } from "./store.ts";
@@ -94,7 +94,7 @@ function permissions(raw: unknown): AgentPermissions {
 }
 
 export function parseTeam(input: unknown): TeamConfig {
-  const data = fields(input, ["schemaVersion", "products", "profiles", "jobs", "managerPeers"]);
+  const data = fields(input, ["schemaVersion", "products", "profiles", "jobs", "managerName", "managerPeers"]);
   if (data.schemaVersion !== 1) throw new HttpError(400, "Expected team schema version 1");
   const products = list(data.products === undefined ? [] : data.products, "projects").map(raw => {
     const p = fields(raw, ["key", "name", "brief"]);
@@ -118,6 +118,7 @@ export function parseTeam(input: unknown): TeamConfig {
   });
   unique(jobs.map(j => j.jobId), "job assignment");
   const config: TeamConfig = { schemaVersion: 1, products, profiles, jobs,
+    ...(data.managerName !== undefined && { managerName: text(data.managerName, "Chief of Staff name") }),
     ...(flag(data.managerPeers, "managerPeers") && { managerPeers: true }) };
   if (Buffer.byteLength(JSON.stringify(config, null, 2)) > 1024 * 1024) throw new HttpError(413, "Team configuration exceeds 1 MiB");
   for (const link of jobs) profileRef({ config, version: 0 }, link);
@@ -153,8 +154,10 @@ export function reviewTeam(store: Store, config: TeamConfig, expected?: unknown,
   checkLaunchers(config, settings);
   const changes: string[] = [];
   const changedProfiles = new Set<string>();
+  const name = managerName(config);
+  if (name !== managerName(old.config)) changes.push(`Rename ${managerName(old.config)} to ${name}`);
   if (!!config.managerPeers !== !!old.config.managerPeers) {
-    changes.push(`${config.managerPeers ? "Allow" : "Stop"} messages between Manager and participating agents`);
+    changes.push(`${config.managerPeers ? "Allow" : "Stop"} messages between ${name} and participating agents`);
     changedProfiles.add("@manager");
   }
   for (const group of ["products", "profiles"] as const) {

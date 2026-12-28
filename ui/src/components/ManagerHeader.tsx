@@ -1,6 +1,7 @@
 import { Activity, ChevronDown } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ManagerState } from "../../../src/manager-types";
+import { DEFAULT_MANAGER_NAME } from "../../../shared/team";
 import { api } from "@/lib/api";
 import { dateTime, relativeTime } from "@/lib/format";
 import { useNow } from "@/lib/usePoll";
@@ -27,7 +28,7 @@ export function ManagerHeader({ data, busy, offline }: {
   const reviews = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const now = Math.max(useNow(), lastCheck ?? 0, lastReview ?? 0);
-  const mode = !heartbeat ? "On demand" : live?.review ? "In progress" : "Automatic";
+  const mode = !heartbeat ? "On demand" : live?.review ? "In progress" : data.autonomous ? "Autonomous" : "Automatic";
   const warning = offline ? "Disconnected. Reconnecting…" : error ?? (heartbeat ? data.reviewError : null);
 
   useEffect(() => {
@@ -50,18 +51,18 @@ export function ManagerHeader({ data, busy, offline }: {
     };
   }, [open]);
 
-  async function changeHeartbeat() {
+  async function update(change: { heartbeat: boolean } | { autonomous: boolean }) {
     if (saving) return;
     setSaving(true);
     setError(null);
-    try { await api.changeManager({ heartbeat: !heartbeat }); }
+    try { await api.changeManager(change); }
     catch (err) { setError(err instanceof Error ? err.message : "Couldn’t change Inbox reviews. Try again."); }
     finally { setSaving(false); }
   }
 
   return <>
     <header className="relative z-10 flex shrink-0 flex-wrap items-center gap-x-2 border-b border-steel/40 pb-1 sm:pb-3">
-      <h1 className="page-heading">Manager</h1>
+      <h1 className="page-heading line-clamp-2 min-w-0 wrap-anywhere" title={data.name}>{data.name ?? DEFAULT_MANAGER_NAME}</h1>
       <div className="ml-auto" ref={reviews}>
         <button ref={trigger} type="button" aria-expanded={open} aria-controls="manager-reviews" aria-label={`Inbox reviews: ${mode}`}
           className="group flex min-h-11 cursor-pointer items-center gap-1 rounded-md text-[13px] text-fog hover:text-bone aria-expanded:text-bone"
@@ -73,15 +74,23 @@ export function ManagerHeader({ data, busy, offline }: {
         <div id="manager-reviews" hidden={!open}
           className="absolute top-full right-0 max-h-[calc(100cqh-5.5rem)] w-92 max-w-full space-y-3 overflow-y-auto overscroll-contain rounded-xl border border-steel bg-inkwell p-4 text-sm shadow-lg @min-[32rem]:max-h-[calc(100cqh-3.25rem)]">
           <p><strong className="font-semibold">The heartbeat is optional.</strong> Jobs, watches and chat work without it.</p>
-          <p className="text-fog">When it’s on, Pi posts Inbox updates here even with the app closed. These reviews can’t approve work.</p>
+          <p className="text-fog">Get Inbox updates here even with the app closed. Pausing also turns off autonomous work.</p>
           <dl className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-1 text-[13px]">
             <dt className="text-fog">Local check</dt><dd className="text-right">Every 5 minutes</dd>
             <dt className="text-fog">Pi review</dt><dd className="text-right">On key changes or hourly</dd>
           </dl>
           <p id="manager-review-cost">Reviews use model tokens: about 24 calls on a quiet day.</p>
           {open && <ErrorNote error={warning} />}
+          {heartbeat && <div className="space-y-1 border-y border-steel/40 py-3">
+            <label className="flex min-h-9 items-center gap-2 font-semibold">
+              <input type="checkbox" checked={!!data.autonomous} disabled={saving || offline || busy}
+                aria-describedby="autonomy-cost" onChange={e => void update({ autonomous: e.target.checked })} />
+              Start work and recover failures
+            </label>
+            <p id="autonomy-cost" className="text-fog">Includes existing and new work on enabled agent jobs. The Chief of Staff can request plans, approve implementation and retry failed work. Jobs may push review branches. No daily cap on model calls. You approve releases.</p>
+          </div>}
           <button type="button" disabled={offline || busy} aria-disabled={saving} aria-describedby="manager-review-cost"
-            className="btn btn-pi aria-disabled:opacity-50" onClick={() => void changeHeartbeat()}>
+            className="btn btn-pi aria-disabled:opacity-50" onClick={() => void update({ heartbeat: !heartbeat })}>
             {saving ? "Saving…" : heartbeat ? "Pause heartbeat" : "Start heartbeat"}
           </button>
           {(lastCheck !== null || lastReview !== null) && <dl className="space-y-1 border-t border-steel/50 pt-3 text-[13px]">

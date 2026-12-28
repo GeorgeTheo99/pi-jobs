@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useEffect, useMemo, useState } from "react";
+import { DEFAULT_MANAGER_NAME } from "../../../shared/team";
 import type { ManagerFrame } from "../../../src/manager-types";
 import { api, ApiError, CHANGED_EVENT } from "./api";
 
+export const ManagerName = createContext(DEFAULT_MANAGER_NAME);
 export const seenKey = (key?: string) => key ? `pi-jobs-channel-seen:${key}` : "pi-jobs-manager-seen";
 
 /** Each connection starts with a fresh tail. Keep older pages unless we missed an entire page. */

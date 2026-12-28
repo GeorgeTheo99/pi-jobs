@@ -33,6 +33,9 @@ test("team changes require reviewed, paused and idle jobs; preserve legacy and c
   assert.throws(() => assign(store, config), /Pause/);
   assert.throws(() => assign(store, team(command.id)), /existing agent job/);
   assert.throws(() => parseTeam({ ...config, autoRelease: true }), /Expected only/);
+  for (const managerName of [null, true, " ", "two\nlines", "a".repeat(81)]) {
+    assert.throws(() => parseTeam({ ...config, managerName }), /Chief of Staff name/);
+  }
   assert.throws(() => parseTeam({ ...config, profiles: [...config.profiles, ...config.profiles] }), /Duplicate/);
   assert.throws(() => team(initial.id, "missing"), /not assigned/);
   const paused = store.updateJob(initial.id, { ...initial, enabled: false }, null)!;

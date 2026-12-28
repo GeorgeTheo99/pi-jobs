@@ -8,7 +8,7 @@ session, [pi-shared](https://github.com/GeorgeTheo99/pi-shared)'s `jobs_*` tools
 run and inspect jobs in natural language. [Command jobs](#command-jobs) run any shell command on
 the same triggers, in place of cron or launchd jobs.
 
-[**Manager**](#job-manager) is the home page: one continuing Pi session with live replies
+[**Chief of Staff**](#chief-of-staff) is the home page: one continuing Pi session with live replies
 and clickable decisions. The [**Inbox**](#the-inbox) is still the queue, available with or
 without Pi. [**Agents**](#agent-profiles) gives each person on your team a reusable
 role, a dedicated Pi conversation and optional messaging, approval and release permissions.
@@ -253,18 +253,18 @@ read its configuration and see recent tasks. **History** shows prior tasks and P
 ## Outcomes
 
 An outcome describes a result, not an attempt. Go to **Outcomes** (`/outcomes`),
-choose **Track outcome** on an Inbox selection or unlinked run, or tell Job Manager
-“Track whether customers receive one receipt per order, even after a retry.” A Manager
+choose **Track outcome** on an Inbox selection or unlinked run, or tell the Chief of Staff
+“Track whether customers receive one receipt per order, even after a retry.” A tracking
 proposal opens an editable draft. Only **Start tracking** saves it.
 
 - Set a goal and observable success criteria. Link up to 50 items, even from different
   jobs. A batch links its originals, so the outcome follows them through splits, new
   batches and follow-ups. Missing work stays visible if its job is deleted.
-- Job Manager sees open outcomes in its bounded brief. The existing optional heartbeat
+- The Chief of Staff sees open outcomes in its bounded brief. The existing optional heartbeat
   can flag changes; it cannot start work. Linked agents receive open goals and criteria
   on future turns, as do related **Open in Pi** briefings. Use non-sensitive text suitable
   for all linked jobs. Evidence notes are not added to worker prompts.
-- **Ask Manager** drafts a review request. A successful run, closed item or release
+- **Ask Chief of Staff** drafts a review request. A successful run, closed item or release
   does not verify an outcome. **Verify** records your evidence, **Stop** requires
   a reason, and **Reopen** keeps earlier decisions. None of these actions starts,
   approves, releases, cancels or closes work. A stale edit or decision is rejected.
@@ -316,7 +316,7 @@ to see work at a particular stage across statuses. On phones, use the work list 
 without connections. Select a job for its work, or open an agent’s instructions or flow.
 **Connections** shows which jobs referred to other jobs’ work. Read each row from the source
 job to the related job and expand the connection to see the records. Filtering by repository
-keeps the other endpoint visible. **Ask Manager** drafts a question without sending it.
+keeps the other endpoint visible. **Ask Chief of Staff** drafts a question without sending it.
 **Open in Pi** previews a briefing for the same selection.
 
 - **Recorded**: a watch item references an earlier failed or timed-out run
@@ -341,7 +341,7 @@ Use job IDs, a single-line label (1–80 characters), and the previous label for
 Use `expectedLabel: null` to create or `label: null` to remove. Up to 500 plans,
 one per directed pair.
 
-Ask Job Manager to draft a flow for an existing job. A proposed diagram opens via
+Ask the Chief of Staff to draft a flow for an existing job. A proposed diagram opens via
 **Review in job**. Inspect the steps and edit or cancel before saving. Older proposals
 cannot overwrite a changed job. A job's own chat can also suggest a change as a
 separate review card. Manager and Chat API credentials cannot apply flows directly.
@@ -528,11 +528,13 @@ deployment or verification didn't finish.
 - **It runs as you.** The checkout holds what the agent wrote, release scripts included, and runs
   with your credentials. Review **Changes** before releasing, especially diffs flagged as touching check or hook files.
 
-### Job Manager
+<a id="job-manager"></a>
 
-Open **Manager** (`/`) and ask “Which failures are related?” or “What's ready to release?”
+### Chief of Staff
+
+Open **Chief of Staff** (`/`) and ask “Which failures are related?” or “What's ready to release?”
 The same conversation follows you across devices. On wide screens, the work summary links
-to waiting items, open outcomes and recent work in progress. **Ask Manager** in Factory or
+to waiting items, open outcomes and recent work in progress. **Ask Chief of Staff** in Factory or
 Outcomes adds a question to your draft without sending it or answering any pending confirmation.
 Pi streams its reply and current activity. Choose an option or type your own answer.
 For example, **Start combined run** covers all the items listed in one decision.
@@ -550,7 +552,8 @@ a server share the conversation and can answer its questions. It needs a Pi laun
 `--mode rpc`, `--session-id`, `agent_settled` and extension UI dialogs. The agent picker starts
 with the Pi-compatible default in Settings (otherwise Pi). It changes the launcher for this
 session without changing job defaults. Existing Inbox chats and **Open in Pi** handoffs are
-separate. No tmux window is needed for Job Manager.
+separate. No tmux window is needed. Change the name in **Agents → Chief of Staff → Edit**.
+The home conversation and its history stay the same. The stable peer key is `@manager`.
 
 **Inbox reviews** are **On demand** by default. Chat, job schedules and watches work without
 the heartbeat. Choose **Inbox reviews → Start heartbeat** for **Automatic** reviews. Pi reviews
@@ -558,7 +561,7 @@ the Inbox on first use and the server keeps watching even with every browser clo
 **Pause heartbeat** returns to on-demand reviews without stopping jobs or the conversation.
 
 - Every five minutes, local code checks the Inbox for changed decisions, failures, handoffs,
-  pending releases, findings and broken watches. An unchanged check makes **no model call**.
+  pending releases, findings and broken watches. A quiet check with no work due makes **no model call**.
 - An actionable change or an hour since the last successful review triggers one Pi review.
   On a quiet day that's about 24 model calls. Checks continue during open decisions; missed intervals
   coalesce. Failed reviews leave changes pending for the next check. Your message takes
@@ -569,13 +572,29 @@ the Inbox on first use and the server keeps watching even with every browser clo
   Use a provider that respects Pi's tool selection. An Antigravity session can be used
   interactively but not for unattended reviews because it runs its own tools.
 
+**Autonomous work is a separate opt-in.** With the heartbeat on, select **Inbox reviews →
+Start work and recover failures**. This covers existing and new items on enabled agent jobs.
+It can use additional model calls without a daily quota. Pausing the heartbeat also turns
+autonomy off. Stop already running work from its run page.
+
+- The Chief of Staff requests missing proposals and investigates failures. For a concrete
+  ready plan, a separate tool-free Pi turn reviews that item. The server rechecks the job,
+  discussion and grant before starting implementation or recovery. No decision from a
+  general Inbox review, peer message or chat can be used here.
+- The normal queue, worktree, setup, check, retry and branch push settings apply. **Only you
+  can release items started by the Chief of Staff**, even when automatic release is on.
+  The home conversation records starts, holds and results. Repeated failures without
+  progress stop recovery. Commands, release attempts, batches, handoffs, linked findings
+  and unresolved choices stay with you. This is job orchestration, not a sandbox for
+  the configured launchers or shell commands.
+
 The server resumes the same private Pi session for owner messages. Its local RPC process
 stays available between turns, including for extension state such as a pending bulk preview.
 Changing launcher or signing in with a different token resumes the transcript in a fresh
 process. An interrupted request is never automatically replayed. The authenticated API
 provides `GET /api/manager` (recent messages, `?before=<id>` for earlier ones), `/attention`,
 `/stream` (SSE using the Authorization header), `POST /api/manager/messages`, `/answer`,
-`/cancel` and `PATCH /api/manager` (`heartbeat` or `agent`). Answers are bound to both the
+`/cancel` and `PATCH /api/manager` (`heartbeat`, `autonomous` or `agent`). Answers are bound to both the
 turn and the specific question. A second browser can't reuse an old approval.
 
 ### Chat
@@ -845,7 +864,7 @@ A failing command is logged; it never holds up a run.
 ## Agent profiles
 
 Open **Agents → Add agent**. Give the agent a stable key, responsibilities and a Pi launcher.
-Choose **Messages**, review and save. For a web conversation select **Message**, or
+Choose **Messages**, review and save. Select an agent’s name to open its conversation, or
 enter a topic and select **Open in Pi** for a separate terminal conversation. Neither
 requires a project, scheduled job or outcome. Opening the same topic focuses the live tmux window or resumes the saved Pi
 session after exit. Use **Sessions** to find previous conversations.
@@ -874,20 +893,22 @@ and **Return to pi-jobs** when finished. Command jobs and unassigned jobs need n
 In **Agents → Edit**, choose who each agent can message in pi-jobs. Existing profiles
 get no new access on upgrade. The form suggests **Me only** for a new profile.
 
-| Messages | Your conversation tab | Messages with other agents |
+| Messages | Your conversation | Messages with other agents |
 | --- | --- | --- |
 | Me only | Yes | No |
 | Agents only | No | Yes |
 | Me and agents | Yes | Yes |
 | Neither | No | No |
 
-- Each enabled tab uses a separate, continuing Pi session with its profile's launcher.
-  The dot means a new message on this device; **!** means Pi needs an answer.
-  Reports sent to you from elsewhere appear as notifications in that agent's conversation.
-  Turning off the tab stops an active turn, not its jobs, and keeps history for later.
+- **Agents** shows chat activity, pending questions, last results and next scheduled runs.
+  Its navigation badge collects unread messages and questions. Each conversation uses a separate, continuing Pi session with its profile's launcher.
+  Assigned agents post a personal note or an excerpt of their final report with a run link.
+  Empty conversations can start with the latest matching result from the past day. Automatic
+  report excerpts are for you, not inputs to the general chat or another agent.
+  Turning off owner messages stops an active turn, not its jobs, and keeps history for later.
   This is in-app messaging, not a new external notification service. **Open in Pi**
-  stays available for owner-initiated terminal topics regardless of the tab setting.
-- Both agents must allow peer messages. For Manager, use **Edit Manager messaging**.
+  stays available for owner-initiated terminal topics regardless of messaging settings.
+- Both agents must allow peer messages. For the Chief of Staff, use **Edit** in Agents.
   Messages wait in the recipient's mailbox and the next eligible turn sees an unread count.
   A peer message never starts a job or model turn, answers a dialog, or transfers permission.
   If either side opts out, their messages are unavailable until both opt back in.
@@ -896,7 +917,7 @@ get no new access on upgrade. The form suggests **Me only** for a new profile.
   with a grant can act without asking you on **assigned jobs only**. Its web channel
   covers its assignments; a Pi topic or job is limited to assignments in that exact
   project (including no project). No named role, including “CEO”, is required to approve.
-  The built-in Manager continues to act for you, not as an autonomous approver.
+  The Chief of Staff’s [autonomous work](#chief-of-staff) setting is independent.
 - **Approve runs** allows a pending run to start. An unresolved choice, an active handoff,
   a batch or a linked finding still needs owner review. An agent approval alone cannot
   auto-release the result: the agent also needs release permission and the job must
@@ -969,7 +990,7 @@ Launchers and numeric job IDs refer to this server. Preview the exact document a
 server or the relevant settings change. The API is `GET /api/team`, `POST /api/team` with
 `{config, base?, revision?}` (omit `revision` to preview; `base` is the GET revision), and
 `POST /api/team/open` with `{profile, topic, product?}`. `GET /api/channels` lists your enabled
-agent tabs. Each `/api/channels/<key>` supports the same history, stream, messages, answer
+agent conversations. Each `/api/channels/<key>` supports the same history, stream, messages, answer
 and cancel routes as Manager, without Manager settings. The `/api/agent` endpoints require a
 live agent credential; personal tokens cannot select a sender by name.
 

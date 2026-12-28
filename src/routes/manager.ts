@@ -93,6 +93,7 @@ export function managerRoutes(ctx: AppContext, manager: JobManager): Route[] {
       const body = await readJson(req);
       if (Object.keys(body).length !== 1) throw new HttpError(400, "Change one Job Manager setting at a time.");
       if (typeof body.heartbeat === "boolean") manager.setHeartbeat(body.heartbeat);
+      else if (typeof body.autonomous === "boolean") manager.setAutonomous(body.autonomous);
       else if (body.agent === null || typeof body.agent === "string") {
         const error = body.agent === null ? null : await agentError(body.agent, ctx.store.getSettings(), ctx.runner.piModels);
         if (error) throw new HttpError(400, error);

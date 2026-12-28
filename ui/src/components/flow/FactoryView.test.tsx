@@ -84,7 +84,7 @@ test("one status per item; stages and repository filters scope the view and both
   fireEvent.change(screen.getByLabelText("Repository"), { target: { value: "2" } });
   expect(details().getByText("Issue 12")).toBeTruthy();
   expect(details().queryByText("Issue 14")).toBeNull();
-  click("Ask Manager");
+  click("Ask Chief of Staff");
   expect(ask).toHaveBeenCalledWith(expect.stringContaining("for run IDs 12."));
   const preview = vi.spyOn(api, "managePrompt").mockRejectedValue(new Error("Stop at preview"));
   click("Open in Pi");
@@ -139,7 +139,7 @@ test("selecting a cross-repo connection scopes the actions to that direction, no
   expect(details().getByText(/both repositories/)).toBeTruthy();
   expect(details().getByText("#81").getAttribute("href")).toBe("/runs/81");
   expect(details().queryByText("#90")).toBeNull();
-  click("Ask Manager");
+  click("Ask Chief of Staff");
   expect(ask).toHaveBeenCalledWith(expect.stringContaining("job #1 to job #2 for run IDs 81, 82"));
   click(/^Implement to Watch/);
   expect(details().getByText(/verified finding/)).toBeTruthy();
@@ -177,7 +177,7 @@ test("an empty map can start from a paused command, with job-only scope and no s
   const { ask, save } = show({ plans: [], evidence: [], truncated: false });
   fireEvent.click(await screen.findByRole("button", { name: /Jobs & flows/ }));
   click(/Backup.*Paused/);
-  click("Ask Manager");
+  click("Ask Chief of Staff");
   expect(ask).toHaveBeenCalledWith(expect.stringContaining("Factory job #4."));
   click("Plan a connection");
   fireEvent.change(screen.getByLabelText("Label"), { target: { value: " Review backup " } });
@@ -189,7 +189,7 @@ test("an empty map can start from a paused command, with job-only scope and no s
   expect(save).toHaveBeenCalledWith({ from: 4, to: 3, label: "Review backup", expectedLabel: null });
   await screen.findByRole("region", { name: "Connection details" });
   expect(details().getAllByText("Review backup").length).toBeGreaterThan(0);
-  click("Ask Manager");
+  click("Ask Chief of Staff");
   expect(ask).toHaveBeenLastCalledWith(expect.stringContaining("connection from job #4 to job #3."));
   const preview = vi.spyOn(api, "managePrompt").mockRejectedValue(new Error("Stopped at preview"));
   click("Open in Pi");

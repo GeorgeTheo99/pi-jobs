@@ -9,6 +9,16 @@ import type { FlowHistory } from "../../../shared/flow-usage";
 /** A built-in agent (pi, claude, codex) or one added in Settings by name, such as "pi-claude". */
 export type AgentId = string;
 
+export interface ManagerAttention {
+  name: string;
+  latest: number;
+  waiting: boolean;
+  busy: boolean;
+  heartbeat: boolean;
+  autonomous: boolean;
+  lastCheck: number | null;
+}
+
 export type ManagementContext = {
   scope: "jobs" | "inbox" | "activity" | "sessions" | "settings";
   jobIds?: number[];
@@ -810,8 +820,8 @@ export const api = {
   ...conversation("/api/manager"),
   channels: () => request<AgentChannel[]>("GET", "/api/channels"),
   channel: (key: string) => conversation(`/api/channels/${encodeURIComponent(key)}`),
-  managerAttention: () => request<{ latest: number; waiting: boolean }>("GET", "/api/manager/attention"),
-  changeManager: (change: { heartbeat: boolean } | { agent: string | null }) => request("PATCH", "/api/manager", change),
+  managerAttention: () => request<ManagerAttention>("GET", "/api/manager/attention"),
+  changeManager: (change: { heartbeat: boolean } | { autonomous: boolean } | { agent: string | null }) => request("PATCH", "/api/manager", change),
   tokens: () => request<ApiToken[]>("GET", "/api/tokens"),
   /** `token` is optional: an owner-chosen token instead of a generated one. */
   createToken: (name: string, token?: string) =>

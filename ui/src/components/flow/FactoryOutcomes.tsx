@@ -1,10 +1,11 @@
 import { ArrowLeft, ArrowUpRight, ChevronRight, CircleCheck, MessageCircle, Plus, RotateCcw } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useContext, useLayoutEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { linkedProgress, type Outcome, type OutcomeChange, type OutcomeDraft, type OutcomeItem } from "../../../../shared/outcomes";
 import { api, type Job } from "@/lib/api";
 import { dateTime } from "@/lib/format";
 import { itemTitle, type Item } from "@/lib/items";
+import { ManagerName } from "@/lib/useManager";
 import { usePoll, useRefreshOnChange } from "@/lib/usePoll";
 import { OpenInPi } from "../OpenInPi";
 import { ErrorNote, PageHeader, Skeleton } from "../ui";
@@ -47,6 +48,7 @@ function WorkPicker({ items, jobs, links, ids, onChange }: Work & {
 function Editor({ edit, latest, items, jobs, cancel, saved, refresh }: Work & {
   edit: Edit; latest?: Outcome; cancel: () => void; saved: (outcome: Outcome) => void; refresh: () => void;
 }) {
+  const manager = useContext(ManagerName);
   const original = edit.action === "create" ? edit.draft : edit.original;
   const [goal, setGoal] = useState(original.goal);
   const [success, setSuccess] = useState(original.success);
@@ -81,7 +83,7 @@ function Editor({ edit, latest, items, jobs, cancel, saved, refresh }: Work & {
   return <form onSubmit={event => { event.preventDefault(); void save(); }}>
     <fieldset className="grid min-w-0 gap-4" disabled={saving}>
       {drafting ? <>
-        <p className="max-w-prose text-fog">Job Manager and future agents on linked work receive the goal and criteria. Tracking doesn’t start work or grant permission.</p>
+        <p className="max-w-prose text-fog wrap-anywhere">{manager} and future agents on linked work receive the goal and criteria. Tracking doesn’t start work or grant permission.</p>
         <label className="control-label">Goal<input autoFocus required className="field mt-1.5" maxLength={240} value={goal} onChange={e => setGoal(e.target.value)} /></label>
         <label className="control-label">Success criteria<textarea required className="field mt-1.5" rows={3} maxLength={1500} value={success} onChange={e => setSuccess(e.target.value)} /></label>
         <WorkPicker items={items} jobs={jobs} links={edit.action === "create" ? [] : edit.original.items} ids={ids} onChange={setIds} />
@@ -204,14 +206,15 @@ function Overview({ outcome, start, editing }: {
 }
 
 function WorkSection({ outcome, onAsk, editing }: { outcome: Outcome; onAsk: Props["onAsk"]; editing: boolean }) {
+  const manager = useContext(ManagerName);
   const runIds = [...new Set(outcome.items.flatMap(link => link.runId === null ? [] : [link.runId]))];
   return <div className="pt-2">
     <div className={`flex flex-wrap items-center justify-between gap-3 pb-2 ${outcome.items.length ? "border-b border-steel/45" : ""}`}>
       {outcome.items.length ? <h3 className="font-semibold">Linked work <span className="ml-1 font-normal text-fog tabular-nums">{outcome.items.length}</span></h3>
         : <p className="text-fog">No linked work</p>}
       {!editing && <div className="flex flex-wrap gap-2">
-        {onAsk && <button type="button" className="btn btn-ghost" onClick={() => onAsk(`Review outcome #${outcome.id} against its success criteria. What remains? Recommend only.`)}>
-          <MessageCircle aria-hidden className="size-4" />Ask Manager
+        {onAsk && <button type="button" className="btn btn-ghost whitespace-normal wrap-anywhere" onClick={() => onAsk(`Review outcome #${outcome.id} against its success criteria. What remains? Recommend only.`)}>
+          <MessageCircle aria-hidden className="size-4 shrink-0" />Ask {manager}
         </button>}
         {!!runIds.length && <OpenInPi scope="inbox" runIds={runIds} title={outcome.goal} />}
       </div>}

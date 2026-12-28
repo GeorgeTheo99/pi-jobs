@@ -69,7 +69,7 @@ beforeEach(() => {
     })),
   });
   vi.spyOn(api, "items").mockResolvedValue([]);
-  vi.spyOn(api, "managerAttention").mockResolvedValue({ latest: 0, waiting: false });
+  vi.spyOn(api, "managerAttention").mockResolvedValue({ name: "Chief of Staff", latest: 0, waiting: false, busy: false, heartbeat: false, autonomous: false, lastCheck: null });
   vi.spyOn(api, "channels").mockResolvedValue([]);
   vi.spyOn(api, "chats").mockResolvedValue([]);
   vi.spyOn(api, "handoffs").mockResolvedValue([]);

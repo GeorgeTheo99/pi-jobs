@@ -41,7 +41,7 @@ export function WorkspacePage({ outcomes = false }: { outcomes?: boolean }) {
     const draft = getChatDraft("job-manager");
     const next = draft.trim() ? draft + "\n\n" + question : question;
     if (next.length > 20_000) {
-      setError("The question won’t fit alongside your Manager draft. Shorten the draft or select fewer items.");
+      setError("The question won’t fit alongside your draft. Shorten the draft or select fewer items.");
       return;
     }
     setChatDraft("job-manager", next);

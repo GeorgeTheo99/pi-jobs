@@ -1,7 +1,7 @@
 /** Wire types shared with the browser. No Pi protocol records or tool arguments leave the server. */
 export interface ManagerMessage {
   id: number;
-  role: "user" | "assistant" | "review" | "notice" | "notification" | "decision";
+  role: "user" | "assistant" | "review" | "notice" | "notification" | "report" | "decision";
   text: string;
   at: number;
 }
@@ -26,11 +26,13 @@ export interface ManagerLive {
 }
 
 export interface ManagerState {
+  name?: string;
   /** Present only on a named agent's owner channel. */
   channel?: { key: string; name: string };
   agent: string | null;
   defaultAgent: string;
   heartbeat: boolean;
+  autonomous?: boolean;
   lastCheck: number | null;
   lastReview: number | null;
   reviewError: string | null;

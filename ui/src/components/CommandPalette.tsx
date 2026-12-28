@@ -1,5 +1,6 @@
 import { useId, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { DEFAULT_MANAGER_NAME } from "../../../shared/team";
 import { api } from "@/lib/api";
 import { repoName } from "@/lib/format";
 import { usePoll } from "@/lib/usePoll";
@@ -7,13 +8,13 @@ import { Modal } from "./Modal";
 import { ErrorNote } from "./ui";
 
 const shortcuts = ([
-  ["Manager", "/"], ["Inbox", "/inbox"], ["Outcomes", "/outcomes"], ["Factory", "/factory"],
+  ["Inbox", "/inbox"], ["Outcomes", "/outcomes"], ["Factory", "/factory"],
   ["Agents", "/team"], ["Jobs", "/jobs"], ["Sessions", "/sessions"], ["Activity", "/runs"],
   ["New job", "/jobs/new"], ["New chat", "/chats"], ["Failed runs", "/runs?filter=failed"],
   ["Settings", "/settings"],
 ] as const).map(([label, path]) => ({ label, path, detail: "" }));
 
-export function CommandPalette({ onClose }: { onClose: () => void }) {
+export function CommandPalette({ managerName, onClose }: { managerName: string; onClose: () => void }) {
   const { data, error } = usePoll(api.jobs, null);
   const outcomes = usePoll(api.outcomes, null);
   const navigate = useNavigate();
@@ -21,7 +22,8 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
   const list = useRef<HTMLUListElement>(null);
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
-  const results = [...shortcuts, ...(outcomes.data ?? []).map(({ id, goal, status }) => ({
+  const home = { label: managerName, path: "/", detail: managerName === DEFAULT_MANAGER_NAME ? "Home" : `Home · ${DEFAULT_MANAGER_NAME}` };
+  const results = [home, ...shortcuts, ...(outcomes.data ?? []).map(({ id, goal, status }) => ({
     label: goal, path: `/outcomes?id=${id}`, detail: `Outcome #${id} · ${status === "verified" ? "owner verified" : status}`,
   })), ...(data ?? []).map((job) => ({
     label: job.name, path: `/jobs/${job.id}`, detail: `#${job.id} · ${repoName(job.repoPath)}${job.archived ? " · Archived" : ""}`,
