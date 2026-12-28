@@ -82,6 +82,16 @@ test("ask_user accepts a custom reply directly without injecting it as a new own
   assert.equal(count, 1);
 });
 
+test("legacy argument dumps and incomplete terminal pages cannot become approval buttons", async t => {
+  const { make, events, replies } = fixture(t);
+  for (const old of ["[old-page]", "[old-request]", "[old-fix]", "[old-reply]"]) {
+    const result = await make().run(old);
+    assert.match(result.error!, /Nothing was approved/);
+  }
+  assert.deepEqual(replies, []);
+  assert.doesNotMatch(events.join(""), /runIds|Review 1\/3|Confirm pi-jobs/);
+});
+
 test("aborts, provider errors and early process exits never look like completed replies", async t => {
   const { make, replies } = fixture(t);
   assert.match((await make().run("[exit]")).error!, /disconnected/);

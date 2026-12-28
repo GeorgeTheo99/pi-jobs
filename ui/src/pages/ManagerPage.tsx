@@ -4,6 +4,8 @@ import { Link, useLocation, useOutletContext, useParams, useSearchParams } from 
 import type { ManagerAnswer, ManagerMessage, ManagerQuestion } from "../../../src/manager-types";
 import { AgentSelect } from "@/components/AgentSelect";
 import { ManagerHeader } from "@/components/ManagerHeader";
+import { DecisionBody } from "@/components/DecisionBody";
+import { decisionLabel } from "@/lib/decisionLabel";
 import { Markdown } from "@/components/Markdown";
 import { LegacyFactory } from "./WorkspacePage";
 import type { InboxContext } from "@/components/Layout";
@@ -22,6 +24,8 @@ const Message = memo(function Message({ message, profile }: { message: ManagerMe
   const iso = new Date(at).toISOString();
   const owner = role === "user";
   const sender = owner ? "You" : role === "review" ? "Inbox review" : role === "notification" ? "Notification" : profile ?? "Pi";
+  const split = text.indexOf("\n\n");
+  const recorded = role === "decision" && split > 0 ? { title: text.slice(0, split), body: text.slice(split + 2) } : null;
   const outcome = !profile && role === "assistant" ? splitOutcomeProposal(text) : null;
   const proposal = !profile && role === "assistant" ? splitFlowProposal(text) : null;
   if (role === "notice") return <p className="text-sm text-coral" role="status">{text}</p>;
@@ -34,7 +38,9 @@ const Message = memo(function Message({ message, profile }: { message: ManagerMe
         <strong className={owner ? "sr-only" : "truncate text-[13px] font-semibold text-bone"}>{sender}</strong>
         <time className="shrink-0" dateTime={iso} title={dateTime(iso)}>{new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</time>
       </header>
-      {owner || role === "notification" ? <p className="text-[15px] leading-relaxed whitespace-pre-wrap wrap-anywhere">{text}</p> : <Markdown text={outcome?.message ?? proposal?.message ?? text} />}
+      {owner || role === "notification" ? <p className="text-[15px] leading-relaxed whitespace-pre-wrap wrap-anywhere">{text}</p>
+        : recorded ? <><p className="mb-2 font-semibold">{recorded.title}</p><DecisionBody title={recorded.title} message={recorded.body} /></>
+        : <Markdown text={outcome?.message ?? proposal?.message ?? text} />}
       {outcome && <div className="mt-4 space-y-2 rounded-lg border border-steel/60 bg-inkwell p-4 text-sm wrap-anywhere">
         <p className="font-semibold">{outcome.draft.goal}</p>
         <p className="whitespace-pre-wrap">{outcome.draft.success}</p>
@@ -56,18 +62,10 @@ function Question({ question, onAnswer, busy }: {
         {question.method === "confirm" ? <FileCheck aria-hidden className="mt-0.5 size-5 shrink-0 text-amber" /> : <CircleHelp aria-hidden className="mt-0.5 size-5 shrink-0 text-amber" />}
         {question.title}
       </h2>
-      {question.message && <p className="text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere">
-        {/* Keep confirmation text literal, including commands and newlines. Only link exact local IDs. */}
-        {question.message.split(/(\[(?:Run|Job) #\d+\]\(\/(?:runs|jobs)\/\d+\))/).map((part, index) => {
-          const target = /^\[(Run|Job) #(\d+)\]\(\/(runs|jobs)\/\2\)$/.exec(part);
-          return target && target[3] === target[1].toLowerCase() + "s"
-            ? <a key={index} href={`${target[3]}/${target[2]}`} className="text-amber underline" target="_blank" rel="noreferrer noopener">{target[1]} #{target[2]}</a>
-            : part;
-        })}
-      </p>}
+      {question.message && <DecisionBody title={question.method === "confirm" ? question.title : ""} message={question.message} />}
       <div className="flex flex-wrap gap-2 border-t border-steel/40 pt-4">
         {question.method === "confirm" ? <>
-          <button type="button" className="btn btn-primary" disabled={busy} onClick={() => onAnswer({ confirmed: true })}>Confirm</button>
+          <button type="button" className="btn btn-primary" disabled={busy} onClick={() => onAnswer({ confirmed: true })}>{decisionLabel(question.title)}</button>
           <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => onAnswer({ confirmed: false })}>Decline</button>
         </> : <>
           {question.options?.map((option, index) => (
@@ -229,7 +227,7 @@ function Conversation({ profileKey }: { profileKey?: string }) {
             {data.messages.map(message => <Message key={message.id} message={message} profile={profile} />)}
           </div>
           {live?.text && <Markdown text={profile ? live.text : live.text.split(/```pi-jobs-(?:flow|outcome)/)[0]} className="max-w-[72ch]" />}
-          {question ? <Question question={question} onAnswer={answer} busy={disabled} /> : live && !live.review && (
+          {question ? <Question key={replyId} question={question} onAnswer={answer} busy={disabled} /> : live && !live.review && (
             <p role="status" className="flex items-center gap-2 text-sm text-fog">
               <LoaderCircle aria-hidden className="size-4 animate-spin text-amber motion-reduce:animate-none" />
               <span className="first-letter:uppercase">{live.activity}</span>
@@ -244,7 +242,7 @@ function Conversation({ profileKey }: { profileKey?: string }) {
           {!profile && <h2 className="mb-2 text-2xl leading-tight font-semibold tracking-[-0.035em] sm:text-[32px]">What outcome are we aiming for?</h2>}
           <p className="mb-3 text-sm text-fog sm:mb-5">{profile ? "This agent can run commands and edit files on this server." : "Pi can manage jobs, run commands and edit files on this server."}</p>
         </>}
-        {!empty && away && <button type="button" className="btn btn-ghost absolute bottom-full left-1/2 mb-2 -translate-x-1/2 bg-inkwell" onClick={bottom}>
+        {!empty && away && !question && <button type="button" className="btn btn-ghost absolute bottom-full left-1/2 mb-2 -translate-x-1/2 bg-inkwell" onClick={bottom}>
           <ArrowDown aria-hidden className="size-4" />Latest
         </button>}
         <ErrorNote error={error} />
@@ -272,7 +270,7 @@ function Conversation({ profileKey }: { profileKey?: string }) {
               </button>
             ) : (
               <button type="submit" className="btn btn-primary" disabled={disabled || !text.trim()}>
-                {confirmation !== null ? (confirmation ? "Confirm" : "Decline") : question && !input ? "Send instead" : "Send"} <ArrowUp aria-hidden className="size-4" />
+                {confirmation !== null ? (confirmation ? decisionLabel(question!.title) : "Decline") : question && !input ? "Send instead" : "Send"} <ArrowUp aria-hidden className="size-4" />
               </button>
             )}
           </div>

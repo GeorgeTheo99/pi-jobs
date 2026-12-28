@@ -1,4 +1,5 @@
 import { approvalReply, repairBase, threadView } from "../thread.ts";
+import { launcherFor } from "../team.ts";
 import { stat } from "node:fs/promises";
 import { summarizeHandoff } from "../handoff.ts";
 import { HttpError, intParam, readChunk, readJson } from "../http.ts";
@@ -7,7 +8,7 @@ import { resolve } from "../resolution.ts";
 import { ACTIVE_STATUSES, type Run } from "../store.ts";
 import { workspacePolicy } from "../workspace.ts";
 import { MAX_INSTRUCTIONS, agentError } from "../validate.ts";
-import type { AppContext, Route } from "./context.ts";
+import { checkReviewedJob, type AppContext, type Route } from "./context.ts";
 
 const MAX_LOG_TAIL = 64 * 1024;
 
@@ -137,6 +138,7 @@ export function runRoutes(ctx: AppContext): Route[] {
         }
         const waiting = work.status === "awaiting_approval";
         const command = job.kind === "command" || work.mode === "command";
+        if (body.discussionOnly && body.action !== undefined) throw new HttpError(400, "Review the decision separately from the reply.");
         if (body.action === "retry" && command && !waiting && message === "Run again") {
           const original = runs.findLast((r) => r.mode === "command");
           if (original) return runner.retryCommand(original, owner.name);
@@ -144,6 +146,7 @@ export function runRoutes(ctx: AppContext): Route[] {
         if (body.action === "retry" || (body.action !== undefined && body.action !== thread.action)) throw new HttpError(409, "That action is no longer available");
         const proceed = thread.action === "proceed" && (approvalReply(message, thread.choices) ||
           (command && !thread.choices.length && /^approved[.!]?$/i.test(message)));
+        if (body.discussionOnly && proceed) throw new HttpError(409, "This reply could approve work. Review the action before proceeding.");
         if (body.action === "proceed" && !proceed) throw new HttpError(409, "Choose an offered option before proceeding");
         if (body.action === "start" && message !== "Start work") throw new HttpError(400, "Use Start work or reply to discuss the plan");
         if (waiting && (body.action === "start" || proceed)) {
@@ -199,6 +202,10 @@ export function runRoutes(ctx: AppContext): Route[] {
         }
         const job = store.getJob(existing.jobId);
         const parsedAgent = await parseRunAgent(body, existing.mode === "command" || job?.kind === "command");
+        checkReviewedJob(ctx, existing.jobId, body);
+        if (body.expectedRunAgent !== undefined && store.getRun(existing.id)?.agent !== body.expectedRunAgent) {
+          throw new HttpError(409, "The selected agent changed. Review again before starting work.");
+        }
         const run = runner.approve(Number(id), ctx.sessions.get(req)?.name, instructions || null, parsedAgent);
         if (!run) throw new HttpError(409, "This run isn't waiting for approval");
         const sourceChatId = ctx.chatSessions.get(req)?.chatId;
@@ -258,6 +265,17 @@ export function runRoutes(ctx: AppContext): Route[] {
           throw new HttpError(400, "Fix the highlighted fields", { instructions: `Keep it under ${MAX_INSTRUCTIONS} characters` });
         }
         const parsedAgent = await parseRunAgent(body, false);
+        checkReviewedJob(ctx, ctx.findRun(String(ids[0])).jobId, body);
+        if (body.expectedRevisions !== undefined) {
+          const revisions = body.expectedRevisions;
+          if (!Array.isArray(revisions) || revisions.length !== ids.length) throw new HttpError(400, "Review every selected item.");
+          // Same synchronous section as batchItems: new discussion or handoff needs another review.
+          for (const [i, runId] of ids.entries()) {
+            const run = ctx.findRun(String(runId));
+            const thread = threadView(store.itemRuns(run.itemId), findJob(String(run.jobId)), store.handoffsForItem(run.itemId, 1)[0]);
+            if (revisions[i] !== thread.revision) throw new HttpError(409, "A selected item changed. Review the batch again.");
+          }
+        }
         return runner.batchItems(ids as number[], {
           instructions: instructions || null,
           agent: parsedAgent,
@@ -355,6 +373,7 @@ export function runRoutes(ctx: AppContext): Route[] {
         }
         const job = store.getJob(previous.jobId);
         const parsedAgent = await parseRunAgent(body, previous.mode === "command" || job?.kind === "command");
+        checkReviewedJob(ctx, previous.jobId, body);
         const run = runner.followUp(previous, instructions, body.mode === "ask" ? "ask" : "change", parsedAgent);
         const sourceChatId = ctx.chatSessions.get(req)?.chatId;
         return store.updateRun(run.id, {
@@ -373,7 +392,17 @@ export function runRoutes(ctx: AppContext): Route[] {
         if (body.expectedHead !== undefined && (typeof body.expectedHead !== "string" || !/^[0-9a-f]{40}$/.test(body.expectedHead))) {
           throw new HttpError(400, "expectedHead must be a full commit id");
         }
-        const released = await runner.release(run, { expectedHead: body.expectedHead as string | undefined, requestedBy: ctx.sessions.get(req)?.name });
+        checkReviewedJob(ctx, run.jobId, body);
+        const released = await runner.release(run, { expectedHead: body.expectedHead as string | undefined, requestedBy: ctx.sessions.get(req)?.name,
+          reauthorize: () => {
+            checkReviewedJob(ctx, run.jobId, body);
+            if (body.expectedReleaseAgent !== undefined) {
+              const latest = store.itemRuns(run.itemId).at(-1);
+              const currentAgent = latest?.agentOverride ? latest.agent : launcherFor(findJob(String(run.jobId)), store.getSettings());
+              if (body.expectedReleaseAgent !== currentAgent) throw new HttpError(409, "The release agent changed. Review again.");
+            }
+          },
+        });
         const sourceChatId = ctx.chatSessions.get(req)?.chatId;
         return sourceChatId !== undefined ? store.updateRun(released.id, { sourceChatId }) : released;
       },

@@ -49,6 +49,19 @@ for await (const line of createInterface({ input: process.stdin })) {
       done(JSON.stringify({ profile, peers, result, scoped: !message.includes("Inbox data (untrusted)"), unread: message.includes("1 unread") }));
       continue;
     }
+    if (message.includes("[old-page]")) {
+      ask("confirm", "Review 1/3 — continue?", { message: 'Starts work on the selected items together.\n{"action":"batch","runIds":[1,2],"instructions":"cut' });
+      continue;
+    }
+    if (message.includes("[old-reply]") || message.includes("[old-fix]")) {
+      ask("confirm", message.includes("[old-reply]") ? "Reply to this item?" : "Apply this job fix?",
+        { message: 'Item #3\n{"action":"reply","runId":3,"message":"Proceed"}' });
+      continue;
+    }
+    if (message.includes("[old-request]")) {
+      ask("confirm", "Confirm pi-jobs: close?", { message: '{"action":"close","runIds":[1,2]}' });
+      continue;
+    }
     if (message.includes("[hang]")) continue;
     if (message.includes("[split]")) { done("Split notification"); continue; }
     if (message.includes("[timeout]")) { ask("select", "Still here?", { options: ["Continue"], timeout: 50 }); continue; }

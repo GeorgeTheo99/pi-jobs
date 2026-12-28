@@ -1,7 +1,7 @@
 /** Wire types shared with the browser. No Pi protocol records or tool arguments leave the server. */
 export interface ManagerMessage {
   id: number;
-  role: "user" | "assistant" | "review" | "notice" | "notification";
+  role: "user" | "assistant" | "review" | "notice" | "notification" | "decision";
   text: string;
   at: number;
 }

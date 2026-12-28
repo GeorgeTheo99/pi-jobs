@@ -270,6 +270,14 @@ export class ManagerTurn {
       this.#send({ type: "extension_ui_response", id, cancelled: true });
       return this.#fail("Pi needs interactive input. Open Job Manager and ask Pi to review the Inbox.");
     }
+    // Older pi-shared builds split serialized tool input into multiple yes/no dialogs. A
+    // fragment isn't a reviewable action. Never auto-advance a page or approve hidden arguments.
+    if (method === "confirm" && typeof message === "string" &&
+        /^(?:Review \d+\/\d+ — continue\?$|Confirm pi-jobs: |Reply to this item\?$|Apply this job fix\?$)/.test(title) &&
+        /(?:^|\n)\s*\{\s*"(?:action|itemId|runId|runIds|revision|before|changes|instructions|message)"\s*:/.test(message)) {
+      this.#send({ type: "extension_ui_response", id, cancelled: true });
+      return this.#fail("Pi sent an incomplete approval request. Nothing was approved. Update pi-shared and ask for a new review.");
+    }
     const pending = this.#custom;
     if (this.#askUser && method === "input" && pending?.value && (title === pending.title || title.startsWith(pending.title + "\n\n"))) {
       this.#custom = null;
@@ -279,9 +287,14 @@ export class ManagerTurn {
     const choices = method === "select" ? options as string[] : undefined;
     const last = choices?.at(-1);
     const customOption = this.#askUser && last && /^✎ Type something else…*$/.test(last) ? last : undefined;
+    // Don't rewrite literal instructions, shell commands or submitted replies as Markdown.
+    const body = typeof message === "string" ? message : undefined;
+    const boundary = body?.search(/\n\n(?:Release instructions|Instructions|Report|Reply|Question):\n/) ?? -1;
+    const display = body && boundary >= 0 ? this.#localLinks(body.slice(0, boundary)) + body.slice(boundary)
+      : body && this.#localLinks(body);
     const question: ManagerQuestion = {
       id, method, title, ...(choices && (customOption ? { options: choices.slice(0, -1), allowCustom: true } : { options: choices })),
-      ...(typeof message === "string" && { message: this.#localLinks(message) }), ...(typeof placeholder === "string" && { placeholder }),
+      ...(display !== undefined && { message: display }), ...(typeof placeholder === "string" && { placeholder }),
       ...(typeof prefill === "string" && { prefill }),
     };
     const expiry = typeof timeout === "number" && timeout > 0 ? setTimeout(() => {

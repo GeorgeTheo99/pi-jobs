@@ -227,6 +227,28 @@ test("streamed progress, stable history, stop, and the live Pi confirmation all 
   expect(screen.getByRole("link", { name: "run #12" }).getAttribute("href")).toBe("runs/12");
 });
 
+test("the batch card lists seven linked items and consequences, without parsing instructions as markup", async () => {
+  render(<ManagerPage />);
+  const title = "Start one run for 7 items?";
+  const items = Array.from({ length: 7 }, (_, i) => `• Fix ${i + 1} — item #${2 * i + 1}, awaiting approval. [Run #${2 * i + 2}](/runs/${2 * i + 2})`);
+  const message = ["Combine the work on a separate branch and run the job’s checks.",
+    "If the work succeeds, pi-jobs will push the branch. Release requires a separate decision.", "",
+    "Support triage (Garden) (job #4)", ...items, "", "Instructions:", "Use both patches. [Run #88](/runs/88) <b>no release</b>"].join("\n");
+  await act(async () => frame({ live: { ...live, question: { id: "seven", method: "confirm", title, message } } }));
+  expect(screen.getByText(/Release requires a separate decision/)).toBeTruthy();
+  expect(screen.getByRole("link", { name: "Job #4" }).getAttribute("href")).toBe("jobs/4");
+  expect(screen.getAllByRole("listitem")).toHaveLength(7);
+  expect(screen.getByRole("link", { name: "Run #14" }).getAttribute("href")).toBe("runs/14");
+  expect(screen.getByText("Fix 1")).toBeTruthy();
+  expect(screen.getByText(/<b>no release<\/b>/).closest("details")?.open).toBe(false);
+  expect(screen.queryByRole("link", { name: "Run #88", hidden: true })).toBeNull();
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Decline" })));
+  expect(api.answerManager).toHaveBeenCalledWith("turn1", "seven", { confirmed: false });
+  await act(async () => frame({ messages: [{ id: 5, role: "decision", text: title + "\n\n" + message, at: 100 }] }));
+  expect(screen.queryByRole("button", { name: "Start combined run" })).toBeNull();
+  expect(screen.getAllByRole("listitem")).toHaveLength(7);
+});
+
 test("long approvals open at the decision, with the run links and full instructions in one question", async () => {
   render(<ManagerPage />);
   await act(async () => frame({ live }));
@@ -245,7 +267,13 @@ test("long approvals open at the decision, with the run links and full instructi
   expect(decision.textContent).toContain(instructions);
   expect(screen.getByRole("link", { name: "Run #8" }).getAttribute("href")).toBe("runs/8");
   expect(api.answerManager).not.toHaveBeenCalled();
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Confirm" })));
+  const details = screen.getByText("View instructions").closest("details")!;
+  expect(details.open).toBe(false);
+  fireEvent.click(screen.getByText("View instructions"));
+  expect(details.open).toBe(true);
+  expect(details.textContent).toContain("No deployment.");
+  expect(api.answerManager).not.toHaveBeenCalled();
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Start combined run" })));
   expect(api.answerManager).toHaveBeenCalledTimes(1);
   expect(api.answerManager).toHaveBeenCalledWith("turn1", "batch", { confirmed: true });
 });

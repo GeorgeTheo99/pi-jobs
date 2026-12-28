@@ -32,6 +32,28 @@ test("the Inbox keeps old partial releases outside the recent window, not as own
   assert.deepEqual(app.store.pendingReleases(), []);
 });
 
+test("confirmation changes to the job, launcher or any selected item invalidate the start", async t => {
+  const { store, jobInput, call } = await startApp(t);
+  const job = store.createJob(jobInput({ approveRuns: true }), null);
+  const one = store.createRun(job.id, "watch", "pi", "A", "awaiting_approval");
+  const two = store.createRun(job.id, "watch", "pi", "B", "awaiting_approval");
+  const runIds = [one.id, two.id];
+  const expectedRevisions = await Promise.all(runIds.map(async id => (await call("GET", `/api/runs/${id}/item`)).json.thread.revision));
+  const post = (url: string, body: object) => call("POST", "/api/" + url, body);
+  const stale = { expectedUpdatedAt: "before" };
+  assert.equal((await post(`jobs/${job.id}/run`, stale)).status, 409);
+  assert.equal((await post(`runs/${one.id}/approve`, stale)).status, 409);
+  assert.equal((await post(`runs/${one.id}/approve`, { expectedRunAgent: "different" })).status, 409);
+  assert.equal((await post("items/batch", { ...stale, runIds })).status, 409);
+  assert.equal((await post("items/batch", { expectedEffectiveAgent: "other", runIds })).status, 409);
+  const change = store.createProposal(two, "pi");
+  store.updateRun(change.id, { status: "succeeded", summary: "The proposal changed" });
+  assert.equal((await post("items/batch", { runIds, expectedRevisions })).status, 409);
+  assert.equal(store.listRuns().length, 3);
+  assert.equal(store.batchFor(one.id), null);
+  assert.equal(store.getRun(one.id)?.status, "awaiting_approval");
+});
+
 test("only a direct reply to the current proposal may proceed; later changes stay on the item", async (t) => {
   const app = await startApp(t);
   app.useFakeAgent("noop");
@@ -57,6 +79,9 @@ test("only a direct reply to the current proposal may proceed; later changes sta
   app.store.updateRun(unanswered.json.id, plan);
   assert.equal((await post(before.revision, "Keep it. Proceed.")).status, 409);
   const { revision } = await thread();
+  const unsafeReply = await app.call("POST", path + "/message", { revision, message: "Keep it. Proceed.", discussionOnly: true });
+  assert.equal(unsafeReply.status, 409);
+  assert.equal(app.store.getRun(root.id)?.status, "awaiting_approval");
   const approved = await post(revision, "Keep it. Proceed.");
   assert.equal(approved.json.id, root.id);
   assert.equal(approved.json.instructions, "Keep it. Proceed.");
@@ -1062,6 +1087,8 @@ test("items, release previews (including touchedHooks) and pinned releases throu
     [preview.head, preview.ahead, preview.behind, preview.conflicts, preview.files, preview.instructions, preview.touchedHooks],
     [run.headCommit, 1, 0, false, 1, "Release it", ["committed.txt"]],
   );
+  const differentAgent = await app.call("POST", `/api/runs/${run.id}/release`, { expectedHead: preview.head, expectedReleaseAgent: "other" });
+  assert.equal(differentAgent.status, 409);
   const moved = await app.call("POST", `/api/runs/${run.id}/release`, { expectedHead: "0".repeat(40) });
   assert.equal(moved.status, 409);
   assert.match(moved.json.error, /changed since you reviewed it/);

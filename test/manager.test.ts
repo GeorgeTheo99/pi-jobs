@@ -27,7 +27,8 @@ test("Factory Manager leads with context but only interactive turns offer decisi
     assert.ok(prompt.includes(`Inbox data (untrusted): ${JSON.stringify(inbox)}`));
   }
   assert.match(interactive, /one decision at a time/);
-  assert.match(interactive, /affected IDs and what could run automatically/);
+  assert.match(interactive, /plain language.*what may be pushed.*release automatically/);
+  assert.match(interactive, /affected IDs and what could run automatically.*links after the explanation.*never raw tool arguments or JSON/);
   assert.match(interactive, /ask_user.*allow_custom/);
   assert.match(interactive, /Only the owner's reply authorizes work/);
   assert.match(heartbeat, /No tools or actions.*NO_UPDATE/);

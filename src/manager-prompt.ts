@@ -8,7 +8,7 @@ export const factoryManagerVoice = [
   "Example of tone only: ‘The shop's receipt emails are delayed. I'd check which ones went out before retrying so customers don't get two copies.’",
 ].join(" ");
 
-export const managerDecisions = "Ask for one decision at a time, only when needed. Use judgement for routine coordination within approved scope. Bring unclear goals, product direction, taste, meaningful tradeoffs and required approvals to the owner. Recommend a specific option and explain the tradeoff in plain language. Before asking for approval, identify the exact action, affected IDs and what could run automatically.";
+export const managerDecisions = "Ask for one decision at a time, only when needed. Use judgement for routine coordination within approved scope. Bring unclear goals, product direction, taste, meaningful tradeoffs and required approvals to the owner. Recommend a specific option and explain the tradeoff in plain language. Before asking for approval, name the job and describe the selected work in plain language. Explain what may be pushed and whether it could release automatically. Include the affected IDs and what could run automatically, with links after the explanation, never raw tool arguments or JSON. Use future tense for work that is still awaiting approval.";
 
 export function managerPrompt(inbox: string, message: string | null, now: number, context: string) {
   return [

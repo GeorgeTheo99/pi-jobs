@@ -5,7 +5,7 @@ import { HttpError, bearerToken, newToken, prettyPayload, readBody, readJson, sa
 import { ACTIVE_STATUSES, type Job, type Run } from "../store.ts";
 import { agentError, checkJobUpdate, normalizeFolder, validateJob } from "../validate.ts";
 import { bulkJobRoutes, removeJobLogs } from "./bulk-jobs.ts";
-import type { AppContext, Route } from "./context.ts";
+import { checkReviewedJob, type AppContext, type Route } from "./context.ts";
 
 const MAX_ORGANIZE_MOVES = 200;
 
@@ -243,6 +243,7 @@ export function jobRoutes(ctx: AppContext): Route[] {
           if (problem) throw new HttpError(400, "Fix the highlighted fields", { agent: problem });
           explicitAgent = candidate as string;
         }
+        checkReviewedJob(ctx, job.id, body);
         const run = startRun(job, "manual", payload, explicitAgent);
         const sourceChatId = ctx.chatSessions.get(req)?.chatId;
         return store.updateRun(run.id, {

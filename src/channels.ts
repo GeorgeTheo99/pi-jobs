@@ -86,7 +86,8 @@ export class Channel extends EventEmitter<{ change: []; close: [] }> {
     const { active, question } = this.#question(turn, id);
     active.turn.answer(question.id, answer);
     this.#store.transaction(() => {
-      this.#append("assistant", [question.title, question.message].filter(Boolean).join("\n\n"));
+      this.#append(question.method === "confirm" && question.message ? "decision" : "assistant",
+        [question.title, question.message].filter(Boolean).join("\n\n"));
       this.#append("user", "value" in answer ? answer.value : "cancelled" in answer ? "Cancelled" : answer.confirmed ? "Confirmed" : "Declined");
     });
     this.emit("change");

@@ -6,6 +6,7 @@ import type { ChatRunner } from "../chat.ts";
 import type { Config } from "../config.ts";
 import type { HandoffService } from "../handoff.ts";
 import { failureCause } from "../items.ts";
+import { launcherFor } from "../team.ts";
 import type { JobManager } from "../manager.ts";
 import type { Notifier } from "../notify.ts";
 import { HttpError } from "../http.ts";
@@ -44,6 +45,17 @@ export interface AppContext {
   settingsView: (settings: Settings) => Promise<unknown>;
   /** Calls a route in-process, as a chat action does; set once the routes exist. */
   callApi: CallApi;
+}
+
+/** Older clients don't send a job revision. A reviewed request must still match after async checks. */
+export function checkReviewedJob(ctx: AppContext, jobId: number, body: Record<string, unknown>) {
+  if (body.expectedUpdatedAt === undefined && body.expectedEffectiveAgent === undefined) return;
+  const job = ctx.store.getJob(jobId);
+  const agent = job?.kind === "command" ? "command" : launcherFor(job, ctx.store.getSettings());
+  if (!job || (body.expectedUpdatedAt !== undefined && body.expectedUpdatedAt !== job.updatedAt) ||
+      (body.expectedEffectiveAgent !== undefined && body.expectedEffectiveAgent !== agent)) {
+    throw new HttpError(409, "The job changed during review. Check the new settings before starting work.");
+  }
 }
 
 export function tildePath(fullPath: string): string {

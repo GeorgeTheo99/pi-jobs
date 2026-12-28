@@ -198,7 +198,8 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
     const { active, question } = this.#question(turn, id);
     active.answer(question.id, answer);
     this.#store.transaction(() => {
-      this.#append("assistant", [question.title, question.message].filter(Boolean).join("\n\n"));
+      this.#append(question.method === "confirm" && question.message ? "decision" : "assistant",
+        [question.title, question.message].filter(Boolean).join("\n\n"));
       this.#append("user", "value" in answer ? answer.value : "cancelled" in answer ? "Cancelled" : answer.confirmed ? "Confirmed" : "Declined");
     });
     this.emit("change");
@@ -222,7 +223,10 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
   #startReview(brief: string, snapshot: Record<string, string>, now: number) {
     const state = this.#saved;
     // A bounded projection, not a replay of an unbounded session (or its tool calls).
-    const recent = this.#store.db.prepare("SELECT role, substr(text, 1, 800) AS text, at FROM manager_messages ORDER BY id DESC LIMIT 8").all();
+    // A tool's full instructions or command diff are for the owner's review, not the heartbeat.
+    const recent = this.#store.db.prepare(`SELECT role,
+      substr(CASE WHEN role = 'decision' THEN substr(text, 1, instr(text, char(10)) - 1) ELSE text END, 1, 800) AS text,
+      at FROM manager_messages ORDER BY id DESC LIMIT 8`).all();
     let update = "";
     const turn = new ManagerTurn({ ...this.#launcher(), review: true, onMessage: text => { update = text; } });
     state.interrupted ??= "review";

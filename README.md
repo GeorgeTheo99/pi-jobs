@@ -534,9 +534,13 @@ Open **Manager** (`/`) and ask “Which failures are related?” or “What's re
 The same conversation follows you across devices. On wide screens, the work summary links
 to waiting items, open outcomes and recent work in progress. **Ask Manager** in Factory or
 Outcomes adds a question to your draft without sending it or answering any pending confirmation.
-Pi streams its reply and current activity;
-choose an option or type your own answer. **Confirm** and **Decline** answer the pending
-confirmation, as do an unqualified “yes” or “no”. **Send instead** stops that request and gives Pi new instructions, never an
+Pi streams its reply and current activity. Choose an option or type your own answer.
+For example, **Start combined run** covers all the items listed in one decision.
+Read the branch and release consequences before acting; **View instructions** shows
+the exact brief. A combined run always needs a separate release review. The named action
+(or **Confirm**) and **Decline** answer the pending confirmation, as do an unqualified
+“yes” or “no”. Incomplete approval pages from older tools are refused. Update pi-shared
+and ask for a fresh review if this happens. **Send instead** stops that request and gives Pi new instructions, never an
 implicit approval. **Stop** interrupts Pi, not any jobs it already started. Leaving the tab
 doesn't stop a turn. A question waiting for you appears again when you return.
 
