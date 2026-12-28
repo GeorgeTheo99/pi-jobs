@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.53.0",
+  "version": "0.54.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "See which decisions are yours and which items Pi holds. Review proposals, failed runs and linked evidence before marking an outcome verified. Find named sessions more easily and read reports on smaller screens."
+    "releaseNotes": "Give agents their own conversation tabs and notifications. Choose who each agent can message, and separately allow approvals and checked releases on assigned jobs. Existing profiles get no new permissions on upgrade."
   },
   "private": true,
   "license": "Apache-2.0",
