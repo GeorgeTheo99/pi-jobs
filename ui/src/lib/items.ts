@@ -1,4 +1,9 @@
 import {
+  WAITING_STATES,
+  isPendingRelease,
+  isWaitingState,
+} from "../../../shared/release-state";
+import {
   isReleaseMode,
   type HandoffRecord,
   type HandoffSummary,
@@ -11,6 +16,7 @@ import {
 } from "./api";
 import { summarizePayload } from "./format";
 
+export { WAITING_STATES, isPendingRelease, isWaitingState };
 export type { ItemState } from "./api";
 
 /**
@@ -56,15 +62,6 @@ export const ITEM_STATE_LABELS: Record<ItemState, string> = {
   merged: "Merged",
   closed: "Closed",
 };
-
-/** Failed verification can still settle, unlike a release that never made it out. */
-export function isPendingRelease({ state, latestWork: run }: Item): boolean {
-  return state === "partial" || (state === "failed" && isReleaseMode(run.mode) && run.status === "failed" &&
-    !run.closedAt && Boolean(run.phases?.some((phase) => phase.name === "verify" && phase.status === "failed")));
-}
-
-/** Items waiting on the owner: they head the Inbox and count in its badge. */
-export const WAITING_STATES: readonly ItemState[] = ["approval", "decision", "review", "failed"];
 
 export function toItem(data: ItemData): Item {
   const byId = (id: number | null) => (id === null ? null : (data.runs.find((run) => run.id === id) ?? null));

@@ -1,9 +1,19 @@
+import {
+  WAITING_STATES,
+  isPendingRelease,
+  isWaitingState,
+  type ItemState,
+  type PendingReleaseRun,
+  type PendingReleaseTarget,
+} from "../shared/release-state.ts";
 import type { RepoState } from "./changes.ts";
 import type { HandoffSummary } from "./handoff.ts";
 import { ACTIVE_STATUSES, NON_WORK_MODES, RELEASE_MODES, type Job, type Run, type Store } from "./store.ts";
 import { RELEASABLE_VERDICTS, explicitVerdict, extractFailureReason, extractFixCommand, parseVerdict, summaryHeadline, summaryVerdict, type Verdict } from "./report.ts";
 import type { Resolution } from "./resolution.ts";
 import type { LiveStatus } from "./stream.ts";
+
+export { WAITING_STATES, isPendingRelease, isWaitingState, type ItemState, type PendingReleaseRun, type PendingReleaseTarget };
 
 /** Whether a run's check ran twice, because at first only timeouts failed. */
 export function checkedAgain(run: { phases?: Run["phases"] }): boolean {
@@ -29,16 +39,6 @@ export function autoReleaseBlocker(
   if (!RELEASABLE_VERDICTS.includes(verdict)) return `its report's verdict is ${verdict.replace("_", " ")}`;
   return null;
 }
-
-/**
- * An item is one piece of work: a run started by a trigger, with its retries, follow-ups and releases
- * (a support report's triage, the run that implements it, and its release). Its state says what it
- * needs next.
- */
-export type ItemState = "approval" | "running" | "decision" | "review" | "failed" | "released" | "partial" | "merged" | "closed";
-
-/** States that wait on the owner: they head the Inbox and count in its badge. */
-export const WAITING_STATES: readonly ItemState[] = ["approval", "decision", "review", "failed"];
 
 /**
  * Why a queued run hasn't started: the Mac just woke, its retry isn't due, another run of its item or

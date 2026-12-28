@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -131,6 +131,77 @@ async function managementApp(t: TestContext) {
   const post = (route: string, body: unknown = {}) => app.call("POST", `/api/handoffs/${route}`, body);
   return { ...app, job, post };
 }
+
+test("team CLI previews YAML, applies an exact revision and opens a real handoff record", async t => {
+  const { cli, root, tmux } = await managementApp(t);
+  const file = path.join(root, "team file.yml");
+  writeFileSync(file, [
+    "schemaVersion: 1",
+    "products: [{key: garden, name: Garden}]",
+    "profiles: [{key: lead, name: Lead, launcher: pi, products: [garden], remit: Review the design}]",
+    "jobs: []",
+  ].join("\n"));
+  const args = ["team", "import", "--file", file];
+  const preview = JSON.parse((await cli(...args)).stdout);
+  assert.equal(preview.applied, false);
+  assert.deepEqual(JSON.parse((await cli("team", "export")).stdout).profiles, []);
+  const apply = () => cli(...args, "--revision", preview.revision);
+  assert.equal(JSON.parse((await apply()).stdout).applied, true);
+  await assert.rejects(apply(), /Preview again/);
+  assert.deepEqual(JSON.parse((await cli("team", "export")).stdout), preview.config);
+  const topic = JSON.parse((await cli("team", "open", "garden", "lead", "Touch targets")).stdout);
+  assert.equal(topic.profile.topic, "Touch targets");
+  assert.equal(tmux.windows[0]?.sessionId, topic.sessionId);
+});
+
+test("dedicated team topics focus or resume across service recreation, without sharing product or role context", async t => {
+  const { call, root, store, runner, handoffs, handoffDir, tmux, cli } = await managementApp(t);
+  const config = {
+    schemaVersion: 1,
+    products: [{ key: "a", name: "Alpha", brief: "Alpha only" }, { key: "b", name: "Beta", brief: "Beta only" }],
+    profiles: ["ellis", "sam"].map(key => ({ key, name: key, remit: `Remit for ${key}`, launcher: "pi", products: ["a", "b"] })),
+    jobs: [],
+  };
+  const preview = await call("POST", "/api/team", { config });
+  assert.equal(preview.status, 200);
+  assert.equal(preview.json.applied, false);
+  assert.deepEqual((await call("GET", "/api/team")).json.config.profiles, []);
+  const save = () => call("POST", "/api/team", { config, revision: preview.json.revision });
+  assert.equal((await save()).json.applied, true);
+  assert.equal((await save()).status, 409);
+  assert.deepEqual(JSON.parse((await cli("team", "export")).stdout), config);
+  const open = (profile = "ellis", product = "a") => call("POST", "/api/team/open", { profile, product, topic: "Navigation" });
+  assert.equal((await open("missing")).status, 409);
+  const { json: first, status } = await open();
+  assert.equal(status, 200);
+  assert.equal(first.jobId, null);
+  assert.equal(first.itemId, null);
+  const brief = readFileSync(first.handoffFile, "utf8");
+  assert.match(brief, /Alpha only/);
+  assert.match(brief, /Remit for ellis/);
+  assert.doesNotMatch(brief, /Beta only|Remit for sam/);
+  assert.equal((await open()).json.sessionId, first.sessionId);
+  assert.equal(tmux.opened.length, 1);
+  assert.deepEqual(tmux.selected, [first.tmuxWindowId]);
+  const second = (await open("ellis", "b")).json;
+  const third = (await open("sam")).json;
+  assert.equal(new Set([first.cwd, second.cwd, third.cwd]).size, 3);
+  assert.equal(new Set([first.sessionId, second.sessionId, third.sessionId]).size, 3);
+  tmux.windows.length = 0;
+  const restarted = new HandoffService({ store, stateDir: path.join(root, "state"), worktreeDir: runner.worktreeDir,
+    logPath: id => runner.logPath(id), handoffDir, tmux });
+  const attempts = await Promise.allSettled([1, 2].map(() => restarted.openTopic("ellis", "a", "Navigation", "owner")));
+  assert.equal(attempts.filter(r => r.status === "fulfilled").length, 1);
+  assert.deepEqual(tmux.opened.at(-1)?.argv.slice(-2), ["--session", first.sessionId]);
+  assert.equal(tmux.opened.length, 4);
+  tmux.windows.length = 0;
+  const settings = store.getSettings();
+  settings.agents.pi!.command = "pi --model changed -p {prompt}";
+  store.saveSettings(settings);
+  assert.equal((await open()).status, 409);
+  await assert.rejects(handoffs.resume(store.getHandoff(first.id)!), /launcher changed/);
+  assert.equal(tmux.opened.length, 4);
+});
 
 test("management previews and global sessions work before the first job", async (t) => {
   const { post, store, tmux, chats } = await managementApp(t);

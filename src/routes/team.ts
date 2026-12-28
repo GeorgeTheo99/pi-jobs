@@ -1,0 +1,52 @@
+import type { IncomingMessage } from "node:http";
+import { HandoffError } from "../handoff.ts";
+import { HttpError, readJson } from "../http.ts";
+import { parseTeam, registry, reviewTeam } from "../team.ts";
+import { agentError } from "../validate.ts";
+import type { AppContext, Route } from "./context.ts";
+
+export function teamRoutes({ sessions, store, runner, handoffs }: AppContext): Route[] {
+  function owner(req: IncomingMessage) {
+    const token = sessions.get(req);
+    if (!token?.id) throw new HttpError(403, "Use a personal API token to manage agents");
+    return token;
+  }
+  return [
+    ["GET", /^\/api\/team$/, async req => {
+      owner(req);
+      const { config, version } = registry(store.db);
+      return { config, revision: String(version), hasTerminal: !!store.getSettings().handoffTerminalUrl };
+    }],
+    ["POST", /^\/api\/team$/, async req => {
+      const session = owner(req);
+      const body = await readJson(req, 1024 * 1024 + 1024);
+      if (Object.keys(body).some(k => !["config", "revision", "base"].includes(k))) throw new HttpError(400, "Unexpected team field");
+      const config = parseTeam(body.config);
+      const settings = store.getSettings();
+      for (const launcher of new Set(config.profiles.map(p => p.launcher))) {
+        const error = await agentError(launcher, settings, runner.piModels);
+        if (error) throw new HttpError(400, `${launcher}: ${error}`);
+      }
+      return store.transaction(() => {
+        if (body.base !== undefined && body.base !== String(registry(store.db).version)) {
+          throw new HttpError(409, "The team changed. Reload before saving.");
+        }
+        return reviewTeam(store, config, body.revision, session.id);
+      });
+    }],
+    ["POST", /^\/api\/team\/open$/, async req => {
+      const requestedBy = owner(req).name;
+      const { profile, product, topic } = await readJson(req);
+      if (typeof profile !== "string" || typeof product !== "string" || typeof topic !== "string" ||
+          !topic.trim() || topic.length > 120 || /[\x00-\x1f\x7f]/.test(topic)) {
+        throw new HttpError(400, "Choose an agent, product and topic (up to 120 characters)");
+      }
+      try {
+        return await handoffs.openTopic(profile, product, topic.trim(), requestedBy);
+      } catch (error) {
+        if (error instanceof HandoffError) throw new HttpError(error.status, error.message, error.fields);
+        throw error;
+      }
+    }],
+  ];
+}

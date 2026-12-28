@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1160" viewBox="0 0 1440 1160" role="img" aria-labelledby="title desc">
+  <title id="title">pi-jobs architecture: from trigger to verified outcome</title>
+  <desc id="desc">The API and scheduler feed a single runner backed by SQLite. Inbox, Factory and Manager read the same work history. Commands run directly. Coding agents work in Git worktrees. Starting work, releasing a change, and verifying an outcome are distinct decisions.</desc>
+  <defs>
+    <marker id="tip" orient="auto-start-reverse" markerWidth="8" markerHeight="8" refX="7" refY="4"><path d="M0 0L8 4L0 8Z" fill="#405775"/></marker>
+    <style>
+      text {font-family: Helvetica, Arial, sans-serif; fill:#152d48; font-size:19px}
+      .title {font-size:40px; font-weight:bold; letter-spacing:-1px}
+      .head {font-size:24px; font-weight:bold}
+      .label {font-size:21px; font-weight:bold}
+      .detail {font-size:18px; fill:#3f546b}
+      .tag {font-size:15px; font-weight:bold; letter-spacing:1.6px; fill:#126b61}
+      .box {fill:white; stroke:#adbfce; stroke-width:1.5}
+      .core {fill:#183954}
+      .white {fill:white}
+      .gate {fill:#fff4d9; stroke:#c38d32; stroke-width:1.5}
+      .result {fill:#e1f4ee; stroke:#44978c; stroke-width:1.5}
+      .arrow {stroke:#405775; stroke-width:2.2; fill:none; marker-end:url(#tip)}
+      .read {stroke-dasharray:6 5}
+      .rule {stroke:#c8d5df; stroke-width:1.5}
+    </style>
+  </defs>
+  <rect width="1440" height="1160" fill="#f7f9fc"/>
+  <text x="52" y="48" class="tag">PI-JOBS   /   0.50.0</text>
+  <text x="52" y="99" class="title">Who starts work, who runs it, and what proves it shipped?</text>
+  <path class="rule" d="M52 128H1388"/>
+  <text class="head" x="52" y="170">01   One Node server owns the queue</text>
+  <path class="arrow" d="M955 163h44"/><text x="1012" y="169" class="detail">Action</text>
+  <path class="arrow read" d="M1122 163h44"/><text x="1179" y="169" class="detail">History feeds a view</text>
+
+  <!-- Job operations, not all HTTP traffic -->
+  <rect class="box" x="52" y="202" width="272" height="96" rx="10"/>
+  <text class="label" x="72" y="237">Web UI, CLI, Pi tools</text>
+  <text class="detail" x="72" y="269">Job actions and webhooks</text>
+  <path class="arrow" d="M324 250H372"/>
+  <rect class="box" x="376" y="202" width="252" height="96" rx="10"/>
+  <text class="label" x="396" y="237">HTTP API</text>
+  <text class="detail" x="396" y="269">Auth, routes, validation</text>
+  <rect class="box" x="376" y="322" width="252" height="96" rx="10"/>
+  <text class="label" x="396" y="357">Scheduler</text>
+  <text class="detail" x="396" y="389">Cron and watch checks</text>
+  <path class="arrow" d="M628 250H678V284H726"/>
+  <path class="arrow" d="M628 370H678V336H726"/>
+  <rect class="core" x="730" y="236" width="270" height="148" rx="12"/>
+  <text class="head white" x="752" y="276">Runner</text>
+  <text class="white" x="752" y="310">Queues and starts runs</text>
+  <text class="white" x="752" y="340">Limits concurrency</text>
+  <text class="white" x="752" y="366">Records results</text>
+  <path class="arrow" marker-start="url(#tip)" d="M1005 310H1082"/>
+  <rect class="box" x="1086" y="236" width="302" height="148" rx="12"/>
+  <text class="head" x="1108" y="276">SQLite store</text>
+  <text class="detail" x="1108" y="310">Jobs, runs, decisions, goals</text>
+  <text class="detail" x="1108" y="340">An item groups runs by ID.</text>
+  <text class="detail" x="1108" y="366">Logs and files live on disk.</text>
+  <text class="tag" x="52" y="350">JOB FLOW CHARTS</text>
+  <text class="detail" x="52" y="380">Guide the agent. They do</text>
+  <text class="detail" x="52" y="405">not schedule or enforce steps.</text>
+  <path class="arrow read" d="M1237 384V449"/>
+  <rect x="52" y="453" width="1336" height="125" rx="10" fill="#e7eef6"/>
+  <path class="rule" d="M460 475v81M865 475v81"/>
+  <text x="74" y="491" class="label">Inbox</text>
+  <text x="74" y="523">Shows what each item needs next</text>
+  <text x="74" y="550">from its runs and Git history.</text>
+  <text x="484" y="491" class="label">Factory</text>
+  <text x="484" y="523">Groups work across jobs. A planned</text>
+  <text x="484" y="550">connection never triggers work.</text>
+  <text x="889" y="491" class="label">Manager</text>
+  <text x="889" y="523">Interactive Pi can act through tools. Automatic</text>
+  <text x="889" y="550">reviews read a summary with tools disabled.</text>
+
+  <text class="head" x="52" y="643">02   One item can take several runs</text>
+  <rect class="gate" x="1097" y="625" width="20" height="20" rx="4"/>
+  <text x="1129" y="642" class="detail">Separate approval decisions</text>
+  <rect class="gate" x="52" y="680" width="236" height="138" rx="10"/>
+  <text class="label" x="72" y="718">Start work?</text>
+  <text class="detail" x="72" y="750">Optional approval for</text>
+  <text class="detail" x="72" y="775">automatic triggers.</text>
+  <text class="detail" x="72" y="800">Run now is direct.</text>
+  <path class="arrow" d="M288 749H323"/>
+  <rect class="box" x="327" y="680" width="227" height="138" rx="10"/>
+  <text class="label" x="347" y="718">Agent run</text>
+  <text class="detail" x="347" y="750">Fresh Git worktree</text>
+  <text class="detail" x="347" y="775">Agent makes edits.</text>
+  <text class="detail" x="347" y="800">Runner saves them.</text>
+  <path class="arrow" d="M554 749H589"/>
+  <rect class="box" x="593" y="680" width="222" height="138" rx="10"/>
+  <text class="label" x="613" y="718">Check changes</text>
+  <text class="detail" x="613" y="750">Optional command</text>
+  <text class="detail" x="613" y="775">runs in the edited</text>
+  <text class="detail" x="613" y="800">worktree.</text>
+  <path class="arrow" d="M815 749H850"/>
+  <rect class="gate" x="854" y="680" width="226" height="138" rx="10"/>
+  <text class="label" x="874" y="718">Release?</text>
+  <text class="detail" x="874" y="750">Owner approval or</text>
+  <text class="detail" x="874" y="775">eligible auto-release</text>
+  <text class="detail" x="874" y="800">for unshipped work.</text>
+  <path class="arrow" d="M1080 749H1115"/>
+  <rect class="result" x="1119" y="680" width="269" height="138" rx="10"/>
+  <text class="label" x="1139" y="718">Release run</text>
+  <text class="detail" x="1139" y="750">Agent ships. Runner checks</text>
+  <text class="detail" x="1139" y="775">the base branch and runs</text>
+  <text class="detail" x="1139" y="800">verification if configured.</text>
+
+  <path class="arrow" d="M170 818V860"/>
+  <rect class="box" x="52" y="864" width="414" height="106" rx="10"/>
+  <text class="label" x="72" y="900">Command job instead</text>
+  <text class="detail" x="72" y="930">Shell runs in the configured directory.</text>
+  <text class="detail" x="72" y="954">No agent worktree or release step.</text>
+  <path class="arrow" d="M704 818V860"/>
+  <rect class="box" x="496" y="864" width="418" height="106" rx="10"/>
+  <text class="label" x="516" y="900">No release yet</text>
+  <text class="detail" x="516" y="930">Failures or questions return to the Inbox.</text>
+  <text class="detail" x="516" y="954">A follow-up adds a run to the same item.</text>
+  <path class="arrow" d="M1254 818V860"/>
+  <rect class="box" x="944" y="864" width="444" height="106" rx="10"/>
+  <text class="label" x="964" y="900">Released, partial or failed</text>
+  <text class="detail" x="964" y="930">If delivery is uncertain, recheck eligible</text>
+  <text class="detail" x="964" y="954">releases without deploying again.</text>
+
+  <path class="rule" d="M52 1013H1388"/>
+  <text x="52" y="1059" class="head">03   Did the change solve the problem?</text>
+  <text x="52" y="1098">An outcome links items across jobs. The owner records evidence against the success criteria.</text>
+  <text x="52" y="1128">A passing check, a closed item or a successful release never verifies an outcome on its own.</text>
+</svg>

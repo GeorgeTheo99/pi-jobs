@@ -14,6 +14,7 @@ import { NETWORK_TIMEOUT_MS, REMOTE, baseBranch, directoryKey, git, isFetchableB
 import { Wakefulness, awakeTimeout } from "./awake.ts";
 import { headlessEnv, runInGroup, terminate, type ProcessHandle } from "./process.ts";
 import { outcomeContext } from "./outcomes.ts";
+import { executionScope, launcherFor, profileBrief, selectsSession } from "./team.ts";
 import { PI_NEW_SESSION, agentOutput, buildBatchInstructions, buildPrompt, mergeStillToShip, releaseOutcome, stillToShip, type PreviousRun } from "./prompt.ts";
 import { WAITING_STATES, alreadyReleased, autoReleaseBlocker, checkedAgain, listItems, type Wait } from "./items.ts";
 import { explicitVerdict, extractFailureReason, onlyTimedOut, summarizePayload } from "./report.ts";
@@ -258,7 +259,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     const command = job.kind === "command";
     const agentOverride = !command && typeof explicitAgent === "string" && explicitAgent.length > 0;
     // A command run has no agent; "command" stands in, so the run's record says what ran it.
-    const agent = command ? "command" : agentOverride ? explicitAgent : (job.agent ?? this.store.getSettings().defaultAgent);
+    const agent = command ? "command" : agentOverride ? explicitAgent : (launcherFor(job, this.store.getSettings()));
     const approval = job.approveRuns && trigger !== "manual";
     const autoPropose = approval && !command && job.proposeBeforeApproval;
     const run = this.store.createRun(
@@ -364,7 +365,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     if (mode !== "ask" && (job?.kind === "command" || previous.mode === "command") && !repairCommit) {
       throw new FollowUpRefusedError("Review and approve a repair plan on the command item first");
     }
-    const defaultAgent = job?.agent ?? this.store.getSettings().defaultAgent;
+    const defaultAgent = launcherFor(job, this.store.getSettings());
     const agentOverride = explicitAgent === undefined ? Boolean(previous.agentOverride) : explicitAgent !== null;
     const agent = explicitAgent === undefined ? (previous.agentOverride ? previous.agent : defaultAgent) : (explicitAgent ?? defaultAgent);
     const run = this.store.createFollowUp(previous, agent, instructions, mode, agentOverride);
@@ -427,7 +428,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     if (auto && !this.canAutoRelease(job, of.itemId)) throw new ReleaseRefusedError("Release settings or finding links changed; review manually");
     const how = auto ? "automatically, as the job releases checked, implemented work" : `by ${requestedBy ?? "the owner"}`;
     const agentOverride = Boolean(latest.agentOverride);
-    const agent = agentOverride ? latest.agent : (job.agent ?? this.store.getSettings().defaultAgent);
+    const agent = agentOverride ? latest.agent : (launcherFor(job, this.store.getSettings()));
     const run = this.store.createRelease(latest, agent, job.releaseInstructions, agentOverride);
     this.note(run.id, `Queued (release of run #${latest.id}'s item ${how}, agent: ${agent})`);
     this.store.updateRun(run.id, { requestedBy: auto ? "autoRelease" : (requestedBy ?? null) });
@@ -485,7 +486,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       deletions: stats.reduce((sum, [, deleted]) => sum + (Number(deleted) || 0), 0),
       checkCommand: job.checkCommand,
       checkStatus: work?.checkStatus ?? null,
-      agent: runs.at(-1)!.agentOverride ? runs.at(-1)!.agent : (job.agent ?? this.store.getSettings().defaultAgent),
+      agent: runs.at(-1)!.agentOverride ? runs.at(-1)!.agent : (launcherFor(job, this.store.getSettings())),
       instructions: job.releaseInstructions,
       verifyCommand: job.verifyCommand,
       ...(touchedHooks.length > 0 ? { touchedHooks } : {}),
@@ -502,7 +503,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     if (!job || job.kind === "command" || run.mode === "command") {
       throw new FollowUpRefusedError("Command jobs don't use an agent");
     }
-    const defaultAgent = job.agent ?? this.store.getSettings().defaultAgent;
+    const defaultAgent = launcherFor(job, this.store.getSettings());
     const agentOverride = explicitAgent !== null;
     const agent = explicitAgent ?? defaultAgent;
     if (run.agent === agent && Boolean(run.agentOverride) === agentOverride) return run;
@@ -544,7 +545,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     const agentPatch =
       explicitAgent !== undefined && job.kind !== "command" && run.mode !== "command"
         ? {
-            agent: explicitAgent ?? (job.agent ?? this.store.getSettings().defaultAgent),
+            agent: explicitAgent ?? (launcherFor(job, this.store.getSettings())),
             agentOverride: explicitAgent !== null,
           }
         : {};
@@ -583,7 +584,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       run = this.setWaitingAgent(runId, explicitAgent) ?? run;
     }
     const agentOverride = Boolean(run.agentOverride);
-    const agent = agentOverride ? run.agent : (job.agent ?? this.store.getSettings().defaultAgent);
+    const agent = agentOverride ? run.agent : (launcherFor(job, this.store.getSettings()));
     const proposal = this.store.createProposal(run, agent, "manual", agentOverride, note);
     this.note(run.id, `Preparing read-only proposal as run #${proposal.id} (agent: ${agent}${note ? ", with owner note" : ""})`);
     this.note(proposal.id, `Queued (read-only proposal before approval of run #${run.id}, agent: ${agent}${note ? ", with owner note" : ""})`);
@@ -645,7 +646,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
         }),
       });
       const override = explicitAgent === undefined ? (first.agentOverride ? first.agent : null) : explicitAgent;
-      const agent = override ?? job.agent ?? this.store.getSettings().defaultAgent;
+      const agent = override ?? launcherFor(job, this.store.getSettings());
       const created = this.store.createRun(job.id, "manual", agent, first.payload, "queued", "change", { agentOverride: !!override });
       this.store.linkBatch(created.id, members);
       return this.store.updateRun(created.id, { instructions: combined, requestedBy: requestedBy ?? null, sourceChatId: sourceChatId ?? null });
@@ -994,7 +995,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     // runs that haven't started. A release script runs no agent.
     let run = queued;
     const job = this.store.getJob(run.jobId);
-    const agent = job?.agent ?? this.store.getSettings().defaultAgent;
+    const agent = launcherFor(job, this.store.getSettings());
     if (job && !run.agentOverride && run.mode !== "command" && agent !== run.agent) {
       this.note(run.id, `Agent: ${agent} (the job's agent now; it was ${run.agent} when queued)`);
       run = this.store.updateRun(run.id, { agent });
@@ -1118,6 +1119,12 @@ export class Runner extends EventEmitter<RunnerEvents> {
       if (!readOnly) await this.freeWorktree(job, run.id, dir);
       // Before making a checkout: a run whose agent is gone fails at once.
       const command = await this.agentCommand(run.agent);
+      if (job.profile) {
+        if (supportsSessions(command) && selectsSession(command)) throw new AgentMissingError("Choose a launcher without session selection flags");
+        run = this.store.updateRun(run.id, {
+          profileSnapshot: { ...job.profile, jobUpdatedAt: job.updatedAt, runtime: executionScope(job.profile, command, job.repoPath) },
+        });
+      }
       const previous = run.followUpOf === null || propose ? null : await this.previousRun(run.followUpOf);
       const head = previous ? await this.itemHead(job, previous.run) : null;
       const base = scratch ? { commit: "", label: "command log" } : head ??
@@ -1196,7 +1203,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
                 .filter((r) => r.mode === "propose" && r.status === "succeeded" && r.summary)
                 .at(-1)?.summary ?? null
             : null;
-        const prompt = buildPrompt({ ...job, flow: flowSnapshot }, run, branch, baseCommit, previous, {
+        const prompt = profileBrief(this.store.db, job.profile) + buildPrompt({ ...job, flow: flowSnapshot }, run, branch, baseCommit, previous, {
           baseLabel: base.label,
           outcomes: outcomeContext(this.store, [run.itemId]),
           commandRepair: scratch && !!(await repairBase(job, this.store.itemRuns(run.itemId))),
@@ -2067,15 +2074,17 @@ export class Runner extends EventEmitter<RunnerEvents> {
     // A retry starts over in a fresh checkout, so it must not inherit the failed attempt's conversation.
     if (run.retryOf !== null || separateDirectory) return { id: randomUUID(), resumed: false };
     const parent = run.followUpOf === null ? null : this.store.getRun(run.followUpOf);
+    // A launcher can serve multiple profiles. A shared item is not a shared transcript.
+    const compatible = (other: Run) => other.profileSnapshot?.runtime === run.profileSnapshot?.runtime;
     // Only an agent that actually ran left a session to continue.
-    if (parent?.sessionId && parent.agent === run.agent && parent.itemId === run.itemId && parent.exitCode !== null) {
+    if (parent?.sessionId && parent.agent === run.agent && compatible(parent) && parent.itemId === run.itemId && parent.exitCode !== null) {
       return { id: parent.sessionId, resumed: true };
     }
     // An approved root run continues the read-only proposal run's session if it ran with the same agent.
     if (run.followUpOf === null && run.mode === "change") {
       const proposal = this.store
         .itemRuns(run.itemId)
-        .filter((r) => r.mode === "propose" && r.sessionId && r.agent === run.agent && r.exitCode !== null)
+        .filter((r) => r.mode === "propose" && r.sessionId && r.agent === run.agent && compatible(r) && r.exitCode !== null)
         .at(-1);
       if (proposal?.sessionId) return { id: proposal.sessionId, resumed: true };
     }
@@ -2327,7 +2336,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       });
     }
 
-    const effectiveAgent = job.agent ?? this.store.getSettings().defaultAgent;
+    const effectiveAgent = launcherFor(job, this.store.getSettings());
     const agentCheck = await this.agentHealth(effectiveAgent);
     steps.push({
       name: "agent",
@@ -2479,7 +2488,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     const settings = this.store.getSettings();
     const agentIds = new Set<string>([...Object.keys(settings.agents), settings.defaultAgent]);
     for (const job of this.store.listJobs()) {
-      if (job.kind === "agent" && job.agent) agentIds.add(job.agent);
+      if (job.kind === "agent") agentIds.add(launcherFor(job, settings));
     }
     const agents = await Promise.all([...agentIds].map((id) => this.agentHealth(id)));
     const agentById = new Map(agents.map((a) => [a.id, a]));
@@ -2499,7 +2508,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
         } else if (!(await resolvesToCommit(job.repoPath, job.baseRef || "HEAD"))) {
           errors.push(`baseRef "${job.baseRef}" does not resolve in ${job.repoPath}`);
         }
-        const eff = job.agent ?? settings.defaultAgent;
+        const eff = launcherFor(job, settings);
         const a = agentById.get(eff) ?? (await this.agentHealth(eff));
         if (!a.ok && a.error) errors.push(a.error);
         for (const [field, cmd] of [

@@ -615,7 +615,7 @@ function JobList() {
               {job.autoRelease && <span className="text-xs font-medium text-amber">Auto-release</span>}
             </div>
             <p className="truncate text-xs text-fog" title={job.repoPath}>
-              {job.kind === "command" ? "Command" : agentLabel(job.effectiveAgent)} · {repoName(job.repoPath)}
+              {job.kind === "command" ? "Command" : job.profile?.profileName ?? agentLabel(job.effectiveAgent)} · {repoName(job.repoPath)}
               {job.kind === "agent" && job.baseRef && ` · ${job.baseRef}`}
             </p>
             {job.description && <p className="line-clamp-1 text-xs text-bone/85" title={job.description}>{job.description}</p>}

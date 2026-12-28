@@ -1,4 +1,4 @@
-import { Activity, CalendarClock, Ellipsis, Inbox, MessageSquarePlus, MessagesSquare, Search, Settings, Target, Terminal, Workflow } from "lucide-react";
+import { Activity, CalendarClock, Ellipsis, Inbox, MessageSquarePlus, MessagesSquare, Search, Settings, Target, Terminal, Users, Workflow } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, Outlet, useLocation } from "react-router-dom";
 import { api } from "@/lib/api";
@@ -16,6 +16,7 @@ const workspace = [
   { to: "/factory", label: "Factory", icon: Workflow },
 ];
 const operations = [
+  { to: "/team", label: "Agents", icon: Users },
   { to: "/jobs", label: "Jobs", icon: CalendarClock },
   { to: "/runs", label: "Activity", icon: Activity },
   { to: "/sessions", label: "Sessions", icon: Terminal },

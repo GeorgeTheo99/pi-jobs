@@ -1,6 +1,7 @@
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import { WAITING_STATES, itemHeadCommit, itemView, listRunView, type ItemState, type ListedRun } from "./items.ts";
+import { isPendingRelease, isWaitingState, type ItemState } from "../shared/release-state.ts";
+import { itemHeadCommit, itemView, listRunView, type ListedRun } from "./items.ts";
 import { parseVerdict, summarizePayload } from "./report.ts";
 import { parseStructuredResult } from "./result.ts";
 import { RELEASE_MODES, type Job, type Run, type Store } from "./store.ts";
@@ -50,17 +51,6 @@ function normalizeWatchCause(error: string): string {
       .replace(TEMP_PATH_PATTERN, "<tmp>")
       .replace(TIMESTAMP_PATTERN, "<ts>"),
     240,
-  );
-}
-
-function isPendingRelease(state: ItemState, latestWork: Pick<ListedRun, "mode" | "status" | "closedAt" | "phases">): boolean {
-  if (state === "partial") return true;
-  return (
-    state === "failed" &&
-    RELEASE_MODES.includes(latestWork.mode) &&
-    latestWork.status === "failed" &&
-    latestWork.closedAt === null &&
-    Boolean(latestWork.phases?.some((phase) => phase.name === "verify" && phase.status === "failed"))
   );
 }
 
@@ -209,12 +199,12 @@ export function managerInbox(store: Store, previous: Snapshot | null, runs = man
       const job = jobs.get(root.jobId) ?? null;
       const view = itemView(listed, job, succeeded.get(root.jobId) ?? null, batch);
       const { state, canRelease, verdict } = view;
-      if (!WAITING_STATES.includes(state) && state !== "partial") continue;
+      if (!isWaitingState(state) && state !== "partial") continue;
       const work = listed.find(r => r.id === view.latestWorkId)!;
       const release = RELEASE_MODES.includes(work.mode);
-      const outstanding = isPendingRelease(state, work);
+      const outstanding = isPendingRelease({ state, latestWork: work });
       if (outstanding) pending++;
-      if (state !== "partial") waiting++;
+      if (isWaitingState(state)) waiting++;
       counts.set(state, (counts.get(state) ?? 0) + 1);
       const handoff = handoffs.get(id);
       const withPi = handoff && !handoff.returnedAt ? handoff.id : null;

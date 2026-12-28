@@ -8,6 +8,7 @@ import { baseBranch, directoryKey } from "./git.ts";
 import { MAX_BULK_ITEMS, closableWork, itemHeadCommit, reverifyTarget } from "./items.ts";
 import { parseVerdict, summarizePayload } from "./report.ts";
 import { cronError } from "./scheduler.ts";
+import { launcherFor } from "./team.ts";
 import { approvedBrief, workspacePolicy } from "./workspace.ts";
 import { DEFAULT_RETRIES, MAX_RETRIES, NON_WORK_MODES, RELEASE_MODES, type ApiToken, type Chat, type ChatAction, type Job, type Run, type Settings, type Store } from "./store.ts";
 import { MAX_INSTRUCTIONS, normalizeFolder } from "./validate.ts";
@@ -742,7 +743,7 @@ const DEFINITIONS: Record<string, Definition> = {
         );
       }
       const changes: ChatAction["changes"] = [];
-      if (agent) changes.push({ field: "agent", before: job.agent ?? store.getSettings().defaultAgent, after: agent });
+      if (agent) changes.push({ field: "agent", before: launcherFor(job, store.getSettings()), after: agent });
       if (hasPayload) changes.push({ field: "payload", before: null, after: typeof args.payload === "string" ? args.payload : JSON.stringify(args.payload) });
       return { title: `Run ${label(job)} now${agent ? ` with ${agent}` : ""}`, changes, risky: false, basis: null };
     },
@@ -798,7 +799,7 @@ const DEFINITIONS: Record<string, Definition> = {
       const mode = args.mode ?? "change";
       if (mode !== "change" && mode !== "ask") throw new ActionError('mode must be "change" or "ask"');
       const latest = store.itemRuns(run.itemId).at(-1)!;
-      const beforeAgent = latest.agentOverride ? latest.agent : (job?.agent ?? store.getSettings().defaultAgent);
+      const beforeAgent = latest.agentOverride ? latest.agent : (launcherFor(job, store.getSettings()));
       return {
         title: `${mode === "ask" ? "Ask about" : "Message"} ${runLabel(run, store)}'s item${agent ? ` with ${agent}` : ""}`,
         changes: [
@@ -841,7 +842,7 @@ const DEFINITIONS: Record<string, Definition> = {
         }
         note = args.instructions.trim() || undefined;
       }
-      const beforeAgent = run.agentOverride ? run.agent : (job?.agent ?? store.getSettings().defaultAgent);
+      const beforeAgent = run.agentOverride ? run.agent : (launcherFor(job, store.getSettings()));
       const changes: ChatAction["changes"] = [
         ...(agent ? [{ field: "agent", before: beforeAgent, after: agent }] : []),
         ...(note ? [{ field: "instructions", before: null, after: note }] : []),
@@ -880,7 +881,7 @@ const DEFINITIONS: Record<string, Definition> = {
         }
         note = args.instructions.trim() || undefined;
       }
-      const beforeAgent = run.agentOverride ? run.agent : (job?.agent ?? store.getSettings().defaultAgent);
+      const beforeAgent = run.agentOverride ? run.agent : (launcherFor(job, store.getSettings()));
       const changes: ChatAction["changes"] = [
         ...(agent ? [{ field: "agent", before: beforeAgent, after: agent }] : []),
         ...(note ? [{ field: "instructions", before: null, after: note }] : []),
@@ -910,7 +911,7 @@ const DEFINITIONS: Record<string, Definition> = {
       const repoLabel = path.basename(primary.job.repoPath) || primary.job.repoPath;
       const beforeAgent = primary.runs.at(-1)!.agentOverride
         ? primary.runs.at(-1)!.agent
-        : (primary.job.agent ?? store.getSettings().defaultAgent);
+        : (launcherFor(primary.job, store.getSettings()));
       const changes: ChatAction["changes"] = [
         {
           field: "items",

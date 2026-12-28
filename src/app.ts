@@ -17,6 +17,7 @@ import { chatRoutes } from "./routes/chats.ts";
 import { createContext, type Route } from "./routes/context.ts";
 import { outcomeRoutes } from "./outcomes.ts";
 import { factoryRoutes } from "./routes/factory.ts";
+import { teamRoutes } from "./routes/team.ts";
 import { handoffRoutes } from "./routes/handoffs.ts";
 import { jobRoutes } from "./routes/jobs.ts";
 import { managerRoutes, ManagerStream } from "./routes/manager.ts";
@@ -94,7 +95,7 @@ export function createApp(deps: AppDeps) {
   const ctx = createContext({ ...deps, handoffs }, (deps.env ?? process.env).PATH ?? "");
   const { sessions } = ctx;
   const routes: Route[] = [
-    ...adminRoutes(ctx), ...workspaceRoutes(ctx), ...jobRoutes(ctx), ...runRoutes(ctx), ...chatRoutes(ctx), ...handoffRoutes(ctx),
+    ...adminRoutes(ctx), ...teamRoutes(ctx), ...workspaceRoutes(ctx), ...jobRoutes(ctx), ...runRoutes(ctx), ...chatRoutes(ctx), ...handoffRoutes(ctx),
     ...factoryRoutes(ctx), ...outcomeRoutes(ctx), ...(deps.manager ? managerRoutes(ctx, deps.manager) : []),
   ];
 

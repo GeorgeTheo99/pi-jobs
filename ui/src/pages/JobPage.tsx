@@ -279,7 +279,7 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
     try { parseJobFlow(draft.flow); } catch { invalidFlow = true; }
   }
   const gate = startGateOf(draft);
-  const defaultAgent = settings.data?.defaultAgent;
+  const defaultAgent = job?.profile?.launcher ?? settings.data?.defaultAgent;
   const agentIds = Object.keys(settings.data?.agents ?? { pi: null, claude: null, codex: null });
   const chosen = draft.agent === null ? null : settingsAgentOf(draft.agent);
   if (chosen && !agentIds.includes(chosen)) agentIds.push(chosen);
@@ -320,6 +320,7 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
             <Link to="/jobs" className="hover:text-bone">
               ← Jobs
             </Link>
+            {job?.profile && <Link className="hover:text-bone" to="/team">{job.profile.productName} / {job.profile.profileName}</Link>}
             {job?.folder && (
               <>
                 <span aria-hidden className="text-steel">
@@ -787,7 +788,7 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
                     <span className="control-label text-bone">Agent &amp; model</span>
                     <div role="radiogroup" aria-label="Agent" className="segmented justify-self-start">
                       <SegmentButton checked={draft.agent === null} onClick={() => set("agent", null)}>
-                        Default{defaultAgent ? ` (${agentLabel(defaultAgent)})` : ""}
+                        {job?.profile?.profileName ?? "Default"}{defaultAgent ? ` (${agentLabel(defaultAgent)})` : ""}
                       </SegmentButton>
                       {agentIds.map((agent: AgentId) => (
                         <SegmentButton key={agent} checked={chosen === agent} onClick={() => chosen !== agent && set("agent", agent)}>
@@ -803,7 +804,7 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
                         <PiModelSelect
                           id="job-pi-model"
                           value={draft.agent === null ? null : piModelOf(draft.agent)}
-                          placeholder={draft.agent === null ? `Server default (${agentLabel(defaultAgent ?? "pi")})` : undefined}
+                          placeholder={draft.agent === null ? `${job?.profile?.profileName ?? "Server default"} (${agentLabel(defaultAgent ?? "pi")})` : undefined}
                           onChange={(alias) => {
                             if (draft.agent === null) set("agent", alias ? `pi:${alias}` : null);
                             else set("agent", alias ? `pi:${alias}` : "pi");

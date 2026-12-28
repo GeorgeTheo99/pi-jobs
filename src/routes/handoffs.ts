@@ -157,6 +157,7 @@ export function handoffRoutes(ctx: AppContext): Route[] {
         if (action === "resume" && (ctx.chatSessions.has(req) || !ctx.sessions.has(req))) throw new HttpError(403, "Resume Pi directly outside Chat");
         const handoff = store.getHandoff(Number(id));
         if (!handoff) throw new HttpError(404, "Handoff not found");
+        if (handoff.profile?.topic && !ctx.sessions.get(req)?.id) throw new HttpError(403, "Open this topic with a personal API token");
         return (action === "resume" ? handoffs.resume(handoff) : handoffs.focus(handoff)).catch(mapHandoffError);
       },
     ],

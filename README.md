@@ -10,7 +10,8 @@ the same triggers, in place of cron or launchd jobs.
 
 [**Manager**](#job-manager) is the home page: one continuing Pi session with live replies
 and clickable decisions. The [**Inbox**](#the-inbox) is still the queue, available with or
-without Pi.
+without Pi. [**Agents**](#agent-profiles) gives each person on your team a reusable
+role and dedicated Pi conversations, separate from launcher settings and automated runs.
 
 Each run works in a fresh git worktree, runs your check command, and leaves its changes on a
 branch for review, like a pull request. **Approve & release** then has the agent release it the
@@ -836,6 +837,61 @@ curl -fsS -H "Title: $PI_JOBS_TITLE" -H "Click: $PI_JOBS_URL" -d "$PI_JOBS_MESSA
 **Send a test notification** in Settings (`POST /api/settings/notify-test`) tries the saved command.
 A failing command is logged; it never holds up a run.
 
+## Agent profiles
+
+Open **Agents → Add product**, then **Add agent**. A product is a shared brief, not a directory
+permission. Give the agent a stable key, responsibilities, a Pi launcher and one or more products.
+Review changes before saving. These steps create no jobs and run nothing.
+
+Choose the product, enter a topic and select **Open in Pi**. The same agent, product and topic
+focus the live tmux window or resume the saved Pi session after exit. Use **Sessions** to find
+previous topics. A different topic starts a fresh conversation. The working directory is private
+to the agent/product pair under the state directory, not a checkout. Pi receives the selected
+brief and the names and IDs of matching jobs, not their private memories or previous transcripts.
+Changing a brief, role or launcher can make a conversation incompatible. Choose a new topic;
+pi-jobs never replays the old prompt. This is context separation, **not a sandbox**. Interactive
+Pi runs as the server user. Keep secrets out of briefs and topics.
+
+**Assign an existing job.** Pause the agent job and finish pending runs, then edit the agent's
+**Job assignments**. Select the product for that job. Save, review the job and resume it separately.
+A per-run override wins, then an explicit job launcher, then the profile's launcher, then the server
+default. The job keeps its own repository, history, workspace, checks and gates. A new profile starts
+a fresh Pi transcript, but still receives the item's job history. Use a separate job for unrelated
+products. Reassigning a profile is not an item handoff. Use **Open in Pi** on the item to reserve it
+and **Return to pi-jobs** when finished. Command jobs and unassigned jobs need no changes.
+
+**Configuration.** Use **Import / export** for JSON, or the CLI from an interactive Pi session
+with a personal API token. Team files are separate from job definitions. Example for an empty team:
+
+```yaml
+schemaVersion: 1
+products:
+  - { key: orchard, name: Orchard, brief: Keep the checkout accessible. }
+profiles:
+  - key: ellis
+    name: Ellis
+    remit: Review interactions and provide reproducible evidence.
+    launcher: pi
+    products: [orchard]
+jobs: []  # or [{ jobId: 12, profile: ellis, product: orchard }] for an existing paused job
+```
+
+```sh
+pi-jobs team export > team.json
+# Edit the exported file, then preview:
+pi-jobs team import --file team.json
+pi-jobs team import --file team.json --revision <preview-revision>
+pi-jobs team open orchard ellis "Checkout accessibility"
+```
+
+Imports cover the full team. Omitting an assignment unassigns the job without deleting it.
+Remove memberships to retire a profile; existing product and profile keys cannot be deleted.
+Launchers and numeric job IDs refer to this server. Preview the exact document again if it, the
+server or the relevant settings change. The API is `GET /api/team`, `POST /api/team` with
+`{config, base?, revision?}` (omit `revision` to preview; `base` is the GET revision), and
+`POST /api/team/open` with `{product, profile, topic}`. Profiles grant no permissions, delegate
+no work and do not replace Job Manager.
+
 ## Agents
 
 Settings holds one headless command line per agent. `{prompt}` becomes a single argument (never
@@ -859,8 +915,9 @@ of its own:
 | `pi-gpt` | `pi --model openai/gpt-6 -p {prompt}` |
 | `pi-work` | `pi-work -p {prompt}` (a launcher script that sets `PI_CODING_AGENT_DIR` and ends in `exec pi "$@"`) |
 
-Jobs, chats and the default pick agents by name; an agent a job uses can't be removed. A run takes
-the job's agent when it starts, so changing it applies to runs still waiting for approval. Commands
+Jobs, chats and the default pick agents by name; an agent a job uses can't be removed. A run resolves
+the job's launcher when it starts. Changing a job launcher can affect runs waiting for approval;
+changing its profile assignment or brief requires a paused, idle job. Commands
 whose program is `pi` or `pi-…` count as Pi: pi-jobs adds `--session-id <id>` right after the
 program, or after `pi`'s first argument when that is a word such as a model alias (which Pi's
 launcher reads only first), so a launcher must pass its arguments on to Pi.

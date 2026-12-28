@@ -71,7 +71,7 @@ export function createContext(
       ...job,
       archived: workspacePolicy(store, job.id).archived,
       feedback: job.id === store.feedbackJobId(),
-      effectiveAgent: job.kind === "command" ? "command" : (job.agent ?? store.getSettings().defaultAgent),
+      effectiveAgent: job.kind === "command" ? "command" : (job.agent ?? job.profile?.launcher ?? store.getSettings().defaultAgent),
       nextRunAt: scheduler.nextRun(job.id),
       lastRun: latest,
       webhookPath: `/api/hooks/${job.id}`,

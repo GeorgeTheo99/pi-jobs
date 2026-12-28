@@ -88,7 +88,7 @@ function SettingsForm({ initial }: { initial: Settings }) {
       <form onSubmit={(e) => void submit(e)} className="grid max-w-[760px] gap-8" noValidate>
         <fieldset className="grid gap-3">
           <legend className="section-label mb-3">Default agent</legend>
-          <p className="-mt-1 text-[13px] text-fog">Used by every job that doesn't pick its own agent.</p>
+          <p className="-mt-1 text-[13px] text-fog">Used when neither the job nor its profile specifies a launcher.</p>
           <div role="radiogroup" aria-label="Default agent" className="grid gap-2 sm:grid-cols-3">
             {ids.map((id) => {
               const checked = settingsAgentOf(settings.defaultAgent) === id;

@@ -2,6 +2,9 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { checkLaunchers, jobProfile, registry } from "./team.ts";
+import type { ProfileRef, SessionProfile } from "../shared/team.ts";
+import { HttpError } from "./http.ts";
 import { initReports } from "./workspace-reports.ts";
 import { initWorkspaces } from "./workspace.ts";
 import { AGENT_ID_PATTERN, AGENT_PRESETS, BUILTIN_AGENT_IDS, agentCommand, type AgentId } from "./agents.ts";
@@ -89,6 +92,7 @@ export interface JobInput {
 }
 
 export interface Job extends JobInput {
+  profile?: ProfileRef;
   id: number;
   folder: string | null;
   /** Null means the webhook trigger is off. */
@@ -118,6 +122,7 @@ export interface WatchRunRecord {
 }
 
 export interface Run {
+  profileSnapshot?: ProfileRef & { runtime: string; jobUpdatedAt: string };
   id: number;
   jobId: number;
   trigger: Trigger;
@@ -271,6 +276,7 @@ export type HandoffKind = "item" | "job";
 
 /** An interactive Pi session link. Global management sessions have no job. */
 export interface Handoff {
+  profile?: SessionProfile & { runtime: string };
   id: number;
   jobId: number | null;
   itemId: number | null;
@@ -366,6 +372,10 @@ export interface Streak {
 
 const SCHEMA = `
 -- AUTOINCREMENT: run ids name log files and branches, so they must never be reused.
+CREATE TABLE IF NOT EXISTS team_revisions (
+  version INTEGER PRIMARY KEY,
+  config TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS jobs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
@@ -596,6 +606,8 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ["chats", "run_ids", "TEXT NOT NULL DEFAULT '[]'"],
   ["jobs", "flow", "TEXT"],
   ["runs", "flow_snapshot", "TEXT"],
+  ["runs", "profile_snapshot", "TEXT"],
+  ["handoffs", "profile_snapshot", "TEXT"],
 ];
 
 type Row = Record<string, SQLInputValue>;
@@ -634,6 +646,7 @@ const RUN_COLUMNS: Record<keyof RunPatch, string> = {
   failureKind: "failure_kind",
   structuredResult: "result_json",
   flowSnapshot: "flow_snapshot",
+  profileSnapshot: "profile_snapshot",
   error: "error",
   startedAt: "started_at",
   finishedAt: "finished_at",
@@ -778,6 +791,7 @@ function toHandoff(row: Row): Handoff {
     itemId: num(row.item_id),
     runId: num(row.run_id),
     kind: row.kind === "job" ? "job" : "item",
+    ...(row.profile_snapshot ? { profile: JSON.parse(String(row.profile_snapshot)) } : {}),
     agent: String(row.agent),
     cwd: String(row.cwd),
     branch: (row.branch as string | null) ?? null,
@@ -806,6 +820,7 @@ function toRun(row: Row): Run {
     status: row.status as RunStatus,
     agent: row.agent as AgentId,
     agentOverride: row.agent_override === 1,
+    ...(row.profile_snapshot ? { profileSnapshot: JSON.parse(String(row.profile_snapshot)) } : {}),
     payload: row.payload as string | null,
     attempt: Number(row.attempt),
     retryOf: num(row.retry_of),
@@ -1121,7 +1136,12 @@ export class Store {
   }
 
   listJobs(): Job[] {
-    return this.db.prepare("SELECT * FROM jobs ORDER BY name COLLATE NOCASE, id").all().map((r) => toJob(r as Row));
+    const team = registry(this.db);
+    return this.db.prepare("SELECT * FROM jobs ORDER BY name COLLATE NOCASE, id").all().map(r => {
+      const job = toJob(r as Row);
+      const profile = jobProfile(team, job.id);
+      return profile ? { ...job, profile } : job;
+    });
   }
 
   /** Distinct non-empty folder names across jobs, sorted case-insensitively. */
@@ -1159,7 +1179,10 @@ export class Store {
 
   getJob(id: number): Job | null {
     const row = this.db.prepare("SELECT * FROM jobs WHERE id = ?").get(id);
-    return row ? toJob(row as Row) : null;
+    if (!row) return null;
+    const job = toJob(row as Row);
+    const profile = jobProfile(registry(this.db), id);
+    return profile ? { ...job, profile } : job;
   }
 
   // Identify the inbox by ID, not its editable name. A deleted job's ID won't be reused.
@@ -1225,6 +1248,9 @@ export class Store {
   }
 
   updateJob(id: number, input: JobInput, webhookToken: string | null): Job | null {
+    if (jobProfile(registry(this.db), id) && (input.kind !== "agent" || this.getJob(id)?.repoPath !== input.repoPath)) {
+      throw new HttpError(409, "Unassign the agent profile before changing this job's type or directory");
+    }
     const flow = input.kind === "command" ? null : serializeFlow(input.flow);
     this.db
       .prepare(
@@ -1401,6 +1427,7 @@ export class Store {
   }
 
   deleteJob(id: number): void {
+    if (jobProfile(registry(this.db), id)) throw new HttpError(409, "Unassign the agent profile before deleting this job");
     if (this.db.prepare("SELECT 1 FROM batch_members b JOIN runs r ON r.id = b.batch_id WHERE r.job_id = ? AND b.outcome = 'active'").get(id)) {
       throw new BatchRefusedError("Resolve or split this job's active batches first");
     }
@@ -1607,7 +1634,7 @@ export class Store {
       const sets = entries.map(([key]) => `${RUN_COLUMNS[key]} = ?`).join(", ");
       const values = entries.map(([key, value]): SQLInputValue => {
         if (key === "phases") return JSON.stringify(value ?? []);
-        if (key === "structuredResult") return value == null ? null : JSON.stringify(value);
+        if (key === "structuredResult" || key === "profileSnapshot") return value == null ? null : JSON.stringify(value);
         if (key === "flowSnapshot") return serializeFlow(value as JobFlow | null);
         if (typeof value === "boolean") return value ? 1 : 0;
         return value as SQLInputValue;
@@ -1954,8 +1981,8 @@ export class Store {
       .prepare(
         `INSERT INTO handoffs (
           job_id, item_id, run_id, kind, agent, cwd, branch, worktree, handoff_file, session_id,
-          tmux_session, tmux_window_id, tmux_target, tmux_window_name, note, requested_by, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          tmux_session, tmux_window_id, tmux_target, tmux_window_name, note, requested_by, created_at, profile_snapshot
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.jobId,
@@ -1975,6 +2002,7 @@ export class Store {
         input.note,
         input.requestedBy,
         now(),
+        input.profile ? JSON.stringify(input.profile) : null,
       );
     return this.getHandoff(Number(result.lastInsertRowid))!;
   }
@@ -2129,6 +2157,7 @@ export class Store {
   }
 
   saveSettings(settings: Settings): Settings {
+    checkLaunchers(registry(this.db).config, settings);
     this.db
       .prepare("INSERT INTO settings (key, value) VALUES ('settings', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
       .run(JSON.stringify(settings));

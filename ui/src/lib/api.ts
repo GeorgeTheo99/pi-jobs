@@ -1,5 +1,6 @@
 import type { JobDefinition, JobOperation } from "../../../src/job-file";
 import type { ManagerAnswer, ManagerFrame } from "../../../src/manager-types";
+import type { ProfileRef, SessionProfile, TeamConfig, TeamPreview, TeamView } from "../../../shared/team";
 import type { FlowReport, JobFlow } from "../../../shared/job-flow";
 import type { Outcome, OutcomeChange, OutcomeDraft } from "../../../shared/outcomes";
 import type { FactoryMap } from "../../../shared/factory";
@@ -88,6 +89,7 @@ export interface HandoffPromptPreview {
 
 /** A bespoke interactive Pi session launched in tmux from a pi-jobs item or job. */
 export interface HandoffRecord {
+  profile?: SessionProfile;
   flow?: "job" | "run";
   resumeBlocked?: boolean;
   returnedAt: string | null;
@@ -366,6 +368,7 @@ export interface Run {
 }
 
 export interface Job {
+  profile?: ProfileRef;
   id: number;
   archived?: boolean;
   feedback?: boolean;
@@ -782,6 +785,11 @@ export interface HealthInfo {
 }
 
 export const api = {
+  team: () => request<TeamView>("GET", "/api/team"),
+  reviewTeam: (config: TeamConfig, base: string, revision?: string) =>
+    request<TeamPreview>("POST", "/api/team", { config, base, revision }),
+  openTopic: (product: string, profile: string, topic: string) =>
+    request<HandoffRecord>("POST", "/api/team/open", { product, profile, topic }),
   health: () => request<HealthInfo>("GET", "/api/health"),
   /** Checks a token without storing it. */
   session: (token?: string) => request<{ token: ApiToken }>("GET", "/api/session", undefined, token ?? tokenStore.get()),

@@ -2,13 +2,14 @@
 // pi-jobs CLI: bootstraps API tokens in the local state DB and manages jobs, watches, items, runs,
 // preflight checks, and releases over the authenticated HTTP API.
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { flowGuide, parseJobFlow } from "../shared/job-flow.ts";
+import type { TeamPreview, TeamView } from "../shared/team.ts";
 import type { Outcome } from "../shared/outcomes.ts";
 import { flowHistory } from "./flow-history.ts";
 import { RepoState } from "./changes.ts";
@@ -19,6 +20,7 @@ import { resolve, type Resolution } from "./resolution.ts";
 import { jobConsistencyWarnings } from "./result.ts";
 import { ACTIVE_STATUSES, Store, TOKEN_PATTERN, TOKEN_RULE, type Job, type Run, type WatchRunRecord } from "./store.ts";
 import type { DoctorReport, JobPreflightResult } from "./runner.ts";
+import type { HandoffView } from "./handoff.ts";
 import type { WatchResult } from "./watch.ts";
 import type { workspaceView } from "./workspace.ts";
 
@@ -36,6 +38,11 @@ const USAGE = `Usage:
   pi-jobs jobs export [<id>...] [--file <path>]   Export portable JSON (all by default; creates a new private file)
   pi-jobs jobs bulk --file <path> [--update-existing] [--revision <preview revision>]
                                                   Preview import or edit/run/archive/delete. Review before applying.
+  pi-jobs team export                             Export portable team configuration JSON
+  pi-jobs team import --file <path> [--revision <preview>] [--json]
+                                                  Preview or apply team configuration (YAML or JSON)
+  pi-jobs team open <product-key> <profile-key> <topic> [--json]
+                                                  Open a scoped Pi session (use sessions focus|resume <handoffId>)
   pi-jobs sessions                                List Pi sessions and their linked handoff IDs
   pi-jobs sessions focus|resume <handoffId>        Focus a live session or reopen an ended one
   pi-jobs sessions return <handoffId...>           Release item holds without stopping Pi
@@ -375,10 +382,136 @@ async function waitForRun(client: ApiClient, runId: number, timeoutSec = 7200, a
   }
 }
 
+const MAX_TEAM_FILE = 1024 * 1024;
+const TEAM_KEY_PATTERN = /^[a-z][a-z0-9_-]{0,47}$/;
+const MAX_TEAM_TOPIC_LENGTH = 120;
+
+
+async function readTeamConfigFile(filePath: string): Promise<Record<string, unknown>> {
+  const stats = statSync(filePath);
+  if (stats.isDirectory()) throw new Error(`Expected a file, got directory: ${filePath}`);
+  if (stats.isFile() && stats.size > MAX_TEAM_FILE) {
+    throw new Error("Use a team configuration file smaller than 1 MiB.");
+  }
+  const source = readFileSync(filePath, "utf8");
+  if (Buffer.byteLength(source, "utf8") > MAX_TEAM_FILE) {
+    throw new Error("Use a team configuration file smaller than 1 MiB.");
+  }
+  const { parseAllDocuments } = await import("yaml");
+  let data: unknown;
+  try {
+    const docs = parseAllDocuments(source, {
+      prettyErrors: false,
+      intAsBigInt: false,
+      strict: true,
+      uniqueKeys: true,
+      stringKeys: true,
+      merge: false,
+      resolveKnownTags: false,
+      schema: "core",
+    });
+    if (docs.length !== 1) throw new Error("Expected a single document");
+    const doc = docs[0]!;
+    if (doc.errors.length || doc.warnings.length) throw doc.errors[0] ?? doc.warnings[0];
+    data = doc.toJS({
+      maxAliasCount: 0,
+      onAnchor: () => {
+        throw new Error("Aliases are not allowed");
+      },
+    });
+  } catch {
+    throw new Error("Invalid JSON or YAML. Check indentation, duplicate keys and aliases.");
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    throw new Error("Expected a JSON or YAML team configuration object.");
+  }
+  return data as Record<string, unknown>;
+}
+
+async function runTeamCommand(args: string[], asJson: boolean): Promise<number> {
+  const sub = args[1];
+  const rest = args.slice(2);
+
+  if (sub === "export") {
+    if (rest.length > 0) throw new Error("Usage: pi-jobs team export");
+    const client = loadApiClient();
+    const { config } = await client.request<TeamView>("GET", "/api/team");
+    console.log(JSON.stringify(config, null, 2));
+    return 0;
+  }
+
+  if (sub === "import") {
+    const file = takeOption(rest, "--file");
+    const revision = takeOption(rest, "--revision");
+    if (
+      !file ||
+      !file.trim() ||
+      file.startsWith("--") ||
+      rest.length > 0 ||
+      (revision !== undefined && (!revision.trim() || revision.startsWith("-")))
+    ) {
+      throw new Error("Usage: pi-jobs team import --file <path> [--revision <preview>] [--json]");
+    }
+    const config = await readTeamConfigFile(file);
+    const client = loadApiClient();
+    const body = revision !== undefined ? { config, revision: revision.trim() } : { config };
+    const result = await client.request<TeamPreview>("POST", "/api/team", body);
+    if (asJson) {
+      console.log(JSON.stringify(result, null, 2));
+    } else {
+      const heading = result.applied ? "Applied team configuration" : "Preview only (not applied)";
+      console.log(`${heading} — revision: ${result.revision}`);
+      if (result.changes.length === 0) console.log("  No changes.");
+      else for (const change of result.changes) console.log(`  - ${change}`);
+      if (!result.applied) {
+        console.log(`Apply exact preview: pi-jobs team import --file '${file.replaceAll("'", "'\\''")}' --revision ${result.revision}`);
+      }
+    }
+    return 0;
+  }
+
+  if (sub === "open") {
+    const unknownFlag = rest.find((arg) => arg.startsWith("-"));
+    if (unknownFlag) throw new Error(`Unknown option: ${unknownFlag}`);
+    if (rest.length !== 3) {
+      throw new Error("Usage: pi-jobs team open <product-key> <profile-key> <topic> [--json]");
+    }
+    const [rawProduct, rawProfile, rawTopic] = rest as [string, string, string];
+    const product = rawProduct.trim();
+    const profile = rawProfile.trim();
+    const topic = rawTopic.trim();
+    if (!TEAM_KEY_PATTERN.test(product)) {
+      throw new Error("product-key must be a lowercase key starting with a letter (up to 48 letters, digits, - or _)");
+    }
+    if (!TEAM_KEY_PATTERN.test(profile)) {
+      throw new Error("profile-key must be a lowercase key starting with a letter (up to 48 letters, digits, - or _)");
+    }
+    if (!topic || /[\x00-\x1f\x7f]/.test(rawTopic) || topic.length > MAX_TEAM_TOPIC_LENGTH) {
+      throw new Error(`topic must be a single non-empty line (up to ${MAX_TEAM_TOPIC_LENGTH} characters)`);
+    }
+    const client = loadApiClient();
+    const handoff = await client.request<HandoffView>("POST", "/api/team/open", { product, profile, topic });
+    if (asJson) {
+      console.log(JSON.stringify(handoff, null, 2));
+    } else {
+      const target = handoff.currentTarget ?? handoff.tmuxTarget;
+      console.log(`Opened Pi session #${handoff.id} (${product}/${profile}: ${topic}) [${handoff.agent}]`);
+      console.log(`  tmux: ${target}${handoff.tmuxWindowName ? ` (${handoff.tmuxWindowName})` : ""}${handoff.alive ? "" : " [ended]"}`);
+      if (handoff.cwd) console.log(`  cwd: ${handoff.cwd}`);
+      if (handoff.attachCommand) console.log(`  attach: ${handoff.attachCommand}`);
+      console.log(`  sessions: pi-jobs sessions focus ${handoff.id} | pi-jobs sessions resume ${handoff.id}`);
+    }
+    return 0;
+  }
+
+  throw new Error("Usage: pi-jobs team export | import --file <path> [--revision <preview>] | open <product-key> <profile-key> <topic>");
+}
+
 async function runApiCommand(argv: string[]): Promise<number> {
   const args = [...argv];
   const asJson = takeFlag(args, "--json");
   const [command, sub] = args;
+  if (command === "team") return runTeamCommand(args, asJson);
   const client = loadApiClient();
 
   if (command === "doctor" && args.length === 1) {
@@ -995,7 +1128,7 @@ async function runApiCommand(argv: string[]): Promise<number> {
   return 2;
 }
 
-const API_COMMANDS = new Set(["doctor", "jobs", "job", "watches", "outcomes", "items", "item", "runs", "run", "sessions", "settings", "workspace"]);
+const API_COMMANDS = new Set(["doctor", "jobs", "job", "watches", "outcomes", "items", "item", "runs", "run", "sessions", "settings", "team", "workspace"]);
 
 /** True when `argv` is strictly a read-only inspection query (safe inside unattended runs and Chat). */
 export function isReadOnlyCliInvocation(argv: string[]): boolean {
@@ -1031,7 +1164,7 @@ async function runLocalReadOnly(argv: string[]): Promise<number> {
       return {
         ...rest,
         webhookEnabled: webhookToken !== null,
-        effectiveAgent: job.kind === "command" ? "command" : (job.agent ?? store.getSettings().defaultAgent),
+        effectiveAgent: job.kind === "command" ? "command" : (job.agent ?? job.profile?.launcher ?? store.getSettings().defaultAgent),
         nextRunAt: null,
         lastRun: last,
         warnings: jobConsistencyWarnings({
@@ -1076,7 +1209,7 @@ async function runLocalReadOnly(argv: string[]): Promise<number> {
         if (safe.description) console.log(`  description: ${safe.description}`);
         if (safe.folder) console.log(`  folder: ${safe.folder}`);
         console.log(`  path: ${safe.repoPath}${safe.kind === "agent" ? ` @ ${safe.baseRef}` : ""}`);
-        if (safe.kind === "agent") console.log(`  agent: ${safe.effectiveAgent}${safe.agent === null ? " (default)" : ""}`);
+        if (safe.kind === "agent") console.log(`  agent: ${safe.effectiveAgent}${safe.profile ? ` (${safe.profile.profileName} / ${safe.profile.productName})` : safe.agent === null ? " (default)" : ""}`);
         if (safe.schedule) console.log(`  schedule: ${safe.schedule}`);
         if (safe.setupCommand) console.log(`  setupCommand: ${safe.setupCommand}`);
         if (safe.checkCommand) console.log(`  checkCommand: ${safe.checkCommand}`);
@@ -1202,6 +1335,10 @@ async function main(argv: string[]): Promise<number> {
     console.log(USAGE);
     return command ? 0 : 2;
   }
+  if (process.env.PI_JOBS_MANAGER && command === "team") {
+    console.error("Manage agents from an interactive Pi session with a personal API token.");
+    return 1;
+  }
   if (process.env.PI_JOBS_MANAGER && ["token", "connect-local", "client-config", "update"].includes(command)) {
     console.error("Manage credentials and server updates outside Job Manager.");
     return 1;
@@ -1266,7 +1403,7 @@ async function main(argv: string[]): Promise<number> {
       return 1;
     }
   }
-  if (inChat && (command === "outcomes" || command === "workspace" || command === "sessions" || command === "settings" || (command === "jobs" && !isReadOnlyCliInvocation(argv)))) {
+  if (inChat && (command === "outcomes" || command === "workspace" || command === "sessions" || command === "settings" || command === "team" || (command === "jobs" && !isReadOnlyCliInvocation(argv)))) {
     console.error("Use an interactive Pi session for management, or propose a chat action card.");
     return 1;
   }
