@@ -35,6 +35,7 @@ export interface ManagerState {
   defaultAgent: string;
   heartbeat: boolean;
   autonomous?: boolean;
+  fixReleaseJobs?: string[];
   lastCheck: number | null;
   lastReview: number | null;
   reviewError: string | null;

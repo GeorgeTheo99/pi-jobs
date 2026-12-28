@@ -228,7 +228,8 @@ test("opening the page costs no turn; the owner can enable reviews, type or use 
   expect(screen.getByRole("button", { name: "Check-ins: Automatic" })).toBe(reviews);
   await act(async () => fireEvent.click(screen.getByRole("checkbox", { name: /Start work and recover failures/ })));
   expect(api.changeManager).toHaveBeenCalledWith({ autonomous: true });
-  await act(async () => frame({ heartbeat: true, autonomous: true, lastCheck: Date.now(), lastReview: Date.now() }));
+  await act(async () => frame({ heartbeat: true, autonomous: true, fixReleaseJobs: ["Gallery"], lastCheck: Date.now(), lastReview: Date.now() }));
+  expect(screen.getByText(/UI fixes can deploy to your local servers for Gallery/)).toBeTruthy();
   expect(screen.getByRole("button", { name: "Check-ins: Autonomous" })).toBe(reviews);
   expect(screen.getAllByText("just now", { selector: "time" })).toHaveLength(2);
   await act(async () => fireEvent.click(screen.getByText("Pause check-ins")));

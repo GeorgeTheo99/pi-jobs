@@ -43,7 +43,7 @@ interface Saved extends Omit<ManagerState, "defaultAgent" | "live"> {
 
 interface Options {
   store: Store;
-  runner?: Pick<Runner, "propose" | "followUp" | "approve" | "recover" | "drained">;
+  runner?: Pick<Runner, "propose" | "followUp" | "approve" | "recover" | "drained" | "fixReleases" | "isActive">;
   repos?: Pick<RepoState, "mergedRuns">;
   stateDir: string;
   serverOrigin: string;
@@ -98,9 +98,27 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
       .run(role, text, this.#now(), suggestions ? JSON.stringify(suggestions) : null);
   }
 
+  /** Independent of the implementation session and the general Inbox review. */
+  async reviewFix(prompt: string, reviewer: string) {
+    if (this.#saved.agent !== reviewer || this.#closing || !this.#saved.autonomous || !this.#saved.heartbeat) return "";
+    let reply = "";
+    const launcher = this.#launcher();
+    const turn = new ManagerTurn({ ...launcher, review: true, onMessage: text => { reply += text; } });
+    const result = await turn.run(prompt);
+    if (result.error || result.stopped || this.#closing || this.#saved.agent !== reviewer || launcher.command !== this.#launcher().command) return "";
+    return reply;
+  }
+
   state(): ManagerState {
     const { agent, heartbeat, lastCheck, lastReview, reviewError } = this.#saved;
-    return { name: managerName(registry(this.#store.db).config), agent, heartbeat, autonomous: !!this.#saved.autonomous, lastCheck, lastReview, reviewError, live: this.#active?.live ?? this.#review?.live ?? null,
+    const policy = this.#options.runner?.fixReleases;
+    const fixReleaseJobs = policy?.targets.flatMap(t => {
+      const job = this.#store.getJob(t.jobId);
+      return job && agent === t.reviewer && policy.target(job) ? [job.name] : [];
+    });
+    return { name: managerName(registry(this.#store.db).config), agent, heartbeat,
+      ...(fixReleaseJobs?.length && { fixReleaseJobs }), autonomous: !!this.#saved.autonomous, lastCheck, lastReview, reviewError,
+      live: this.#active?.live ?? this.#review?.live ?? null,
       defaultAgent: resolveHandoffAgent(this.#store.getSettings(), null) };
   }
 
@@ -115,8 +133,8 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
 
   attention() {
     const row = this.#store.db.prepare("SELECT max(id) AS latest FROM manager_messages").get();
-    const { name, heartbeat, autonomous, lastCheck } = this.state();
-    return { name, heartbeat, autonomous, lastCheck, busy: !!this.#active || !!this.#review,
+    const { name, heartbeat, autonomous, lastCheck, fixReleaseJobs } = this.state();
+    return { name, heartbeat, autonomous, lastCheck, ...(fixReleaseJobs && { fixReleaseJobs }), busy: !!this.#active || !!this.#review,
       latest: Number(row?.latest ?? 0), waiting: !!this.#active?.live.question };
   }
 
@@ -187,8 +205,20 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
       if (!first) return false;
       let result = first;
       for (const run of this.#store.itemRuns(first.itemId)) if (run.retryOf === result.id) result = run;
-      if (["queued", "running"].includes(result.status)) return true;
+      if (["queued", "running"].includes(result.status) || this.#options.runner?.isActive(result.id)) return true;
+      const deployment = this.#store.itemRuns(first.itemId).find(r => r.decision?.fixDigest && r.decision.workId === result.id);
+      if (deployment && ["queued", "running"].includes(deployment.status)) return true;
       const title = sanitizeText(this.#store.getJob(result.jobId)?.name, 80);
+      if (deployment) {
+        const fix = sanitizeText(result.structuredResult?.headline || result.summary, 140);
+        const link = `[${plain(fix || title)}](/runs/${deployment.id})`;
+        const deployed = deployment.status === "succeeded";
+        const detail = deployed
+          ? `Deployed and verified on the live server: ${link}${deployment.stillToShip ? " Still to ship: " + plain(sanitizeText(deployment.stillToShip, 220)) : ""}`
+          : `I couldn’t verify the deployment of ${link}. ${plain(sanitizeText(deployment.error, 180))} I haven’t retried it. Should we hold the release while I check what went live?`;
+        this.#append("review", detail);
+        return false;
+      }
       // A ready proposal/diagnosis is an intermediate step. Let the actual decision
       // speak for it, unless coordination has stopped or the plan is ineligible.
       if (state.autonomous && result.structuredResult?.plan === "ready" && ["propose", "ask"].includes(result.mode)) {
@@ -213,6 +243,10 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
         : result.mode === "change" && result.commits ? `The [changes for ${plain(title)}](/runs/${result.id}) are ready for you to review before release.`
         : `[See ${plain(title)}](/runs/${result.id})`;
       const success = result.status === "succeeded";
+      if (success && result.autoReleaseNote?.startsWith("Needs your release decision:")) {
+        this.#append("review", `**Should we release the [changes for ${plain(title)}](/runs/${result.id}) or hold them?**\n\n${plain(detail)} ${plain(sanitizeText(result.autoReleaseNote.slice("Needs your release decision:".length), 180))} I recommend reviewing the changes before release.`);
+        return false;
+      }
       this.#append("review", (success ? [plain(detail), sentence] : [sentence, plain(detail)]).filter(Boolean).join("\n\n"));
       return false;
     });
@@ -418,7 +452,11 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
       WHERE role = 'review' AND id > ? ORDER BY id DESC LIMIT 4`).all(state.lastNote ?? 0);
     this.#peerActor = { source: "manager", profile: MANAGER, product: null, session: randomUUID(), epoch: peerEpoch };
     const peerBrief = agentBrief(this.#store, this.#peerActor);
-    const role = `Your display name is ${JSON.stringify(this.state().name)}. You are Chief of Staff. Autonomous implementation is ${state.autonomous ? "on" : "off"}. Releases require the owner.\n\n`;
+    const local = this.state().fixReleaseJobs;
+    const releaseRule = state.autonomous && local?.length
+      ? `Only the server's independent gate may deploy narrow checked UI bug fixes for these jobs: ${JSON.stringify(local)}. Never deploy them yourself or assume they shipped. Other releases need the owner.`
+      : "Releases require the owner.";
+    const role = `Your display name is ${JSON.stringify(this.state().name)}. You are Chief of Staff. Autonomous implementation is ${state.autonomous ? "on" : "off"}. ${releaseRule}\n\n`;
     const request = role + peerBrief + managerPrompt(brief, message, this.#now(), notes.length ? JSON.stringify(notes.reverse()) : "", shared);
     this.#store.transaction(() => {
       this.#append("user", shared ? `About ${shared.name}’s message: “${sanitizeText(shared.text, 120)}”\n\n${message}` : message);

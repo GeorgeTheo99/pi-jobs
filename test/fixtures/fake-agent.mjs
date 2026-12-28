@@ -31,6 +31,11 @@ switch (mode) {
   case "edit":
     writeFileSync("agent-output.txt", prompt);
     break;
+  case "ui-fix":
+    if (process.env.PI_JOBS_RELEASE_COMMIT) throw new Error("A local fix cannot run a release agent");
+    writeFileSync("ui/src/Search.css", ".search { min-width: 0; }\n");
+    writeFileSync(process.env.PI_JOBS_RESULT_FILE, JSON.stringify({ verdict: "fixed", summary: "Fixed search overflow." }));
+    break;
   case "commit":
     writeFileSync("committed.txt", "by agent\n");
     execFileSync("git", ["add", "committed.txt"]);

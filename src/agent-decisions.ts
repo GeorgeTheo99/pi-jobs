@@ -54,7 +54,9 @@ export function validateDecision(store: Store, decision: AgentDecision, run: Run
     const grant = store.db.prepare(`SELECT 1 FROM settings WHERE key='jobManager'
       AND json_extract(value,'$.heartbeat')=1 AND json_extract(value,'$.autonomous')=1
       AND json_extract(value,'$.generation')=?`).get(decision.epoch);
-    if (!grant || decision.action !== "approve" || decision.autoRelease || run.mode !== "change") {
+    const allowed = decision.action === "approve" ? run.mode === "change" && !decision.fixDigest
+      : decision.action === "release" && !!decision.fixDigest && ["change", "propose", "release"].includes(run.mode);
+    if (!grant || !allowed || decision.autoRelease) {
       throw new HttpError(403, "Autonomous implementation is no longer authorized.");
     }
   } else if (!job.profile || job.profile.profile !== decision.profile || job.profile.product !== decision.product ||
@@ -81,9 +83,18 @@ export function validateDecision(store: Store, decision: AgentDecision, run: Run
     throw new HttpError(409, "This item needs the owner's review.");
   }
   if (decision.action === "release") {
-    if (runs.some(r => r.decision?.profile === MANAGER)) throw new HttpError(409, "Only the owner can release this item.");
+    if (coordinator) {
+      if (work.decision?.profile !== MANAGER || work.decision.action !== "approve" || work.decision.epoch !== decision.epoch ||
+          work.id !== work.itemId || work.baseCommit !== decision.base || work.structuredResult?.verdict !== "fixed" ||
+          runs.some(r => r.id !== work.id && r.mode !== "propose" && !(run.mode === "release" && r.id === run.id))) {
+        throw new HttpError(409, "This is not the original checked fix.");
+      }
+    } else if (decision.fixDigest || runs.some(r => r.decision?.profile === MANAGER)) {
+      throw new HttpError(409, "Only the owner can release this item.");
+    }
     if (!decision.head || !job.releaseInstructions || work.status !== "succeeded" || !work.commits || work.headCommit !== decision.head ||
-        (head !== undefined && head !== decision.head) || work.profileSnapshot?.runtime !== decision.runtime || work.profileSnapshot.jobUpdatedAt !== job.updatedAt) {
+        (head !== undefined && head !== decision.head) || (!coordinator &&
+          (work.profileSnapshot?.runtime !== decision.runtime || work.profileSnapshot.jobUpdatedAt !== job.updatedAt))) {
       throw new HttpError(409, "The reviewed commit or its job changed. Review the latest checked result.");
     }
     const blocker = autoReleaseBlocker(job, work);

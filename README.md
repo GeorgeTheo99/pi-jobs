@@ -17,7 +17,7 @@ Grant these per profile, independently of the launcher or model.
 Each run works in a fresh git worktree, runs your check command, and leaves its changes on a
 branch for review, like a pull request. **Approve & release** then has the agent release it the
 way the repository does (merge, push, deploy, publish), following the job's release
-instructions. A job release needs approval unless the job releases automatically. Direct work
+instructions. Releases require approval unless automatic releases or [local fix deployments](#local-fix-deployments) apply. Direct work
 you ask an interactive Pi session to do is separate from that job workflow.
 
 ## Install (macOS)
@@ -129,7 +129,7 @@ which URL each machine's Pi tools use, are configuration.
    machine can `git fetch origin <branch>`. A rejected push (a pre-receive hook, say) fails the
    run and keeps the worktree.
 
-Runs never merge or deploy ([releasing](#release) is the owner's step). Before turning on branch pushes for a repository, check what its
+Implementation runs never merge or deploy ([release](#release) is a separate step). Before turning on branch pushes for a repository, check what its
 `origin` does with new branches: deploy hooks that act on any branch, or a public host where the
 branch becomes visible. Review a branch with the command shown on its run page, then merge it
 yourself.
@@ -596,7 +596,8 @@ autonomy off. Stop already running work from its run page.
   Pick a direction to draft a reply, edit it and send it, or write your own. These shortcuts
   do not approve a plan, answer a confirmation or start work.
 - The normal queue, worktree, setup, check, retry and branch push settings apply. **Only you
-  can release items started by the Chief of Staff**, even when automatic release is on.
+  can release items started by the Chief of Staff** by default, even when automatic release is on.
+  The only exception is a separately configured [local fix deployment](#local-fix-deployments).
   The home conversation records starts, holds and results. Repeated failures without
   progress stop recovery. Commands, release attempts, batches, handoffs, linked findings
   and unresolved choices stay with you. This is job orchestration, not a sandbox for
@@ -610,6 +611,42 @@ provides `GET /api/manager` (recent messages, `?before=<id>` for earlier ones), 
 `/stream` (SSE using the Authorization header), `POST /api/manager/messages`, `/answer`,
 `/cancel` and `PATCH /api/manager` (`heartbeat`, `autonomous` or `agent`). Answers are bound to both the
 turn and the specific question. A second browser can't reuse an old approval.
+
+### Local fix deployments
+
+Off by default. This is separate from a job's **Release automatically** switch and never
+grants the coding agent or chat permission to deploy. It requires autonomous work and a
+server operator's explicit allowlist. Turn off autonomous work or remove the file to
+stop further automatic pushes. Neither undoes an already started push.
+
+Only new, first-attempt, Chief of Staff implementations with a structured `fixed` verdict
+and a first-pass check qualify. The server limits the patch to one commit, 80 changed lines,
+16 KB, at most two existing UI files (CSS or static TSX text/attributes) and accompanying
+product notes. Sensitive changes, recoveries, features and uncertain reviews wait for you.
+The selected Chief of Staff launcher must match the configured reviewer. An extra, isolated
+tool-free turn sends the problem excerpt and bounded patch to that model for an independent
+review. Only an explicit match to the checked SHA passes. This is an additional screen, not
+a security sandbox. Use trusted jobs, launchers, operators and local deployment hooks only.
+
+To opt in, place an owner-only (0600) JSON array in `fix-releases.json` in the server state
+directory and restart when idle. One entry per job, with these fields:
+
+- `jobId`, exact job `updatedAt`, `after` (ISO cutoff for new items), `reviewer` (explicit
+  Pi launcher), `repo` (absolute checkout), `source` (UI subtree ending in `/`).
+- `remote` (absolute local bare origin), `runner` (absolute executable set in that remote's
+  `server.ciRunner`), `runnerSha256`, `hookSha256` (post-receive). Pin only after verifying the
+  hook runs health-gated deployment with rollback to the last working revision. Job edits,
+  missing checks or verification, setup commands and general auto-release disable this path.
+- `productionPort` and optional `stagingPort` for loopback `/api/health` returning `ok`
+  and `revision`. For a production health endpoint reporting `ready` and `status: "ok"`,
+  supply `productionCheckout` for the deployed Git HEAD instead.
+
+The server pushes just the reviewed SHA, first to staging when configured, then to main.
+It checks the base, live revisions, health, grant and pinned rollback pipeline before
+promotion. No release agent runs. The job's verify command still runs from the trusted base.
+Deployment rollback belongs to the pinned pipeline. A failed verification is reported,
+not an automatic retry, forced push or claim of rollback. Customer packages and external
+publishing stay separate.
 
 ### Chat
 

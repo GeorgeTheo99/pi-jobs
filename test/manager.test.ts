@@ -144,6 +144,21 @@ test("autonomous checks investigate, report across restarts and fail closed on m
   } finally { await next.shutdown(); }
 });
 
+test("independent deployment review requires the selected launcher and active autonomy", async t => {
+  const { manager, options, calls } = fixture(t);
+  manager.setAgent("pi");
+  manager.setHeartbeat(true);
+  await until(manager);
+  manager.setAutonomous(true);
+  options.env.FIXTURE_REVIEW = "HOLD";
+  assert.equal(await manager.reviewFix("Inspect the exact patch", "pi:other"), "");
+  assert.equal(await manager.reviewFix("Inspect the exact patch", "pi"), "HOLD");
+  manager.setAutonomous(false);
+  assert.equal(await manager.reviewFix("Inspect the exact patch", "pi"), "");
+  assert.deepEqual(calls().map(c => c.review), [true, true]);
+  assert.deepEqual(manager.history().messages, []);
+});
+
 test("an investigating agent's open choice reaches the owner without starting the plan", async t => {
   const { manager, store, jobInput, runner, advance } = fixture(t);
   const settings = store.getSettings();

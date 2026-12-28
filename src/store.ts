@@ -127,6 +127,8 @@ export interface AgentDecision {
   product: string | null;
   epoch: number;
   action: "approve" | "release";
+  /** Separate, exact-diff local deployment grant. Never enables general auto-release. */
+  fixDigest?: string;
   autoRelease: boolean;
   discussion: string;
   base: string | null;

@@ -84,6 +84,7 @@ export function createContext(
       ...job,
       archived: workspacePolicy(store, job.id).archived,
       feedback: job.id === store.feedbackJobId(),
+      ...(base.runner.fixReleases.target(job) && { localFixReleases: true }),
       effectiveAgent: job.kind === "command" ? "command" : (job.agent ?? job.profile?.launcher ?? store.getSettings().defaultAgent),
       nextRunAt: scheduler.nextRun(job.id),
       lastRun: latest && {

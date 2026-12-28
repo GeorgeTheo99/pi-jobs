@@ -146,6 +146,7 @@ const chats = new ChatRunner({
   repos: runner.repos,
 });
 const manager = new JobManager({ store, runner, repos: runner.repos, stateDir: config.stateDir, serverOrigin: `http://127.0.0.1:${config.port}` });
+runner.reviewFix = (prompt, reviewer) => manager.reviewFix(prompt, reviewer);
 manager.channels.seedReports();
 runner.on("finished", (run, { retrying }) => {
   if (retrying) return;

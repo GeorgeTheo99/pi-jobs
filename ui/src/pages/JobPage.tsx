@@ -1121,6 +1121,7 @@ export function JobOverview({ job }: { job: Job }) {
     job.releaseInstructions
       ? job.autoRelease
         ? assigned?.permissions?.approve && !assigned.permissions.release ? `Work approved by ${assigned.profileName} waits for your release decision. Other eligible changes release automatically.` : "Releases eligible changes automatically."
+        : job.localFixReleases ? "Chief of Staff can deploy independently reviewed UI fixes to your local server when autonomous work is on. Other releases need your approval."
         : assigned?.permissions?.release && job.checkCommand && job.verifyCommand ? `You or ${assigned.profileName} can release checked changes.` : "Requires your approval to release."
       : "Leaves changes on a branch for review.",
     job.verifyCommand && (job.autoReverify

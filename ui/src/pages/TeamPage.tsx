@@ -167,7 +167,9 @@ function ManagerRow({ config, edit }: { config: TeamConfig; edit: () => void }) 
     <AgentHeading name={name} to="/" detail={name === DEFAULT_MANAGER_NAME ? undefined : DEFAULT_MANAGER_NAME}
       messages={config.managerPeers ? "both" : "owner"} busy={manager?.busy} notice={activity?.managerNotice} edit={edit} />
     <p className="text-sm text-fog">{manager?.heartbeat && manager.autonomous
-      ? "Can start work and retry failures on enabled agent jobs. You approve releases."
+      ? manager.fixReleaseJobs?.length
+        ? "Can start work, retry failures and deploy low-risk UI fixes on selected jobs. You approve other releases."
+        : "Can start work and retry failures on enabled agent jobs. You approve releases."
       : "Coordinates work across jobs and brings decisions to you."}</p>
     {manager && <p className="text-[13px] text-fog">
       Inbox reviews: {!manager.heartbeat ? "On demand" : manager.autonomous ? "Autonomous" : "Automatic"}

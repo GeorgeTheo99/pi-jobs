@@ -16,6 +16,7 @@ export interface ManagerAttention {
   busy: boolean;
   heartbeat: boolean;
   autonomous: boolean;
+  fixReleaseJobs?: string[];
   lastCheck: number | null;
 }
 
@@ -414,6 +415,7 @@ export interface Job {
   releaseInstructions: string | null;
   /** Run after a release; it must exit 0. */
   verifyCommand: string | null;
+  localFixReleases?: boolean;
   /** Release each result that succeeds with changes, without waiting for the owner. */
   autoRelease: boolean;
   autoReverify?: boolean;

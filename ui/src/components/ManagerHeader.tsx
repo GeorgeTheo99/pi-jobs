@@ -87,7 +87,9 @@ export function ManagerHeader({ data, busy, offline }: {
                 aria-describedby="autonomy-cost" onChange={e => void update({ autonomous: e.target.checked })} />
               Start work and recover failures
             </label>
-            <p id="autonomy-cost" className="text-fog">I can request plans, approve implementation and retry failed work on enabled agent jobs, including work already waiting. Jobs may push review branches. There’s no daily cap on model calls. You approve releases.</p>
+            <p id="autonomy-cost" className="text-fog">I can request plans, approve implementation and retry failed work on enabled agent jobs, including work already waiting. Jobs may push review branches. There’s no daily cap on model calls. {data.fixReleaseJobs?.length
+              ? `Independently reviewed UI fixes can deploy to your local servers for ${data.fixReleaseJobs.join(", ")}. You approve other releases.`
+              : "You approve releases."}</p>
           </div>}
           <button type="button" disabled={offline || busy} aria-disabled={saving} aria-describedby="manager-review-cost"
             className="btn btn-pi aria-disabled:opacity-50" onClick={() => void update({ heartbeat: !heartbeat })}>
