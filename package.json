@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.54.0",
+  "version": "0.54.1",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Give agents their own conversation tabs and notifications. Choose who each agent can message, and separately allow approvals and checked releases on assigned jobs. Existing profiles get no new permissions on upgrade."
+    "releaseNotes": "Review Manager decisions in plain language. Combined runs show the affected items, branch and release effects, and one action. Open the full instructions when needed. Stale or incomplete reviews cannot start work. Update pi-shared for the matching Pi tools."
   },
   "private": true,
   "license": "Apache-2.0",
