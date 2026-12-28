@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.52.0",
+  "version": "0.53.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Create agents, assign jobs and open Pi conversations without selecting a project. Choose project context only when needed. General and project topics stay separate, and existing configurations keep working."
+    "releaseNotes": "See which decisions are yours and which items Pi holds. Review proposals, failed runs and linked evidence before marking an outcome verified. Find named sessions more easily and read reports on smaller screens."
   },
   "private": true,
   "license": "Apache-2.0",
