@@ -16,7 +16,7 @@ test("team CLI rejects unsafe documents, invalid arguments and non-owner executi
   for (const flag of ["PI_JOBS_MANAGER", "PI_JOBS_RUN_ID", "PI_JOBS_CHAT_ID"]) {
     await assert.rejects(run(["export"], { [flag]: "1" }), /personal API token|read-only inside an unattended run|interactive Pi session/);
   }
-  await assert.rejects(run(["open", "../outside", "agent", "topic"]), /product-key/);
+  await assert.rejects(run(["open", "../outside", "agent", "topic"]), /project-key/);
   await assert.rejects(run(["open", "product", "agent", "x".repeat(121)]), /topic must/);
   await assert.rejects(run(["import", "--file", "x", "--revision"]), /Missing value/);
   const file = path.join(root, "team.yaml");

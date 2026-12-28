@@ -154,6 +154,40 @@ test("team CLI previews YAML, applies an exact revision and opens a real handoff
   assert.equal(tmux.windows[0]?.sessionId, topic.sessionId);
 });
 
+test("general and project topics with the same name never share a transcript or brief", async t => {
+  const { call, cli, tmux } = await managementApp(t);
+  const key = "designer";
+  const profile = { key, name: "Designer", launcher: "pi", remit: "Advise on design." };
+  async function save(config: unknown) {
+    const preview = await call("POST", "/api/team", { config });
+    assert.equal(preview.status, 200);
+    assert.equal((await call("POST", "/api/team", { config, revision: preview.json.revision })).status, 200);
+  }
+  await save({ schemaVersion: 1, profiles: [profile], jobs: [] });
+  const topic = "Brainstorm";
+  const general = JSON.parse((await cli("team", "open", key, topic)).stdout);
+  assert.equal(general.profile.product, null);
+  assert.match(readFileSync(general.handoffFile, "utf8"), /Advise on design/);
+  const open = (fields: object) => call("POST", "/api/team/open", { profile: key, topic, ...fields });
+  assert.equal((await open({})).json.sessionId, general.sessionId);
+  assert.equal((await open({ product: null })).json.sessionId, general.sessionId);
+  assert.equal((await open({ project: "missing" })).status, 400);
+  assert.equal((await open({ product: "missing" })).status, 409);
+  assert.equal((await open({ product: "" })).status, 409);
+  assert.equal(tmux.opened.length, 1);
+  await save({ schemaVersion: 1, profiles: [{ ...profile, products: ["general"] }], jobs: [],
+    products: [{ key: "general", name: "General", brief: "Project-only brief" }] });
+  const scoped = (await open({ product: "general" })).json;
+  assert.notEqual(scoped.cwd, general.cwd);
+  assert.notEqual(scoped.sessionId, general.sessionId);
+  assert.match(readFileSync(scoped.handoffFile, "utf8"), /Project-only brief/);
+  const unscoped = (await open({ topic: "Another conversation" })).json;
+  assert.doesNotMatch(readFileSync(unscoped.handoffFile, "utf8"), /Project-only brief/);
+  tmux.windows.length = 0;
+  assert.equal((await open({})).json.sessionId, general.sessionId);
+  assert.deepEqual(tmux.opened.at(-1)?.argv.slice(-2), ["--session", general.sessionId]);
+});
+
 test("dedicated team topics focus or resume across service recreation, without sharing product or role context", async t => {
   const { call, root, store, runner, handoffs, handoffDir, tmux, cli } = await managementApp(t);
   const config = {

@@ -16,14 +16,14 @@ function Editor({ team, edit, jobs, close }: { team: TeamView; edit: Edit; jobs:
   const [key, setKey] = useState(original?.key ?? "");
   const [brief, setBrief] = useState(original ? "brief" in original ? original.brief : original.remit : "");
   const [launcher, setLauncher] = useState(edit.type === "agent" ? edit.profile?.launcher ?? "pi" : "pi");
-  const [products, setProducts] = useState(edit.type === "agent" ? edit.profile?.products ?? config.products.slice(0, 1).map(p => p.key) : []);
+  const [products, setProducts] = useState(edit.type === "agent" ? edit.profile?.products ?? [] : []);
   const [assignments, setAssignments] = useState(config.jobs.filter(j => j.profile === original?.key));
   const [file, setFile] = useState(() => JSON.stringify(config, null, 2));
   const [preview, setPreview] = useState<TeamPreview | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const agent = edit.type === "agent";
-  const title = edit.type === "file" ? "Team configuration" : `${original ? "Edit" : "Add"} ${agent ? "agent" : "product"}`;
+  const title = edit.type === "file" ? "Team configuration" : `${original ? "Edit" : "Add"} ${agent ? "agent" : "project"}`;
 
   function draft(): TeamConfig {
     if (edit.type === "file") return JSON.parse(file);
@@ -59,29 +59,33 @@ function Editor({ team, edit, jobs, close }: { team: TeamView; edit: Edit; jobs:
           <Field label="Name">{p => <input {...p} className="field" required maxLength={80} value={name} onChange={e => setName(e.target.value)} />}</Field>
           <Field label="Key" hint={original ? undefined : "Lowercase, for configuration and Pi commands."}>{p => <input {...p} className="field" required readOnly={!!original} maxLength={48} value={key} onChange={e => setKey(e.target.value)} />}</Field>
         </div>
-        <Field label={agent ? "Responsibilities" : "Shared product brief"}>{p => <textarea {...p} className="field" rows={4} required={agent} maxLength={4000} value={brief} onChange={e => setBrief(e.target.value)} />}</Field>
+        <Field label={agent ? "Responsibilities" : "Shared project brief"}>{p => <textarea {...p} className="field" rows={4} required={agent} maxLength={4000} value={brief} onChange={e => setBrief(e.target.value)} />}</Field>
         {agent && <>
           <Field label="Pi launcher">{p => <AgentSelect id={p.id} ariaLabel="Pi launcher" piOnly value={launcher} defaultLabel="Choose launcher" onChange={v => setLauncher(v ?? "")} />}</Field>
-          <fieldset className="flex flex-wrap gap-x-5"><legend className="text-sm font-semibold">Products</legend>
-            {config.products.map(p => <label className="flex min-h-10 items-center gap-2 text-sm wrap-anywhere" key={p.key}>
+          {!!config.products.length && <fieldset className="flex flex-wrap gap-x-5"><legend className="text-sm font-semibold">Projects (optional)</legend>
+            {config.products.map(p => <label className="flex min-h-11 items-center gap-2 text-sm wrap-anywhere" key={p.key}>
               <input type="checkbox" checked={products.includes(p.key)} onChange={e => {
                 setProducts(e.target.checked ? [...products, p.key] : products.filter(k => k !== p.key));
                 if (!e.target.checked) setAssignments(assignments.filter(j => j.product !== p.key));
               }} />{p.name}</label>)}
-          </fieldset>
+          </fieldset>}
           {jobs.some(j => j.kind === "agent") && <details>
             <summary className="cursor-pointer py-2 text-sm font-semibold">Job assignments ({assignments.length})</summary>
             <p className="mb-2 text-sm text-fog">Pause jobs before reassigning them. An explicit job launcher overrides the profile.</p>
-            {jobs.filter(j => j.kind === "agent" && !config.jobs.some(a => a.jobId === j.id && a.profile !== original?.key)).map(j =>
-              <label key={j.id} className="grid min-w-0 items-center gap-2 py-2 text-sm sm:grid-cols-2">
+            {jobs.filter(j => j.kind === "agent" && !config.jobs.some(a => a.jobId === j.id && a.profile !== original?.key)).map(j => {
+              const assignment = assignments.find(a => a.jobId === j.id);
+              return <label key={j.id} className="grid min-w-0 items-center gap-2 py-2 text-sm sm:grid-cols-2">
                 <span className="wrap-anywhere">{j.name} #{j.id}</span>
-                <select className="field" disabled={j.enabled} value={assignments.find(a => a.jobId === j.id)?.product ?? ""} onChange={e => {
+                <select className="field" disabled={j.enabled} value={assignment ? assignment.product ?? ":general" : ""} onChange={e => {
                   const rest = assignments.filter(a => a.jobId !== j.id);
-                  setAssignments(e.target.value ? [...rest, { jobId: j.id, profile: key, product: e.target.value }] : rest);
+                  const product = e.target.value === ":general" ? null : e.target.value;
+                  setAssignments(product !== "" ? [...rest, { jobId: j.id, profile: key, product }] : rest);
                 }}><option value="">{j.enabled ? "Pause to change" : "Not assigned"}</option>
+                  <option value=":general">Assigned · No project</option>
                   {config.products.filter(p => products.includes(p.key)).map(p => <option key={p.key} value={p.key}>{p.name}</option>)}
                 </select>
-              </label>)}
+              </label>;
+            })}
           </details>}
         </>}
       </>}
@@ -100,7 +104,7 @@ function Editor({ team, edit, jobs, close }: { team: TeamView; edit: Edit; jobs:
 
 function AgentRow({ profile, team, jobs, edit }: { profile: Profile; team: TeamView; jobs: Job[]; edit: () => void }) {
   const { config } = team;
-  const [product, setProduct] = useState(profile.products[0] ?? "");
+  const [product, setProduct] = useState<string | null>(null);
   const [topic, setTopic] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -124,20 +128,26 @@ function AgentRow({ profile, team, jobs, edit }: { profile: Profile; team: TeamV
     } catch (e) { popup?.close(); setError(message(e)); }
     finally { setBusy(false); }
   }
-  const links = config.jobs.filter(j => j.profile === profile.key && j.product === product);
+  const links = config.jobs.filter(j => j.profile === profile.key);
   return <li className="grid gap-3 py-5">
     <div className="flex items-center justify-between gap-3">
       <h2 className="min-w-0 font-semibold wrap-anywhere">{profile.name} <span className="ml-1 text-sm font-normal text-fog">{agentLabel(profile.launcher)}</span></h2>
       <button className="btn btn-ghost btn-sm" onClick={edit} aria-label={`Edit ${profile.name}`}>Edit</button>
     </div>
-    {product ? <form className="flex min-w-0 flex-wrap items-center gap-2" onSubmit={e => { e.preventDefault(); void open(); }}>
-      <select className="field min-w-0 flex-[1_1_10rem]" aria-label={`Product for ${profile.name}`} value={product} disabled={busy} onChange={e => { setProduct(e.target.value); setTopic(""); setNotice(null); setError(null); }}>
+    <form className="flex min-w-0 flex-wrap items-center gap-2" onSubmit={e => { e.preventDefault(); void open(); }}>
+      {!!profile.products.length && <select className="field min-w-0 flex-[1_1_10rem]" aria-label={`Project for ${profile.name}`} value={product ?? ""} disabled={busy} onChange={e => { setProduct(e.target.value || null); setTopic(""); setNotice(null); setError(null); }}>
+        <option value="">No project</option>
         {config.products.filter(p => profile.products.includes(p.key)).map(p => <option key={p.key} value={p.key}>{p.name}</option>)}
-      </select>
+      </select>}
       <input className="field min-w-0 flex-[2_1_14rem]" aria-label={`Topic for ${profile.name}`} placeholder="New or existing topic" required maxLength={120} disabled={busy} value={topic} onChange={e => { setTopic(e.target.value); setError(null); setNotice(null); }} />
       <button className="btn btn-pi" disabled={busy || !topic.trim()}>{busy ? "Opening…" : "Open in Pi"}</button>
-    </form> : <p className="text-sm text-fog">Edit this agent to assign a product.</p>}
-    {links.length > 0 && <div className="flex flex-wrap gap-3 text-sm text-fog">{links.map(j => <Link key={j.jobId} className="underline" to={`/jobs/${j.jobId}`}>{jobs.find(job => job.id === j.jobId)?.name ?? `Job #${j.jobId}`}</Link>)}</div>}
+    </form>
+    {links.length > 0 && <ul aria-label={`Jobs assigned to ${profile.name}`} className="grid gap-1 text-sm text-fog">
+      {links.map(j => <li key={j.jobId} className="wrap-anywhere">
+        <Link className="underline hover:text-bone" to={`/jobs/${j.jobId}`}>{jobs.find(job => job.id === j.jobId)?.name ?? `Job #${j.jobId}`}</Link>
+        {j.product && <> · {config.products.find(p => p.key === j.product)?.name}</>}
+      </li>)}
+    </ul>}
     {notice && <p role="status" className="text-sm text-fog">{notice} <Link className="underline" to="/sessions">Sessions</Link></p>}
     <ErrorNote error={error} />
   </li>;
@@ -152,8 +162,8 @@ export function TeamPage() {
     <PageHeader title="Agents" actions={!edit && config && <>
       <Link to="/sessions" className="btn btn-ghost">Sessions</Link>
       <button className="btn btn-ghost" onClick={() => setEdit({ type: "file" })}>Import / export</button>
-      <button className={`btn ${config.products.length ? "btn-ghost" : "btn-primary"}`} onClick={() => setEdit({ type: "product" })}>Add product</button>
-      {!!config.products.length && <button className="btn btn-primary" onClick={() => setEdit({ type: "agent" })}>Add agent</button>}
+      <button className="btn btn-ghost" onClick={() => setEdit({ type: "product" })}>Add project</button>
+      <button className="btn btn-primary" onClick={() => setEdit({ type: "agent" })}>Add agent</button>
     </>} />
     <ErrorNote error={team.error ?? jobs.error} />
     {team.data && config ? edit ? <Editor team={team.data} jobs={jobs.data ?? []} edit={edit} close={saved => {
@@ -161,11 +171,10 @@ export function TeamPage() {
       void team.refresh();
       if (saved) void jobs.refresh();
     }} /> : <>
-      {!config.products.length && <p className="py-8 text-fog">Add a product first, then choose who works on it.</p>}
-      {!!config.products.length && !config.profiles.length && <p className="py-8 text-fog">No agents yet. Add an agent to start a dedicated Pi session.</p>}
+      {!config.profiles.length && <p className="py-8 text-fog">Add an agent to start a dedicated Pi session. Projects are optional.</p>}
       <ul aria-label="Agents" className="divide-y divide-steel/40">{config.profiles.map(profile => <AgentRow key={`${profile.key}:${team.data!.revision}`} profile={profile} team={team.data!} jobs={jobs.data ?? []} edit={() => setEdit({ type: "agent", profile })} />)}</ul>
-      {!!config.products.length && <section className="mt-6 border-t border-steel/40 pt-5"><h2 className="section-label">Products</h2>
-        <div className="mt-2 flex flex-wrap gap-2">{config.products.map(p => <button key={p.key} className="btn btn-ghost wrap-anywhere" aria-label={`Edit product ${p.name}`} onClick={() => setEdit({ type: "product", product: p })}>{p.name}</button>)}</div>
+      {!!config.products.length && <section className="mt-6 border-t border-steel/40 pt-5"><h2 className="section-label">Projects</h2>
+        <div className="mt-2 flex flex-wrap gap-2">{config.products.map(p => <button key={p.key} className="btn btn-ghost wrap-anywhere" aria-label={`Edit project ${p.name}`} onClick={() => setEdit({ type: "product", product: p })}>{p.name}</button>)}</div>
       </section>}
     </> : !team.error && <Skeleton />}
   </>;

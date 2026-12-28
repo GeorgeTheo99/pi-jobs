@@ -603,38 +603,41 @@ export class HandoffService {
   }
 
   /** One topic has one Pi writer. Opening the same topic focuses or resumes, never replays the brief. */
-  async openTopic(profile: string, product: string, topic: string, requestedBy: string): Promise<HandoffView> {
+  async openTopic(profile: string, product: string | null, topic: string, requestedBy: string): Promise<HandoffView> {
     const ref = profileRef(registry(this.store.db), { profile, product });
     const key = JSON.stringify([profile, product, topic]);
     if (this.openingTopics.has(key)) throw new HandoffError(409, "This topic is opening. Check Sessions.");
     this.openingTopics.add(key);
     try {
       const row = this.store.db.prepare(`SELECT id FROM handoffs WHERE job_id IS NULL AND profile_snapshot IS NOT NULL
-        AND json_extract(profile_snapshot, '$.profile')=? AND json_extract(profile_snapshot, '$.product')=?
+        AND json_extract(profile_snapshot, '$.profile')=? AND json_extract(profile_snapshot, '$.product') IS ?
         AND json_extract(profile_snapshot, '$.topic')=? ORDER BY id DESC LIMIT 1`).get(profile, product, topic);
       const prior = row && this.store.getHandoff(Number(row.id));
       if (prior) {
-        if (!this.compatible(prior)) throw new HandoffError(409, "The agent, product or launcher changed. Start a new topic.");
+        if (!this.compatible(prior)) throw new HandoffError(409, "The agent, project or launcher changed. Start a new topic.");
         const [view] = await this.enrich([prior]);
         if (view?.alive && view.exitCode === null) return this.focus(prior);
         return this.resume(prior);
       }
       const settings = this.store.getSettings();
       const { agent, command, tmuxSession } = await this.validateLaunchOptions(settings, ref.launcher, null, undefined);
-      const cwd = path.join(this.topicDir, product, profile);
+      // Leading dots are not valid project keys. Keep existing scoped session paths unchanged.
+      const cwd = path.join(this.topicDir, product ?? ".general", profile);
       mkdirSync(cwd, { recursive: true, mode: 0o700 });
       const jobs = this.store.listJobs().filter(j => j.profile?.profile === profile && j.profile.product === product);
       const prompt = [
         profileBrief(this.store.db, ref), `Conversation topic: ${topic}`,
         "This is an interactive discussion. No work has been assigned or approved by opening it.",
-        "Only use the selected product's context. Do not assume ownership of linked jobs or items.",
+        product === null ? "No project selected. Do not assume a project or import project context."
+          : "Only use the selected project's context.",
+        "Do not assume ownership of linked jobs or items.",
         ...jobs.map(j => `Related job #${j.id}: ${j.name} (${j.enabled ? "enabled" : "paused"})`),
       ].join("\n");
       return await this.launch({
         kind: "job", jobId: null, itemId: null, runId: null, agent, cwd, branch: null, worktree: null,
-        tmuxSession, tmuxWindowName: `agent-${profile}-${product}`.slice(0, 64), note: topic, requestedBy,
+        tmuxSession, tmuxWindowName: `agent-${profile}${product ? "-" + product : ""}`.slice(0, 64), note: topic, requestedBy,
         profile: { ...ref, topic, runtime: executionScope(ref, command, cwd) },
-      }, command, prompt, `${ref.profileName} · ${ref.productName} · ${topic}`, settings);
+      }, command, prompt, [ref.profileName, ref.productName, topic].filter(Boolean).join(" · "), settings);
     } finally {
       this.openingTopics.delete(key);
     }
@@ -978,7 +981,7 @@ export class HandoffService {
           throw new HandoffError(409, "Cannot verify the original tmux window. Check tmux before resuming.");
         }
         const current = this.store.getHandoff(handoff.id);
-        if (!this.compatible(handoff)) throw new HandoffError(409, "This profile, product or launcher changed. Start a fresh session.");
+        if (!this.compatible(handoff)) throw new HandoffError(409, "This profile, project or launcher changed. Start a fresh session.");
         if (!current || current.resumeBlocked) throw new HandoffError(409, "This session lost a link. Open a new session.");
         const win = await this.openWindow({ sessionId, session: tmuxSession, name: tmuxWindowName, cwd, argv: [...argv, "--session", sessionId] });
         const window = { tmuxSession: win.session, tmuxWindowId: win.id, tmuxTarget: `${win.session}:${win.index}`, tmuxWindowName: win.name };

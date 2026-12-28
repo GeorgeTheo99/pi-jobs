@@ -839,29 +839,35 @@ A failing command is logged; it never holds up a run.
 
 ## Agent profiles
 
-Open **Agents → Add product**, then **Add agent**. A product is a shared brief, not a directory
-permission. Give the agent a stable key, responsibilities, a Pi launcher and one or more products.
-Review changes before saving. These steps create no jobs and run nothing.
+Open **Agents → Add agent**. Give the agent a stable key, responsibilities and a Pi launcher.
+Review and save, enter a topic and select **Open in Pi**. No project, scheduled job or outcome
+is required. Opening the same topic focuses the live tmux window or resumes the saved Pi
+session after exit. Use **Sessions** to find previous conversations.
 
-Choose the product, enter a topic and select **Open in Pi**. The same agent, product and topic
-focus the live tmux window or resume the saved Pi session after exit. Use **Sessions** to find
-previous topics. A different topic starts a fresh conversation. The working directory is private
-to the agent/product pair under the state directory, not a checkout. Pi receives the selected
-brief and the names and IDs of matching jobs, not their private memories or previous transcripts.
+**Projects are optional context.** Add a project to share a brief, then choose which agents may
+use it. Each agent can work generally and on several projects. Select a project for a particular
+conversation or leave **No project** selected. General conversations get no project brief, not
+all of them. Even with the same topic, project and general sessions have separate transcripts
+and working directories under the state directory, not in a checkout. Pi receives the agent's
+responsibilities and the names and IDs of jobs assigned in that context, not private job memories.
 Changing a brief, role or launcher can make a conversation incompatible. Choose a new topic;
 pi-jobs never replays the old prompt. This is context separation, **not a sandbox**. Interactive
 Pi runs as the server user. Keep secrets out of briefs and topics.
 
 **Assign an existing job.** Pause the agent job and finish pending runs, then edit the agent's
-**Job assignments**. Select the product for that job. Save, review the job and resume it separately.
+**Job assignments**. Pick **Assigned · No project** or a specific project. **Not assigned** removes
+the profile but keeps the job. Save, review the job and resume it separately.
 A per-run override wins, then an explicit job launcher, then the profile's launcher, then the server
 default. The job keeps its own repository, history, workspace, checks and gates. A new profile starts
 a fresh Pi transcript, but still receives the item's job history. Use a separate job for unrelated
-products. Reassigning a profile is not an item handoff. Use **Open in Pi** on the item to reserve it
+projects. Reassigning a profile is not an item handoff. Use **Open in Pi** on the item to reserve it
 and **Return to pi-jobs** when finished. Command jobs and unassigned jobs need no changes.
 
 **Configuration.** Use **Import / export** for JSON, or the CLI from an interactive Pi session
-with a personal API token. Team files are separate from job definitions. Example for an empty team:
+with a personal API token. Team files are separate from job definitions. The UI calls these
+projects; the configuration and API keep the original `products` and `product` fields. Omit the
+`products` lists when there are none. In a job assignment, omit `product` or set it to `null`
+for a general assignment, e.g. `{ jobId: 12, profile: ellis }`. Example for an empty team:
 
 ```yaml
 schemaVersion: 1
@@ -881,15 +887,17 @@ pi-jobs team export > team.json
 # Edit the exported file, then preview:
 pi-jobs team import --file team.json
 pi-jobs team import --file team.json --revision <preview-revision>
+pi-jobs team open ellis "Brainstorm"
 pi-jobs team open orchard ellis "Checkout accessibility"
 ```
 
 Imports cover the full team. Omitting an assignment unassigns the job without deleting it.
-Remove memberships to retire a profile; existing product and profile keys cannot be deleted.
+Removing a project membership leaves general conversations available. Existing project and
+profile keys cannot be deleted.
 Launchers and numeric job IDs refer to this server. Preview the exact document again if it, the
 server or the relevant settings change. The API is `GET /api/team`, `POST /api/team` with
 `{config, base?, revision?}` (omit `revision` to preview; `base` is the GET revision), and
-`POST /api/team/open` with `{product, profile, topic}`. Profiles grant no permissions, delegate
+`POST /api/team/open` with `{profile, topic, product?}`. Profiles grant no permissions, delegate
 no work and do not replace Job Manager.
 
 ## Agents

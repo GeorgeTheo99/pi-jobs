@@ -35,7 +35,7 @@ function PiSession({ links, refresh, now }: { links: HandoffRecord[]; refresh: (
     <div className="grid min-w-0 flex-1 gap-1 sm:min-w-56">
       <div className="flex items-center gap-2">
         <Terminal aria-hidden className="size-4 shrink-0 text-amber" />
-        <strong className="text-sm wrap-anywhere">{h.profile?.topic ? `${h.profile.profileName} · ${h.profile.productName}: ${h.profile.topic}` : h.tmuxWindowName}</strong>
+        <strong className="text-sm wrap-anywhere">{h.profile?.topic ? `${[h.profile.profileName, h.profile.productName].filter(Boolean).join(" · ")}: ${h.profile.topic}` : h.tmuxWindowName}</strong>
       </div>
       <p className="text-xs text-fog">
         <span className={live ? "text-green" : ""}>{handoffStatus(h)}</span> · {agentLabel(h.agent)} · {relativeTime(h.createdAt, now)}

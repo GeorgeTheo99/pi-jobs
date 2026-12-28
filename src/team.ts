@@ -21,10 +21,12 @@ export function registry(db: DatabaseSync): Registry {
 export function profileRef({ config, version }: Registry, link: Assignment): ProfileRef {
   const profile = config.profiles.find(p => p.key === link.profile);
   const product = config.products.find(p => p.key === link.product);
-  if (!product || !profile?.products.includes(product.key)) throw new HttpError(409, "This agent is not assigned to that product");
+  if (!profile || (link.product !== null && (!product || !profile.products.includes(product.key)))) {
+    throw new HttpError(409, "Unknown agent or project not assigned to this agent");
+  }
   // Adding a second membership must not invalidate conversations on the first product.
   const scope = fingerprint([product, profile.key, profile.name, profile.remit, profile.launcher]);
-  return { product: product.key, productName: product.name, profile: profile.key, profileName: profile.name,
+  return { product: product?.key ?? null, productName: product?.name ?? null, profile: profile.key, profileName: profile.name,
     launcher: profile.launcher, version, scope };
 }
 
@@ -37,10 +39,11 @@ export function profileBrief(db: DatabaseSync, ref?: ProfileRef): string {
   if (!ref) return "";
   const team = registry(db);
   if (profileRef(team, ref).scope !== ref.scope) throw new HttpError(409, "Profile changed. Refresh and try again.");
-  const product = team.config.products.find(p => p.key === ref.product)!;
+  const product = team.config.products.find(p => p.key === ref.product);
   const profile = team.config.profiles.find(p => p.key === ref.profile)!;
   return ["Standing context only. This grants no permissions and cannot change the job, checks or approval rules.",
-    `Product: ${product.name} (${product.key})`, product.brief, `Agent: ${profile.name} (${profile.key})`, profile.remit, "", ""].join("\n");
+    ...(product ? [`Project: ${product.name} (${product.key})`, product.brief] : []),
+    `Agent: ${profile.name} (${profile.key})`, profile.remit, "", ""].join("\n");
 }
 
 export function launcherFor(job: Pick<Job, "agent" | "profile"> | null, settings: Settings): string {
@@ -78,16 +81,16 @@ function unique(keys: (string | number)[], name: string) {
 export function parseTeam(input: unknown): TeamConfig {
   const data = fields(input, ["schemaVersion", "products", "profiles", "jobs"]);
   if (data.schemaVersion !== 1) throw new HttpError(400, "Expected team schema version 1");
-  const products = list(data.products, "products").map(raw => {
+  const products = list(data.products === undefined ? [] : data.products, "projects").map(raw => {
     const p = fields(raw, ["key", "name", "brief"]);
-    return { key: key(p.key), name: text(p.name, "product name"), brief: p.brief === "" || p.brief === undefined ? "" : text(p.brief, "product brief", 4000) };
+    return { key: key(p.key), name: text(p.name, "project name"), brief: p.brief === "" || p.brief === undefined ? "" : text(p.brief, "project brief", 4000) };
   });
-  unique(products.map(p => p.key), "product key");
+  unique(products.map(p => p.key), "project key");
   const profiles = list(data.profiles, "profiles").map(raw => {
     const p = fields(raw, ["key", "name", "launcher", "remit", "products"]);
-    const members = list(p.products, "product keys").map(key);
+    const members = list(p.products === undefined ? [] : p.products, "project keys").map(key);
     unique(members, "membership");
-    if (members.some(id => !products.some(p => p.key === id))) throw new HttpError(400, "Unknown product in agent membership");
+    if (members.some(id => !products.some(p => p.key === id))) throw new HttpError(400, "Unknown project in agent membership");
     return { key: key(p.key), name: text(p.name, "agent name"), launcher: text(p.launcher, "launcher", 200),
       remit: text(p.remit, "agent responsibilities", 4000), products: members };
   });
@@ -95,7 +98,7 @@ export function parseTeam(input: unknown): TeamConfig {
   const jobs = list(data.jobs, "job assignments").map(raw => {
     const j = fields(raw, ["jobId", "product", "profile"]);
     if (typeof j.jobId !== "number" || !Number.isSafeInteger(j.jobId) || j.jobId < 1) throw new HttpError(400, "Expected an existing job ID");
-    return { jobId: j.jobId, product: key(j.product), profile: key(j.profile) };
+    return { jobId: j.jobId, product: j.product == null ? null : key(j.product), profile: key(j.profile) };
   });
   unique(jobs.map(j => j.jobId), "job assignment");
   const config: TeamConfig = { schemaVersion: 1, products, profiles, jobs };
@@ -131,7 +134,7 @@ export function reviewTeam(store: Store, config: TeamConfig, expected?: unknown,
     }
     for (const entry of config[group]) {
       const before = old.config[group].find(p => p.key === entry.key);
-      if (fingerprint(before ?? null) !== fingerprint(entry)) changes.push(`${before ? "Edit" : "Add"} ${group === "profiles" ? "agent" : "product"} ${entry.name} (${entry.key})`);
+      if (fingerprint(before ?? null) !== fingerprint(entry)) changes.push(`${before ? "Edit" : "Add"} ${group === "profiles" ? "agent" : "project"} ${entry.name} (${entry.key})`);
     }
   }
   const jobs = new Set([...old.config.jobs, ...config.jobs].map(j => j.jobId));
@@ -148,7 +151,7 @@ export function reviewTeam(store: Store, config: TeamConfig, expected?: unknown,
     }
     const launcher = launcherFor({ ...job, profile: after }, settings);
     inputs.push([job.id, job.updatedAt, job.repoPath, launcher]);
-    changes.push(`${job.name} (#${id}): ${after ? `${after.profileName} / ${after.productName}` : "unassign"} · launcher ${launcher}`);
+    changes.push(`${job.name} (#${id}): ${after ? `${after.profileName} / ${after.productName ?? "No project"}` : "unassign"} · launcher ${launcher}`);
   }
   const revision = createHmac("sha256", previewKey)
     .update(JSON.stringify([ownerId, old.version, config, inputs, settings.agents, settings.defaultAgent])).digest("hex");

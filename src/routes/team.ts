@@ -36,10 +36,12 @@ export function teamRoutes({ sessions, store, runner, handoffs }: AppContext): R
     }],
     ["POST", /^\/api\/team\/open$/, async req => {
       const requestedBy = owner(req).name;
-      const { profile, product, topic } = await readJson(req);
-      if (typeof profile !== "string" || typeof product !== "string" || typeof topic !== "string" ||
+      const body = await readJson(req);
+      if (Object.keys(body).some(k => !["profile", "product", "topic"].includes(k))) throw new HttpError(400, "Expected profile, topic and optional product");
+      const { profile, product = null, topic } = body;
+      if (typeof profile !== "string" || (product !== null && typeof product !== "string") || typeof topic !== "string" ||
           !topic.trim() || topic.length > 120 || /[\x00-\x1f\x7f]/.test(topic)) {
-        throw new HttpError(400, "Choose an agent, product and topic (up to 120 characters)");
+        throw new HttpError(400, "Choose an agent and topic (up to 120 characters)");
       }
       try {
         return await handoffs.openTopic(profile, product, topic.trim(), requestedBy);

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { launcherFor, parseTeam, registry, reviewTeam } from "../src/team.ts";
+import { launcherFor, parseTeam, profileBrief, registry, reviewTeam } from "../src/team.ts";
 import { Store } from "../src/store.ts";
 import { fakePiLauncher, setup, waitForFinish } from "./helpers.ts";
 
@@ -56,6 +56,32 @@ test("team changes require reviewed, paused and idle jobs; preserve legacy and c
   finally { reopened.close(); }
   assign(store, { ...config, jobs: [] });
   assert.deepEqual(store.getJob(initial.id), paused);
+});
+
+test("an assignment can exist without any project; adding a project explicitly changes its scope", t => {
+  const ctx = setup();
+  t.after(ctx.cleanup);
+  const { store } = ctx;
+  const { id } = store.createJob(ctx.jobInput({ enabled: false }), null);
+  const agent = { key: "lead", name: "Lead", remit: "Investigate failures.", launcher: "pi" };
+  const bare = { schemaVersion: 1, profiles: [agent], jobs: [{ jobId: id, profile: "lead" }] };
+  const config = parseTeam(bare);
+  assert.equal(config.jobs[0]?.product, null);
+  assign(store, config);
+  const general = store.getJob(id)!.profile!;
+  assert.equal(general.product, null);
+  assert.match(profileBrief(store.db, general), /Investigate failures/);
+  assert.throws(() => parseTeam({ ...bare, jobs: [{ jobId: id, profile: "lead", product: "" }] }), /lowercase/);
+  const member = { ...bare, products: [{ key: "demo", name: "Demo", brief: "Only for Demo" }], profiles: [{ ...agent, products: ["demo"] }] };
+  assign(store, parseTeam(member));
+  assert.equal(store.getJob(id)?.profile?.scope, general.scope);
+  assert.doesNotMatch(profileBrief(store.db, general), /Only for Demo/);
+  assign(store, parseTeam({ ...member, jobs: [{ jobId: id, profile: "lead", product: "demo" }] }));
+  const scoped = store.getJob(id)!.profile!;
+  assert.notEqual(scoped.scope, general.scope);
+  assert.match(profileBrief(store.db, scoped), /Only for Demo/);
+  assign(store, parseTeam({ ...member, jobs: [] }));
+  assert.equal(store.getJob(id)?.profile, undefined);
 });
 
 test("worker sessions survive follow-ups but not profile, product, launcher command or assignment changes", async t => {

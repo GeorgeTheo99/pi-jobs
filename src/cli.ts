@@ -41,7 +41,7 @@ const USAGE = `Usage:
   pi-jobs team export                             Export portable team configuration JSON
   pi-jobs team import --file <path> [--revision <preview>] [--json]
                                                   Preview or apply team configuration (YAML or JSON)
-  pi-jobs team open <product-key> <profile-key> <topic> [--json]
+  pi-jobs team open [project-key] <profile-key> <topic> [--json]
                                                   Open a scoped Pi session (use sessions focus|resume <handoffId>)
   pi-jobs sessions                                List Pi sessions and their linked handoff IDs
   pi-jobs sessions focus|resume <handoffId>        Focus a live session or reopen an ended one
@@ -473,15 +473,15 @@ async function runTeamCommand(args: string[], asJson: boolean): Promise<number> 
   if (sub === "open") {
     const unknownFlag = rest.find((arg) => arg.startsWith("-"));
     if (unknownFlag) throw new Error(`Unknown option: ${unknownFlag}`);
-    if (rest.length !== 3) {
-      throw new Error("Usage: pi-jobs team open <product-key> <profile-key> <topic> [--json]");
+    if (rest.length !== 2 && rest.length !== 3) {
+      throw new Error("Usage: pi-jobs team open [project-key] <profile-key> <topic> [--json]");
     }
-    const [rawProduct, rawProfile, rawTopic] = rest as [string, string, string];
-    const product = rawProduct.trim();
+    const product = rest.length === 3 ? rest.shift()!.trim() : null;
+    const [rawProfile, rawTopic] = rest as [string, string];
     const profile = rawProfile.trim();
     const topic = rawTopic.trim();
-    if (!TEAM_KEY_PATTERN.test(product)) {
-      throw new Error("product-key must be a lowercase key starting with a letter (up to 48 letters, digits, - or _)");
+    if (product !== null && !TEAM_KEY_PATTERN.test(product)) {
+      throw new Error("project-key must be a lowercase key starting with a letter (up to 48 letters, digits, - or _)");
     }
     if (!TEAM_KEY_PATTERN.test(profile)) {
       throw new Error("profile-key must be a lowercase key starting with a letter (up to 48 letters, digits, - or _)");
@@ -495,7 +495,7 @@ async function runTeamCommand(args: string[], asJson: boolean): Promise<number> 
       console.log(JSON.stringify(handoff, null, 2));
     } else {
       const target = handoff.currentTarget ?? handoff.tmuxTarget;
-      console.log(`Opened Pi session #${handoff.id} (${product}/${profile}: ${topic}) [${handoff.agent}]`);
+      console.log(`Opened Pi session #${handoff.id} (${product ? product + "/" : ""}${profile}: ${topic}) [${handoff.agent}]`);
       console.log(`  tmux: ${target}${handoff.tmuxWindowName ? ` (${handoff.tmuxWindowName})` : ""}${handoff.alive ? "" : " [ended]"}`);
       if (handoff.cwd) console.log(`  cwd: ${handoff.cwd}`);
       if (handoff.attachCommand) console.log(`  attach: ${handoff.attachCommand}`);
@@ -504,7 +504,7 @@ async function runTeamCommand(args: string[], asJson: boolean): Promise<number> 
     return 0;
   }
 
-  throw new Error("Usage: pi-jobs team export | import --file <path> [--revision <preview>] | open <product-key> <profile-key> <topic>");
+  throw new Error("Usage: pi-jobs team export | import --file <path> [--revision <preview>] | open [project-key] <profile-key> <topic>");
 }
 
 async function runApiCommand(argv: string[]): Promise<number> {
@@ -1209,7 +1209,7 @@ async function runLocalReadOnly(argv: string[]): Promise<number> {
         if (safe.description) console.log(`  description: ${safe.description}`);
         if (safe.folder) console.log(`  folder: ${safe.folder}`);
         console.log(`  path: ${safe.repoPath}${safe.kind === "agent" ? ` @ ${safe.baseRef}` : ""}`);
-        if (safe.kind === "agent") console.log(`  agent: ${safe.effectiveAgent}${safe.profile ? ` (${safe.profile.profileName} / ${safe.profile.productName})` : safe.agent === null ? " (default)" : ""}`);
+        if (safe.kind === "agent") console.log(`  agent: ${safe.effectiveAgent}${safe.profile ? ` (${[safe.profile.profileName, safe.profile.productName].filter(Boolean).join(" / ")})` : safe.agent === null ? " (default)" : ""}`);
         if (safe.schedule) console.log(`  schedule: ${safe.schedule}`);
         if (safe.setupCommand) console.log(`  setupCommand: ${safe.setupCommand}`);
         if (safe.checkCommand) console.log(`  checkCommand: ${safe.checkCommand}`);

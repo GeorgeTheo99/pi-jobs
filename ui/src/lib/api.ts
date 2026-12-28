@@ -788,7 +788,7 @@ export const api = {
   team: () => request<TeamView>("GET", "/api/team"),
   reviewTeam: (config: TeamConfig, base: string, revision?: string) =>
     request<TeamPreview>("POST", "/api/team", { config, base, revision }),
-  openTopic: (product: string, profile: string, topic: string) =>
+  openTopic: (product: string | null, profile: string, topic: string) =>
     request<HandoffRecord>("POST", "/api/team/open", { product, profile, topic }),
   health: () => request<HealthInfo>("GET", "/api/health"),
   /** Checks a token without storing it. */

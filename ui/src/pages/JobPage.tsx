@@ -320,7 +320,7 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
             <Link to="/jobs" className="hover:text-bone">
               ← Jobs
             </Link>
-            {job?.profile && <Link className="hover:text-bone" to="/team">{job.profile.productName} / {job.profile.profileName}</Link>}
+            {job?.profile && <Link className="hover:text-bone" to="/team">{[job.profile.productName, job.profile.profileName].filter(Boolean).join(" / ")}</Link>}
             {job?.folder && (
               <>
                 <span aria-hidden className="text-steel">
