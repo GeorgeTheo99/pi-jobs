@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.57.0",
+  "version": "0.58.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Operators can opt selected jobs into local deployment of small, independently reviewed UI fixes. The server checks the exact revision, rollback-capable pipeline and live health. Other releases keep their existing approval rules."
+    "releaseNotes": "Steer the Chief of Staff and named agents while they work. Send a correction without stopping the turn, see when it’s queued, and get a warning if delivery isn’t confirmed."
   },
   "private": true,
   "license": "Apache-2.0",

@@ -806,6 +806,8 @@ function conversation(path: string) {
     managerStream: (signal: AbortSignal) => response("GET", `${path}/stream`, undefined, tokenStore.get(), signal),
     tellManager: (message: string, instead?: { turn: string; id: string }) => request("POST", `${path}/messages`, { message, ...instead }),
     answerManager: (turn: string, id: string, answer: ManagerAnswer) => request("POST", `${path}/answer`, { turn, id, ...answer }),
+    steerManager: (turn: string, message: string, from?: { key: string; id: number }) =>
+      request("POST", `${path}/steer`, { turn, message, from }),
     stopManager: (turn: string) => request("POST", `${path}/cancel`, { turn }),
   };
 }

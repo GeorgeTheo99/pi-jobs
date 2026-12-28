@@ -45,7 +45,7 @@ export class Channel extends EventEmitter<{ change: []; close: [] }> {
   }
 
   #append(role: ManagerMessage["role"], message: string) {
-    appendChannel(this.#store, this.#key, role, message, Date.now());
+    return appendChannel(this.#store, this.#key, role, message, Date.now());
   }
 
   state(): ManagerState {
@@ -104,6 +104,17 @@ export class Channel extends EventEmitter<{ change: []; close: [] }> {
     this.#active.turn.stop();
   }
 
+  steer(turn: string, message: string, owner: number) {
+    this.#profile();
+    const active = this.#active;
+    if (!active || this.#closing) throw new HttpError(409, "That turn ended. Send your message again.");
+    if (active.owner !== owner || !this.#store.listTokens().some(t => t.id === owner)) {
+      throw new HttpError(403, "Only the token that started this turn can steer it.");
+    }
+    if (active.actor.epoch !== epoch(this.#store, this.#key)) throw new HttpError(409, "Agent permissions changed.");
+    active.turn.steer(turn, message, () => this.#append("user", message));
+  }
+
   async send(message: string, instead: { turn: unknown; id: unknown } | undefined, owner: number) {
     if (instead) {
       const { active } = this.#question(instead.turn, instead.id);
@@ -133,7 +144,7 @@ export class Channel extends EventEmitter<{ change: []; close: [] }> {
     ].join("\n\n");
     const turn = new ManagerTurn({ ...this.#options, command, sessionId: binding.sessionId, review: false,
       profile: { key, name }, env: this.#options.env ?? process.env, onChange: () => this.emit("change"),
-      onMessage: text => this.#append("assistant", text) });
+      onMessage: text => this.#append("assistant", text), onNotice: text => this.#append("notice", text) });
     this.#store.transaction(() => {
       if (previous && previous.scope !== scope) this.#append("notice", "The agent or launcher changed. Starting a new Pi session.");
       this.#append("user", message);

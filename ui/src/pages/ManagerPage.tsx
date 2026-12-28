@@ -21,8 +21,8 @@ import { getChatDraft, setChatDraft } from "@/lib/chatState";
 import { dateTime } from "@/lib/format";
 import { useManager } from "@/lib/useManager";
 
-const Message = memo(function Message({ message, name, profile, onDraft }: {
-  message: ManagerMessage; name: string; profile: boolean; onDraft?: (value: string) => void;
+const Message = memo(function Message({ message, name, profile, queued, onDraft }: {
+  message: ManagerMessage; name: string; profile: boolean; queued?: boolean; onDraft?: (value: string) => void;
 }) {
   const { role, text, at, suggestions } = message;
   const iso = new Date(at).toISOString();
@@ -39,6 +39,7 @@ const Message = memo(function Message({ message, name, profile, onDraft }: {
       <header className={`mb-1.5 flex items-center gap-2 text-xs text-fog ${owner ? "justify-end" : ""}`}>
         {!owner && !profile && <img alt="" src={`${import.meta.env.BASE_URL}favicon.svg`} className="size-[18px]" />}
         <strong className={owner ? "sr-only" : "truncate text-[13px] font-semibold text-bone"}>{sender}</strong>
+        {queued && <span role="status">Queued</span>}
         <time className="shrink-0" dateTime={iso} title={dateTime(iso)}>
           {new Date(at).toLocaleString(undefined, { ...(new Date(at).toDateString() !== new Date().toDateString() && { month: "short", day: "numeric" }), hour: "numeric", minute: "2-digit" })}
         </time>
@@ -232,13 +233,15 @@ function Conversation({ profileKey }: { profileKey?: string }) {
     });
   }
   function send(value: string) {
-    if (!value.trim() || disabled || working) return;
+    if (!value.trim() || disabled) return;
     if (input) return answer({ value });
     const decision = question?.method === "confirm" ? typedConfirmation(value) : null;
     if (decision !== null) return answer({ confirmed: decision });
     if (question?.options?.includes(value.trim())) return answer({ value: value.trim() });
     const instead = live && question ? { turn: live.id, id: question.id } : undefined;
-    void perform(() => quote && !instead ? api.discussMail(value.trim(), { key: quote.key, id: quote.id })
+    const from = quote ? { key: quote.key, id: quote.id } : undefined;
+    void perform(() => working ? client.steerManager(live.id, value.trim(), from)
+      : from && !instead ? api.discussMail(value.trim(), from)
       : client.tellManager(value.trim(), instead), () => {
       if (!instead) setQuote(null);
       if (instead) setReply(null);
@@ -300,7 +303,7 @@ function Conversation({ profileKey }: { profileKey?: string }) {
           })}>Earlier messages</button>}
           <div role="log" aria-label="Messages" aria-live="polite" className="space-y-6">
             {data.messages.map(message => <Message key={message.id} message={message} name={name} profile={!!profile}
-              onDraft={message.suggestions && !profileKey && !quote && !draft && !question && !working && !disabled
+              queued={live?.queued?.includes(message.id)} onDraft={message.suggestions && !profileKey && !quote && !draft && !question && !working && !disabled
                 ? value => { updateDraft(value); editor.current?.focus(); } : undefined} />)}
           </div>
           {live?.text && <Markdown text={profile ? live.text : live.text.split(/```pi-jobs-(?:flow|outcome)/)[0]} className="max-w-[72ch]" />}
@@ -335,28 +338,31 @@ function Conversation({ profileKey }: { profileKey?: string }) {
             onChange={e => replyId ? setReply({ id: replyId, text: e.target.value }) : updateDraft(e.target.value)}
             aria-label={question ? `Reply to ${name}` : `Message ${name}`}
             aria-describedby={question ? "manager-question" : undefined}
-            placeholder={input ? question.placeholder || "Type your answer" : question?.method === "confirm" ? "Yes, no, or different instructions" : question ? "Type a different instruction" : profile ? "Write a message" : quote ? `Ask ${name} about this message` : `Message ${name}`}
+            placeholder={input ? question.placeholder || "Type your answer" : question?.method === "confirm" ? "Yes, no, or different instructions" : question ? "Type a different instruction" : working ? `Steer ${name}` : profile ? "Write a message" : quote ? `Ask ${name} about this message` : `Message ${name}`}
             onKeyDown={event => {
-              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && !working) {
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
                 send(text);
               }
             }}
             className={`block max-h-[25dvh] w-full resize-none bg-transparent text-base leading-relaxed placeholder:text-fog focus-visible:outline-none [field-sizing:content] ${empty ? "min-h-6 sm:min-h-12" : "min-h-12"}`} />
-          <div className="mt-1 flex items-center justify-between gap-2">
+          <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
             {profile ? <span className="truncate text-[13px] text-fog">{agentLabel(data.agent ?? data.defaultAgent)}</span> :
               <AgentSelect value={data.agent} onChange={agent => void perform(() => api.changeManager({ agent }))}
                 defaultLabel={`Default: ${agentLabel(data.defaultAgent)}`} ariaLabel={`Pi launcher for ${name}`} disabled={disabled || !!live} piOnly
                 className="field w-auto max-w-[min(44vw,260px)] truncate border-transparent bg-transparent px-1 py-1 text-[13px] text-fog" />}
-            {working ? (
-              <button type="button" className="btn btn-ghost" disabled={disabled} onClick={() => void perform(() => client.stopManager(live.id))}>
-                <Square aria-hidden className="size-3 fill-current" /> Stop
-              </button>
-            ) : (
-              <button type="submit" className="btn btn-primary" disabled={disabled || !text.trim()}>
-                {confirmation !== null ? (confirmation ? decisionLabel(question!.title) : "Decline") : question && !input ? "Send instead" : "Send"} <ArrowUp aria-hidden className="size-4" />
-              </button>
-            )}
+            <div className="ml-auto flex shrink-0 items-center gap-1">
+              {working && (
+                <button type="button" className="btn btn-ghost" disabled={disabled} onClick={() => void perform(() => client.stopManager(live.id))}>
+                  <Square aria-hidden className="size-3 fill-current" /> Stop
+                </button>
+              )}
+              {(!working || text.trim()) && (
+                <button type="submit" className="btn btn-primary" disabled={disabled || !text.trim()}>
+                  {working ? "Steer" : confirmation !== null ? (confirmation ? decisionLabel(question!.title) : "Decline") : question && !input ? "Send instead" : "Send"} <ArrowUp aria-hidden className="size-4" />
+                </button>
+              )}
+            </div>
           </div>
         </form>
         {empty && !profile && !quote && <div className="mt-1 divide-y divide-steel/40 sm:mt-3">

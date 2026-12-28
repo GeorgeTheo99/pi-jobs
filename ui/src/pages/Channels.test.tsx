@@ -152,6 +152,8 @@ test("profile history, streaming, send, stop and answer are scoped; notification
   await server.frame({ live, messages: [{ id: 17, role: "user", text: "Check it", at: 30 }] });
   expect(screen.getByText("Earlier note")).toBeTruthy();
   expect(screen.getByText("Checking the draft")).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Message Ellis"), { target: { value: "Compare both drafts" } });
+  await act(async () => fireEvent.click(screen.getByText("Steer")));
   await act(async () => fireEvent.click(screen.getByText("Stop")));
   await server.frame({ live: { ...live, question: { id: "choice", method: "confirm", title: "Try again?" } } });
   await act(async () => fireEvent.click(screen.getByText("Decline")));
@@ -162,6 +164,7 @@ test("profile history, streaming, send, stop and answer are scoped; notification
   expect(server.requests).toContain("GET /api/channels/ellis?before=12");
   expect(server.posts).toEqual([
     ["/api/channels/ellis/messages", { message: "Check it" }],
+    ["/api/channels/ellis/steer", { turn: "turn", message: "Compare both drafts" }],
     ["/api/channels/ellis/cancel", { turn: "turn" }],
     ["/api/channels/ellis/answer", { turn: "turn", id: "choice", confirmed: false }],
   ]);

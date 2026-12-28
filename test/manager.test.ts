@@ -407,6 +407,59 @@ test("a settled review survives a nonzero exit during cleanup; a timed out dialo
   assert.equal(manager.history().messages.at(-1)?.text, "Stopped.");
 });
 
+test("steering continues the current Pi session, including while connecting, and cannot cross turns or tokens", async t => {
+  const { manager, request, calls, store, base } = await serverFixture(t);
+  assert.equal((await request("/messages", { message: "[hang]" })).status, 200);
+  const turn = manager.state().live!.id;
+  const steer = (message: string) => request("/steer", { turn, message });
+  assert.equal((await request("/steer", { turn: "stale", message: "Wrong turn" })).status, 409);
+  assert.equal((await request("/steer", { turn, message: "yes", confirmed: true })).status, 400);
+  assert.equal((await steer(" ")).status, 400);
+  assert.equal((await steer("x".repeat(20001))).status, 400);
+  const other = store.createToken("other");
+  const attempt = await fetch(`${base}/api/manager/steer`, { method: "POST",
+    headers: { authorization: `Bearer ${other.secret}`, "content-type": "application/json" },
+    body: JSON.stringify({ turn, message: "Not your turn" }) });
+  assert.equal(attempt.status, 403);
+  assert.equal((await steer("[more]")).status, 200);
+  await until(manager, () => manager.state().live?.queued?.length === 0);
+  assert.equal(manager.state().live?.id, turn);
+  assert.equal((await steer("/focus\nonly the search bug")).status, 200);
+  await until(manager);
+  assert.deepEqual(manager.history().messages.map(m => m.text),
+    ["[hang]", "[more]", "/focus\nonly the search bug", "Steered: /focus\nonly the search bug"]);
+  assert.equal((await steer("Too late")).status, 409);
+  assert.equal((await request("/messages", { message: "Continue" })).status, 200);
+  await until(manager);
+  assert.equal(calls().length, 1, "no stop or relaunch");
+});
+
+test("unconfirmed steers are visible across reconnects and cannot spill into the next turn", async t => {
+  const { manager, request, calls } = await serverFixture(t);
+  await request("/messages", { message: "[hang]" });
+  const turn = manager.state().live!.id;
+  const steer = (message: string) => request("/steer", { turn, message });
+  for (const text of ["[reject]", "[handled]"]) {
+    assert.equal((await steer(text)).status, 200);
+    await until(manager, () => manager.state().live?.queued?.length === 0);
+    assert.match(manager.history().messages.at(-1)!.text, /didn’t queue/);
+  }
+  for (let i = 0; i < 8; i++) assert.equal((await steer("[pending]")).status, 200);
+  assert.equal((await steer("Too many")).status, 409);
+  const snapshot = await (await request("")).json() as ManagerFrame;
+  assert.deepEqual(snapshot.live?.queued, snapshot.messages.slice(-8).map(m => m.id));
+  await request("/cancel", { turn });
+  await until(manager);
+  assert.ok(manager.history().messages.some(m => m.text.includes("before Pi confirmed")));
+  await request("/messages", { message: "[hang]" });
+  await request("/steer", { turn: manager.state().live!.id, message: "[late]" });
+  await until(manager);
+  assert.match(manager.history().messages.at(-1)!.text, /before Pi confirmed/);
+  await request("/messages", { message: "Fresh" });
+  await until(manager);
+  assert.equal(calls().length, 3);
+});
+
 test("owner turns share a running Pi process; changing token rotates it without losing the session", async t => {
   const { manager, request, base, store, calls } = await serverFixture(t);
   for (const message of ["[split]", "Next"]) {
@@ -439,6 +492,8 @@ test("a browser can reconnect to a live confirmation; stale and ambiguous respon
   const frame = JSON.parse((await reader.read()).value!.slice(6)) as ManagerFrame;
   const question = { turn: frame.live!.id, id: frame.live!.question!.id };
   assert.equal(frame.live?.question?.method, "confirm");
+  assert.equal((await request("/steer", { turn: question.turn, message: "yes" })).status, 409);
+  assert.equal(manager.state().live?.question?.id, question.id);
   assert.equal((await request("/answer", { ...question, confirmed: true, value: "No" })).status, 400);
   assert.equal((await request("/answer", { ...question, turn: "stale", confirmed: true })).status, 409);
   assert.equal((await request("/answer", { ...question, confirmed: false })).status, 200);

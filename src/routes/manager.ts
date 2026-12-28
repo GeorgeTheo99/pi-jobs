@@ -124,15 +124,24 @@ export function managerRoutes(ctx: AppContext, manager: JobManager): Route[] {
       } else throw new HttpError(400, "Choose a Pi agent or change the heartbeat.");
       return { ok: true };
     }],
-    ["POST", /^\/api\/(?:manager|channels\/([a-z][a-z0-9_-]{0,47}))\/messages$/, async (req, [key]) => {
-      const { message, turn, id, from } = await readJson(req);
+    ["POST", /^\/api\/(?:manager|channels\/([a-z][a-z0-9_-]{0,47}))\/(messages|steer)$/, async (req, [key, action]) => {
+      const body = await readJson(req);
+      const { message, turn, id, from } = body;
+      const owner = ctx.sessions.get(req)!.id;
+      const steering = action === "steer";
       if (typeof message !== "string" || !message.trim() || message.length > MAX_INSTRUCTIONS) throw new HttpError(400, "Send a message of 1 to 20,000 characters.");
+      if (steering && (typeof turn !== "string" || !turn || Object.keys(body).some(k => !["message", "turn", "from"].includes(k)))) {
+        throw new HttpError(400, "Send a message for the current turn.");
+      }
       if (from !== undefined) {
-        if (key || turn !== undefined || id !== undefined || !from || typeof from !== "object" || !("key" in from) || typeof from.key !== "string" ||
+        if (key || (!steering && turn !== undefined) || id !== undefined || !from || typeof from !== "object" || !("key" in from) || typeof from.key !== "string" ||
             !("id" in from) || typeof from.id !== "number" ||
-            !Number.isSafeInteger(from.id) || from.id < 1) throw new HttpError(400, "Select one agent message to discuss in a new conversation turn.");
-        await manager.send(message.trim(), undefined, ctx.sessions.get(req)!.id, { key: from.key, id: from.id });
-      } else await conversation(key).send(message.trim(), turn !== undefined || id !== undefined ? { turn, id } : undefined, ctx.sessions.get(req)!.id);
+            !Number.isSafeInteger(from.id) || from.id < 1) throw new HttpError(400, "Select one agent message to discuss.");
+        const quote = { key: from.key, id: from.id };
+        if (steering) manager.steer(turn as string, message.trim(), owner, quote);
+        else await manager.send(message.trim(), undefined, owner, quote);
+      } else if (steering) conversation(key).steer(turn as string, message.trim(), owner);
+      else await conversation(key).send(message.trim(), turn !== undefined || id !== undefined ? { turn, id } : undefined, owner);
       return { ok: true };
     }],
     ["POST", /^\/api\/(?:manager|channels\/([a-z][a-z0-9_-]{0,47}))\/answer$/, async (req, [key]) => {

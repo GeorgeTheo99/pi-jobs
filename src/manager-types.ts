@@ -24,6 +24,8 @@ export interface ManagerLive {
   review: boolean;
   text: string;
   activity: string;
+  /** Transcript IDs accepted for this turn but not yet consumed by Pi. */
+  queued?: number[];
   question: ManagerQuestion | null;
 }
 

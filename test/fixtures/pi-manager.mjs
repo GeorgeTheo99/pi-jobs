@@ -112,6 +112,16 @@ for await (const line of createInterface({ input: process.stdin })) {
     else if (message.includes("[select]")) ask("select", "Which should I investigate first?", { options: ["The failed release", "The slow check", "✎ Type something else"] });
     else if (message.includes("[editor]")) ask("editor", "Adjust the instructions", { prefill: "Check the client" });
     else done("The latest build passed. **Two changes** are ready for review.");
+  } else if (command.type === "steer") {
+    if (review || !command.message.startsWith("Owner update during this turn (not a confirmation):\n")) process.exit(3);
+    const update = command.message.split("\n").slice(1).join("\n");
+    emit({ type: "response", id: command.id, command: "steer", success: update !== "[reject]",
+      data: { disposition: update === "[handled]" ? "handled" : "queued" } });
+    if (["[pending]", "[handled]", "[reject]"].includes(update)) continue;
+    if (update === "[late]") { done("Already done."); continue; }
+    emit({ type: "message_start", message: { role: "user", content: [{ type: "text", text: command.message }] } });
+    if (update === "[more]") continue;
+    done("Steered: " + update);
   } else if (command.type === "extension_ui_response") {
     if (command.cancelled) { emit({ type: "agent_settled", aborted: true }); continue; }
     if (command.value === "✎ Type something else") { ask("input", custom ? "Which job?" : "What should I review?", { placeholder: "Type your answer" }); continue; }

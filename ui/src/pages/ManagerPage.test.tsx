@@ -51,6 +51,7 @@ beforeEach(() => {
   vi.spyOn(api, "tellManager").mockResolvedValue({});
   vi.spyOn(api, "answerManager").mockResolvedValue({});
   vi.spyOn(api, "stopManager").mockResolvedValue({});
+  vi.spyOn(api, "steerManager").mockResolvedValue({});
 });
 
 afterEach(() => { setChatDraft("job-manager", ""); vi.restoreAllMocks(); });
@@ -278,6 +279,34 @@ test("failed heartbeat changes stay on demand, can be retried, and do not block 
   expect(reviews.getAttribute("aria-expanded")).toBe("false");
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Send" })));
   expect(api.tellManager).toHaveBeenCalledWith("Continue", undefined);
+});
+
+test("Enter steers without stopping, pending messages clear on delivery, and stale drafts survive", async () => {
+  render(<ManagerPage />);
+  await act(async () => frame({ live }));
+  const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+  fireEvent.change(box, { target: { value: "Just mobile" } });
+  fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+  expect(api.steerManager).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "Steer" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
+  await act(async () => fireEvent.keyDown(box, { key: "Enter" }));
+  expect(api.steerManager).toHaveBeenCalledWith(live.id, "Just mobile", undefined);
+  expect(api.tellManager).not.toHaveBeenCalled();
+  expect(api.stopManager).not.toHaveBeenCalled();
+  expect(box.value).toBe("");
+  await act(async () => frame({ live: { ...live, queued: [5] }, messages: [{ role: "user", id: 5, at: 100, text: "Just mobile" }] }));
+  expect(screen.getByText("Queued")).toBeTruthy();
+  await act(async () => frame({ live }));
+  expect(screen.queryByText("Queued")).toBeNull();
+  vi.mocked(api.steerManager).mockRejectedValueOnce(new Error("That turn ended."));
+  fireEvent.change(box, { target: { value: "One more thing" } });
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Steer" })));
+  expect(screen.getByText("That turn ended.")).toBeTruthy();
+  expect(box.value).toBe("One more thing");
+  await act(async () => frame());
+  expect(screen.getByRole("button", { name: "Send" })).toBeTruthy();
+  expect(box.value).toBe("One more thing");
 });
 
 test("streamed progress, stable history, stop, and the live Pi confirmation all belong to one turn", async () => {

@@ -536,6 +536,13 @@ Open **Chief of Staff** (`/`) and ask “Which failures are related?” or “Wh
 The same conversation follows you across devices. On wide screens, **Work** links
 to waiting items, open outcomes and recent work in progress. **Ask Chief of Staff** in Factory or
 Outcomes adds a question to your draft without sending it or answering any pending confirmation.
+While the Chief of Staff or a named agent is working, type a correction and press
+**Enter** or **Steer**. **Shift+Enter** adds a line. Your message shows **Queued**
+until Pi picks it up, normally after in-flight tools finish and before the next model
+call. Steering doesn't interrupt a running command, answer a confirmation or restart the
+session. If Pi can't confirm delivery, check the conversation before resending. Pending
+updates aren't replayed on a later turn.
+
 Pi streams its reply and current activity. Choose an option or type your own answer.
 For example, **Start combined run** covers all the items listed in one decision.
 Read the branch and release consequences before acting; **View instructions** shows
@@ -608,9 +615,14 @@ stays available between turns, including for extension state such as a pending b
 Changing launcher or signing in with a different token resumes the transcript in a fresh
 process. An interrupted request is never automatically replayed. The authenticated API
 provides `GET /api/manager` (recent messages, `?before=<id>` for earlier ones), `/attention`,
-`/stream` (SSE using the Authorization header), `POST /api/manager/messages`, `/answer`,
+`/stream` (SSE using the Authorization header), `POST /api/manager/messages`, `/steer`, `/answer`,
 `/cancel` and `PATCH /api/manager` (`heartbeat`, `autonomous` or `agent`). Answers are bound to both the
 turn and the specific question. A second browser can't reuse an old approval.
+For steering, send `{turn, message}` to `/api/manager/steer` or
+`/api/channels/:key/steer` using the personal token that started that turn.
+The live stream lists pending transcript IDs in `live.queued`. Only interactive turns
+accept steering, with up to eight messages pending. A stale turn or an open question
+returns 409 instead of starting another turn.
 
 ### Local fix deployments
 

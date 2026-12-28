@@ -32,6 +32,7 @@ interface TurnOptions {
   keepAlive?: boolean;
   onChange: () => void;
   onMessage: (text: string) => void;
+  onNotice?: (text: string) => void;
 }
 
 /** One writer at a time to the owner’s Pi session. Pi persists tool selection in its transcript:
@@ -53,6 +54,8 @@ export class ManagerTurn {
   #replied = false;
   #stopped = false;
   #prompt = "";
+  #started = false;
+  readonly #steers = new Map<string, { id: number; message: string; sent: boolean }>();
   #askUser = false;
   #custom: { title: string; value: string } | null = null;
 
@@ -81,7 +84,7 @@ export class ManagerTurn {
     if (this.#finish || this.#closed) throw new Error("This Pi process is no longer available.");
     if (this.#ready) {
       this.live = { id: randomUUID(), review: false, activity: "Working", text: "", question: null };
-      this.#settled = this.#providerError = this.#replied = this.#askUser = false;
+      this.#started = this.#settled = this.#providerError = this.#replied = this.#askUser = false;
       this.#custom = null;
     }
     const { promise, resolve } = Promise.withResolvers<{ error: string | null; stopped: boolean }>();
@@ -90,6 +93,43 @@ export class ManagerTurn {
     if (!this.#process) this.#process = this.#launch();
     else this.#startPrompt();
     return promise;
+  }
+
+  /** An accepted message is bound to this exact turn, never a future prompt
+   * or an answer to an extension dialog. Allow typing during launcher startup. */
+  steer(turn: string, text: string, save: () => number) {
+    if (turn !== this.live.id || this.live.review || this.#closed || this.#stopped || this.#settled) {
+      throw new HttpError(409, "That turn ended. Send your message again to start a new turn.");
+    }
+    if (this.live.question || this.#custom) throw new HttpError(409, "Pi is asking a question. Answer it or send different instructions.");
+    if (this.#steers.size >= 8) throw new HttpError(409, "Wait for Pi to pick up your queued messages.");
+    const id = save();
+    // Prefix owner text so that a leading slash cannot run a Pi command.
+    const message = `Owner update during this turn (not a confirmation):\n${text}`;
+    this.#steers.set(`steer-${randomUUID()}`, { id, message, sent: false });
+    this.#publishQueue();
+    this.#flushSteers();
+  }
+
+  #flushSteers() {
+    if (!this.#started) return;
+    for (const [id, item] of this.#steers) {
+      if (item.sent) continue;
+      item.sent = true;
+      this.#send({ type: "steer", id, message: item.message });
+    }
+  }
+
+  #publishQueue() {
+    this.live.queued = [...this.#steers.values()].map(item => item.id);
+    this.#options.onChange();
+  }
+
+  #dropSteers() {
+    if (!this.#steers.size) return;
+    this.#steers.clear();
+    this.#options.onNotice?.("The turn ended before Pi confirmed receiving all queued messages. Check the conversation before resending.");
+    this.#publishQueue();
   }
 
   #startPrompt() {
@@ -169,6 +209,7 @@ export class ManagerTurn {
       // Only agent_settled marks success. Slow teardown after that event must not repeat the review.
       if (!this.#settled) this.#error ??= this.#ready ? EARLY_EXIT : START_ERROR;
       this.#closed = true;
+      this.#dropSteers();
       clearTimeout(this.#deadline);
       this.#clearQuestions();
       this.#resolve();
@@ -219,7 +260,11 @@ export class ManagerTurn {
     this.#settled = true;
     clearTimeout(this.#deadline);
     this.#clearQuestions();
-    if (this.#options.keepAlive && !this.#error && !this.#stopped) this.#resolve();
+    // A steer racing settlement may have landed in an idle Pi queue.
+    // Never reuse that process, or it could steer the next owner's prompt.
+    const pending = this.#steers.size > 0;
+    this.#dropSteers();
+    if (!pending && this.#options.keepAlive && !this.#error && !this.#stopped) this.#resolve();
     else this.#dispose();
   }
 
@@ -227,7 +272,7 @@ export class ManagerTurn {
     if (this.#settled || this.#stopped) return;
     this.#stopped = true;
     this.live.activity = "Stopping";
-    if (!this.#process) return;
+    if (!this.#process) return this.#dropSteers();
     for (const id of this.#questions.keys()) this.#send({ type: "extension_ui_response", id, cancelled: true });
     this.#clearQuestions();
     this.#send({ type: "abort" });
@@ -310,6 +355,13 @@ export class ManagerTurn {
     const { onChange, onMessage, review, sessionId } = this.#options;
     switch (event.type) {
       case "response": {
+        if (typeof event.id === "string" && event.id.startsWith("steer-")) {
+          if ((!event.success || record(event.data).disposition === "handled") && this.#steers.delete(event.id)) {
+            this.#options.onNotice?.("Pi didn’t queue your update. Send it again or wait for the reply.");
+            this.#publishQueue();
+          }
+          break;
+        }
         if (!event.success) return this.#fail(this.#ready ? "Pi rejected this request. Try again or check the selected model." : START_ERROR);
         if (event.id === "state" && !this.#ready) {
           const state = record(event.data);
@@ -329,7 +381,24 @@ export class ManagerTurn {
         if (!this.#ready) return this.#fail(START_ERROR);
         clearTimeout(this.#deadline);
         if (review) this.#timer(REVIEW_TIMEOUT, () => this.#fail("The Inbox review timed out."));
+        this.#started = true;
+        this.#flushSteers();
         break;
+      case "message_start": {
+        // A successful steer response only means queued. The user message
+        // actually entering the session is the delivery signal.
+        const msg = record(event.message);
+        if (msg.role !== "user" || !this.#steers.size) break;
+        const text = Array.isArray(msg.content) ? msg.content.map(part => record(part).text).join("") : msg.content;
+        for (const [id, item] of this.#steers) {
+          if (item.sent && item.message === text) {
+            this.#steers.delete(id);
+            this.#publishQueue();
+            break;
+          }
+        }
+        break;
+      }
       case "message_update": {
         const update = record(event.assistantMessageEvent);
         if (!review && update.type === "text_delta" && typeof update.delta === "string") {

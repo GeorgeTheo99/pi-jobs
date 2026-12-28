@@ -346,6 +346,21 @@ test("owner read migration baselines old history only once", t => {
   reopened.close();
 });
 
+test("steering an agent uses its live session, without starting a manager or sibling turn", async t => {
+  const { manager, call } = await fixture(t);
+  const channel = manager.channels.get("ellis");
+  await call("channels/ellis/messages", { message: "[hang]" });
+  const turn = channel.state().live!.id;
+  const body = { turn, message: "Focus on layout" };
+  assert.equal((await call("channels/lee/steer", body)).status, 409);
+  assert.equal((await call("manager/steer", body)).status, 409);
+  assert.equal((await call("channels/ellis/steer", body)).status, 200);
+  while (channel.busy) await once(channel, "change");
+  assert.deepEqual(channel.history().messages.map(m => m.text), ["[hang]", body.message, "Steered: Focus on layout"]);
+  assert.equal(manager.history().messages.length, 0);
+  assert.equal(manager.channels.get("lee").history().messages.length, 0);
+});
+
 test("owner channels stream independent Pi sessions, questions, notification history and revocation", async t => {
   const { manager, issue, team, call, calls, stateDir, options } = await fixture(t);
   const first = manager.channels.get("ellis");
