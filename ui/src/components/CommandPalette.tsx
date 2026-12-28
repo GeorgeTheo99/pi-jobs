@@ -8,7 +8,7 @@ import { ErrorNote } from "./ui";
 
 const shortcuts = ([
   ["Manager", "/"], ["Inbox", "/inbox"], ["Outcomes", "/outcomes"], ["Factory", "/factory"],
-  ["Jobs", "/jobs"], ["Sessions", "/sessions"], ["Activity", "/runs"],
+  ["Agents", "/team"], ["Jobs", "/jobs"], ["Sessions", "/sessions"], ["Activity", "/runs"],
   ["New job", "/jobs/new"], ["New chat", "/chats"], ["Failed runs", "/runs?filter=failed"],
   ["Settings", "/settings"],
 ] as const).map(([label, path]) => ({ label, path, detail: "" }));

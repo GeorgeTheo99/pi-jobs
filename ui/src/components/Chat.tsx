@@ -68,7 +68,7 @@ export function ChatComposer({
     }
   };
   return (
-    <section aria-label="Message" className={compact ? "grid gap-2" : "grid gap-3 rounded-[12px] border border-steel/30 bg-inkwell/40 p-4"}>
+    <section aria-label="Message" className={compact ? "grid min-w-0 grid-cols-1 gap-2" : "grid min-w-0 grid-cols-1 gap-3 rounded-[12px] border border-steel/30 bg-inkwell/40 p-4"}>
       <label htmlFor={id} className="sr-only">
         Message
       </label>

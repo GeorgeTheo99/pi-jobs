@@ -785,8 +785,8 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
               <div className="grid gap-5 border-t border-steel/30 px-4 py-4">
                 {!isCommand && (
                   <div className="grid gap-3">
-                    <span className="control-label text-bone">Agent &amp; model</span>
-                    <div role="radiogroup" aria-label="Agent" className="segmented justify-self-start">
+                    <span className="control-label text-bone">Launcher &amp; model</span>
+                    <div role="radiogroup" aria-label="Launcher" className="segmented justify-self-start">
                       <SegmentButton checked={draft.agent === null} onClick={() => set("agent", null)}>
                         {job?.profile?.profileName ?? "Default"}{defaultAgent ? ` (${agentLabel(defaultAgent)})` : ""}
                       </SegmentButton>
@@ -1027,8 +1027,8 @@ export function JobTaskHistory({ items, job }: { items: Item[]; job: Job }) {
             : null;
         // Pick the most distinguishing detail without repeating the job's own name.
         const detail =
-          payloadHeadline ??
           fail ??
+          payloadHeadline ??
           work.summaryHeadline ??
           (changes > 0
             ? `${changes} commit${changes === 1 ? "" : "s"} on branch`

@@ -9,7 +9,7 @@ import { usePoll } from "@/lib/usePoll";
 
 const FILTERS: { id: string; label: string; match: (run: Run) => boolean }[] = [
   { id: "all", label: "All", match: () => true },
-  { id: "approval", label: "Needs approval", match: (run) => run.status === "awaiting_approval" },
+  { id: "approval", label: "Needs approval", match: (run) => run.status === "awaiting_approval" && !run.heldByPi },
   { id: "active", label: "Active", match: (run) => run.status === "queued" || run.status === "running" },
   { id: "changes", label: "With changes", match: (run) => (run.commits ?? 0) > 0 },
   { id: "failed", label: "Failed", match: (run) => run.status === "failed" || run.status === "timed_out" },
@@ -29,6 +29,7 @@ export function RunsPage() {
     <>
       <PageHeader
         title="Activity"
+        meta={runs.data?.length === 200 ? "Latest 200 runs" : undefined}
         actions={(filter === "all" || !!visible?.length) && <OpenInPi scope="activity"
           runIds={visible?.length && filter !== "all" ? visible.map(({ id }) => id) : undefined}
           title={visible?.length && filter !== "all" ? `${visible.length} ${visible.length === 1 ? "run" : "runs"} · ${FILTERS.find((f) => f.id === filter)?.label}` : "Activity"} />}
@@ -37,7 +38,7 @@ export function RunsPage() {
           <div role="group" aria-label="Filter runs" className="segmented max-w-full flex-wrap justify-self-start">
             {FILTERS.map((f) => (
               <button key={f.id} type="button" aria-pressed={filter === f.id} onClick={() => setFilter(f.id)}>
-                {f.label}{runs.data && <span className="ml-1 tabular-nums opacity-80">{runs.data.filter(f.match).length}</span>}
+                {f.label}{" "}{runs.data && <span className="ml-1 tabular-nums opacity-80">{runs.data.filter(f.match).length}</span>}
               </button>
             ))}
           </div>

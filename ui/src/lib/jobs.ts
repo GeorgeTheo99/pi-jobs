@@ -23,7 +23,7 @@ export interface FolderGroup {
 export function needsAttention(job: Job): boolean {
   if (job.watchError) return true;
   const status = job.lastRun?.status;
-  return status === "failed" || status === "timed_out" || status === "awaiting_approval";
+  return status === "failed" || status === "timed_out" || (status === "awaiting_approval" && !job.lastRun?.heldByPi);
 }
 
 export function hasActiveRun(job: Job): boolean {
@@ -34,7 +34,7 @@ export function hasActiveRun(job: Job): boolean {
 function attentionRank(job: Job): number {
   const status = job.lastRun?.status;
   if (job.watchError || status === "failed" || status === "timed_out") return 0;
-  if (status === "awaiting_approval") return 1;
+  if (status === "awaiting_approval" && !job.lastRun?.heldByPi) return 1;
   if (status === "running" || status === "queued") return 2;
   return job.enabled ? 3 : 4;
 }
@@ -176,9 +176,9 @@ export function buildAiOrganizePrompt({
   const note = guidance.trim();
   let base: string;
   if (scope === "selected" && selectedJobs.length > 0) {
-    const listed = selectedJobs.slice(0, 40).map((job) => `#${job.id} ${job.name}`).join(", ");
-    const extra = selectedJobs.length > 40 ? ` (+${selectedJobs.length - 40} more)` : "";
-    base = `Organize only these ${selectedJobs.length} selected job${selectedJobs.length === 1 ? "" : "s"} into folders (${listed}${extra}). Reuse existing folders where they fit, leave other jobs untouched, explain your grouping briefly, and propose an organize_jobs action card.`;
+    // Never substitute an anonymous count for part of a selection.
+    const listed = selectedJobs.map(job => selectedJobs.length > 40 ? `#${job.id}` : `#${job.id} ${job.name}`).join(", ");
+    base = `Organize only these ${selectedJobs.length} selected job${selectedJobs.length === 1 ? "" : "s"} into folders (${listed}). Reuse existing folders where they fit, leave other jobs untouched, explain your grouping briefly, and propose an organize_jobs action card.`;
   } else if (scope === "unfiled") {
     base =
       "Organize my unfiled jobs into folders. Reuse existing folder names where they fit (or suggest a new folder when needed), leave already-filed jobs where they are unless my instructions say otherwise, explain your choices briefly, and propose an organize_jobs action card.";

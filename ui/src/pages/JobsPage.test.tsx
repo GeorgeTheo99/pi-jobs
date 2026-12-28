@@ -411,7 +411,7 @@ test("AI organize launches a read-only chat from Organize mode, adapts to select
     expect(createChatSpy.mock.calls[0]![0]).toContain("Group jobs by repository or project.");
 
     // Docked AI organize side panel opens with the proposed organize_jobs card.
-    await screen.findByText("AI organize · Chat #42");
+    await screen.findByText("Folder chat #42");
     expect(screen.getByText('Move 1 job to folder "Reports"')).toBeTruthy();
 
     // Applying the card refreshes the Jobs list right beside the panel.
@@ -446,7 +446,7 @@ test("header AI organize button opens the docked panel with starter suggestions"
   const { unmount } = renderJobs();
   try {
     await screen.findByText("DB backup");
-    fireEvent.click(screen.getByRole("button", { name: "AI organize" }));
+    fireEvent.click(screen.getByRole("button", { name: "Folder chat" }));
     await screen.findByText("Organize jobs with AI");
     expect(screen.getByText(/Organize my unfiled jobs into folders/)).toBeTruthy();
   } finally {

@@ -19,6 +19,9 @@ function PiSession({ links, refresh, now }: { links: HandoffRecord[]; refresh: (
   const h = links[0]!;
   const held = links.filter((link) => link.itemId && !link.returnedAt);
   const live = h.alive && h.exitCode == null;
+  const title = h.profile?.topic
+    ? `${[h.profile.profileName, h.profile.productName].filter(Boolean).join(" · ")}: ${h.profile.topic}`
+    : links.length === 1 ? h.title ?? h.tmuxWindowName : h.tmuxWindowName;
   async function open() {
     setOpening(true);
     setError(null);
@@ -31,22 +34,22 @@ function PiSession({ links, refresh, now }: { links: HandoffRecord[]; refresh: (
       refresh();
     }
   }
-  return <li className="flex flex-wrap items-center justify-between gap-3 py-4">
-    <div className="grid min-w-0 flex-1 gap-1 sm:min-w-56">
+  return <li className="flex flex-col gap-3 py-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+    <div className="grid min-w-0 gap-1 sm:min-w-56 sm:flex-1">
       <div className="flex items-center gap-2">
         <Terminal aria-hidden className="size-4 shrink-0 text-amber" />
-        <strong className="text-sm wrap-anywhere">{h.profile?.topic ? `${[h.profile.profileName, h.profile.productName].filter(Boolean).join(" · ")}: ${h.profile.topic}` : h.tmuxWindowName}</strong>
+        <strong className="text-sm wrap-anywhere" title={h.tmuxWindowName}>{title}</strong>
       </div>
       <p className="text-xs text-fog">
         <span className={live ? "text-green" : ""}>{handoffStatus(h)}</span> · {agentLabel(h.agent)} · {relativeTime(h.createdAt, now)}
-        {held.length > 0 && <span className="text-amber"> · {held.length} held</span>}
+        {held.length > 0 && <span className="text-amber"> · {held.length} {held.length === 1 ? "item" : "items"} held by Pi</span>}
       </p>
       {links.some((r) => r.jobId !== null) && <details className="text-xs text-fog">
         <summary className="cursor-pointer py-1 hover:text-bone">{links.length} linked {h.itemId ? "item" : "job"}{links.length !== 1 && "s"}</summary>
         <div className="flex flex-wrap gap-2">
           {links.map((link) => <span key={link.id} className="flex flex-wrap items-baseline gap-2">
             <Link className="underline hover:text-bone" to={link.runId ? `/runs/${link.runId}` : `/jobs/${link.jobId}`}>
-              {link.itemId ? `Item #${link.itemId}${link.returnedAt ? " · returned" : ""}` : `Job #${link.jobId}`}
+              {links.length > 1 && link.title && `${link.title} · `}{link.itemId ? `Item #${link.itemId}${link.returnedAt ? " · returned" : ""}` : `Job #${link.jobId}`}
             </Link>
             {link.flow && link.jobId && <Link className="underline hover:text-bone"
               to={flowUrl(link.jobId, link.flow === "run" && link.runId ? link.runId : undefined)}>
@@ -90,7 +93,7 @@ export function SessionsPage() {
     ...Array.from(grouped, ([id, links]) => {
       const h = links[0]!;
       return { id: "pi:" + id, time: h.createdAt, live: h.alive && h.exitCode == null,
-        held: links.some((r) => r.itemId && !r.returnedAt), interrupted: links.every(canResume) && h.exitCode !== 0,
+        held: links.some((r) => r.itemId && !r.returnedAt), interrupted: links.every(canResume) && h.exitCode != null && h.exitCode !== 0,
         links, chat: null };
     }),
     ...(chats.data ?? []).map((chat) => ({

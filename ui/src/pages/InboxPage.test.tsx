@@ -537,7 +537,9 @@ test("handed-off items stay out of single, selected and all starts until explici
   server.items = [handed, item(11, "approval", pending)];
   renderInbox();
   const queue = await screen.findByRole("list", { name: "Waiting items" });
-  expect(within(queue).getByText("Held by Pi")).toBeTruthy();
+  expect(screen.getByRole("heading", { name: /Waiting for you.*1/ })).toBeTruthy();
+  expect(within(queue).getByRole("button", { name: /Needs approval.*#11/ }).getAttribute("aria-current")).toBe("true");
+  fireEvent.click(within(queue).getByRole("button", { name: /Held by Pi/ }));
   expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
   fireEvent.click(within(queue).getByRole("button", { name: /Needs approval.*#11/ }));
   expect(screen.getAllByRole("button", { name: "Start" })).toHaveLength(1);

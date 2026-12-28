@@ -21,7 +21,11 @@ export function runRoutes(ctx: AppContext): Route[] {
         const runs = store.listRuns({ jobId: intParam(url, "jobId"), limit: intParam(url, "limit") });
         const merged = await runner.repos.mergedRuns(runs);
         // Lists carry the first line of each summary, not the whole report.
-        return runs.map((run) => listRunView(run, merged.has(run.id), runner.wait(run), runner.liveStatus(run.id)));
+        const holds = store.latestHandoffsByItem(runs.filter(r => r.status === "awaiting_approval").map(r => r.itemId));
+        return runs.map(run => ({
+          ...listRunView(run, merged.has(run.id), runner.wait(run), runner.liveStatus(run.id)),
+          ...(run.status === "awaiting_approval" && holds.get(run.itemId)?.returnedAt === null && { heldByPi: true }),
+        }));
       },
     ],
     [

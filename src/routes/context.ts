@@ -5,6 +5,7 @@ import type { CallApi } from "../actions.ts";
 import type { ChatRunner } from "../chat.ts";
 import type { Config } from "../config.ts";
 import type { HandoffService } from "../handoff.ts";
+import { failureCause } from "../items.ts";
 import type { JobManager } from "../manager.ts";
 import type { Notifier } from "../notify.ts";
 import { HttpError } from "../http.ts";
@@ -73,7 +74,11 @@ export function createContext(
       feedback: job.id === store.feedbackJobId(),
       effectiveAgent: job.kind === "command" ? "command" : (job.agent ?? job.profile?.launcher ?? store.getSettings().defaultAgent),
       nextRunAt: scheduler.nextRun(job.id),
-      lastRun: latest,
+      lastRun: latest && {
+        ...latest,
+        ...((latest.status === "failed" || latest.status === "timed_out") && { failureSummary: failureCause(latest) }),
+        ...(latest.status === "awaiting_approval" && store.handoffsForItem(latest.itemId, 1)[0]?.returnedAt === null && { heldByPi: true }),
+      },
       webhookPath: `/api/hooks/${job.id}`,
       warnings: jobConsistencyWarnings({
         kind: job.kind,

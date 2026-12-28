@@ -44,7 +44,7 @@ function FactoryNav({ view, counts, jobs, repo, select, filter }: {
   const work = view !== "Jobs" && view !== "Connections";
   const byStage = stages.some(key => key === view);
   const [showStages, setShowStages] = useState(byStage);
-  const queuesShown = queues.filter(key => key !== "Partly released" || counts.get(key) || view === key);
+  const queuesShown = queues.filter(key => (key !== "Partly released" && key !== "Held by Pi") || counts.get(key) || view === key);
   const tabs = [
     { key: waiting, label: "Work", icon: ListChecks, active: work },
     { key: "Jobs", label: "Jobs & flows", icon: Workflow, active: view === "Jobs" },

@@ -85,7 +85,10 @@ export function WorkspaceReports({ reports, coverage }: { reports: ReportSummary
   const options = coverage ? reports.filter((r) => r.coverageCount > 0) : reports;
   const report = params.has("run") ? options.find((r) => r.runId === Number(params.get("run"))) : options[0];
   if (!report) return <p className="text-sm text-bone/80">
-    {coverage ? "Coverage is unavailable." : "Report unavailable."}{" "}
+    {!options.length
+      ? coverage ? "No reports include coverage yet." : "No reports published yet."
+      : coverage ? "Coverage is unavailable." : "Report unavailable."}{" "}
+    {!options.length && <Link className="text-amber hover:underline" to="?view=workspace">View workspace</Link>}
     {options.length > 0 && <Link className="text-amber hover:underline" to={`?view=${coverage ? "coverage" : "reports"}`}>Show latest</Link>}
   </p>;
   return (

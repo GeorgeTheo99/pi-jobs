@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import { Plus, RotateCcw, Trash2 } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { PiModelSelect } from "@/components/PiModelSelect";
@@ -29,6 +30,7 @@ function SettingsForm({ initial }: { initial: Settings }) {
   const [saved, setSaved] = useState(false);
 
   const [newId, setNewId] = useState("");
+  const [commandsOpen, setCommandsOpen] = useState(false);
   const [newCommand, setNewCommand] = useState("");
 
   const update = (patch: Partial<Settings>) => {
@@ -49,7 +51,7 @@ function SettingsForm({ initial }: { initial: Settings }) {
     : !/^[a-z][a-z0-9-]{0,31}$/.test(addId)
       ? "Use lowercase letters, digits and dashes, starting with a letter"
       : Object.hasOwn(settings.agents, addId)
-        ? "An agent has that name"
+        ? "A launcher has that name"
         : null;
   const addAgent = () => {
     if (!addId || addError) return;
@@ -60,7 +62,7 @@ function SettingsForm({ initial }: { initial: Settings }) {
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (addId && addError) return;
+    if (addId && addError) { setCommandsOpen(true); return; }
     setSaving(true);
     setError(null);
     setFields({});
@@ -75,7 +77,10 @@ function SettingsForm({ initial }: { initial: Settings }) {
       setNewCommand("");
       setSaved(true);
     } catch (err) {
-      if (err instanceof ApiError) setFields(err.fields);
+      if (err instanceof ApiError) {
+        setFields(err.fields);
+        if (Object.keys(err.fields).some(key => key.startsWith("agents."))) setCommandsOpen(true);
+      }
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
@@ -87,9 +92,9 @@ function SettingsForm({ initial }: { initial: Settings }) {
       <PageHeader title="Settings" actions={<OpenInPi scope="settings" />} />
       <form onSubmit={(e) => void submit(e)} className="grid max-w-[760px] gap-8" noValidate>
         <fieldset className="grid gap-3">
-          <legend className="section-label mb-3">Default agent</legend>
-          <p className="-mt-1 text-[13px] text-fog">Used when neither the job nor its profile specifies a launcher.</p>
-          <div role="radiogroup" aria-label="Default agent" className="grid gap-2 sm:grid-cols-3">
+          <legend className="section-label mb-3">Default launcher</legend>
+          <p className="-mt-1 text-[13px] text-fog">Used unless a job or <Link className="text-amber underline" to="/team">named agent</Link> selects its own launcher.</p>
+          <div role="radiogroup" aria-label="Default launcher" className="grid gap-2 sm:grid-cols-3">
             {ids.map((id) => {
               const checked = settingsAgentOf(settings.defaultAgent) === id;
               const agent = infoOf(id) ?? { label: agentLabel(id), executable: null, unsaved: true };
@@ -127,7 +132,7 @@ function SettingsForm({ initial }: { initial: Settings }) {
                 <label htmlFor="default-pi-model" className="text-[13px] font-semibold text-bone">
                   Default Pi model
                 </label>
-                <span className="text-[12px] text-fog">Applies to every job that uses the default agent</span>
+                <span className="text-[12px] text-fog">For jobs using the default launcher</span>
               </div>
               <PiModelSelect
                 id="default-pi-model"
@@ -138,117 +143,113 @@ function SettingsForm({ initial }: { initial: Settings }) {
           )}
         </fieldset>
 
-        <fieldset className="grid gap-4">
-          <legend className="section-label mb-3">Commands</legend>
-          <p className="-mt-1 text-[13px] text-fog">
-            How each agent is started, headless, inside the run's worktree. <code className="font-mono text-bone">{"{prompt}"}</code> becomes one
-            argument holding the job's instructions; without it the prompt is added at the end. Agents run as you, with your credentials.
-          </p>
-          {ids.map((id) => {
-            const info = infoOf(id);
-            const command = settings.agents[id]!.command;
-            return (
-              <Field key={id} label={agentLabel(id)} error={fields[`agents.${id}`]}>
-                {(p) => (
-                  <div className="flex gap-2">
-                    <input
-                      {...p}
-                      className="field font-mono text-[13px]"
-                      value={command}
-                      spellCheck={false}
-                      autoCapitalize="off"
-                      onChange={(e) => setCommand(id, e.target.value)}
-                    />
-                    {info?.builtin ? (
-                      <button
-                        type="button"
-                        className="icon-btn shrink-0"
-                        title="Reset to the preset"
-                        aria-label={`Reset ${info.label} to the preset`}
-                        disabled={command === info.preset}
-                        onClick={() => info.preset !== null && setCommand(id, info.preset)}
-                      >
-                        <RotateCcw className="size-4" />
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        className="icon-btn shrink-0"
-                        title={settings.defaultAgent === id ? "It is the default agent: choose another default first" : "Remove"}
-                        aria-label={`Remove ${id}`}
-                        disabled={settings.defaultAgent === id}
-                        onClick={() => removeAgent(id)}
-                      >
-                        <Trash2 className="size-4" />
-                      </button>
-                    )}
-                  </div>
-                )}
-              </Field>
-            );
-          })}
-          <div className="grid gap-2 rounded-[12px] border border-steel/30 bg-inkwell/40 p-4">
-            <div className="text-[13px] font-semibold">Add an agent</div>
-            <p className="text-[12px] leading-snug text-fog">
-              Another way to start an agent, such as Pi with options of its own:{" "}
-              <code className="font-mono text-bone">pi --model openai/gpt-6 -p {"{prompt}"}</code>. Pi's model aliases (
-              <code className="font-mono text-bone">pi models</code>) need no entry here: jobs and chats pick them under Pi. Jobs and chats can pick
-              an added agent by name. Commands that run <code className="font-mono text-bone">pi</code> or a{" "}
-              <code className="font-mono text-bone">pi-…</code> launcher (which passes its arguments on to Pi) keep one Pi session per item and chat.
+        <details open={commandsOpen} onToggle={event => setCommandsOpen(event.currentTarget.open)}>
+          <summary className="cursor-pointer py-2 font-semibold hover:text-amber">Launcher commands{addId && " · New launcher pending"}</summary>
+          <div className="mt-3 grid min-w-0 grid-cols-1 gap-4">
+            <p className="text-[13px] text-fog">
+              These commands run as you, with your credentials. <code className="font-mono text-bone">{"{prompt}"}</code> passes the instructions as one argument. Without it, instructions are appended.
             </p>
-            <div className="grid gap-2 sm:grid-cols-[180px_minmax(0,1fr)_auto]">
-              <input
-                className="field font-mono text-[13px]"
-                aria-label="New agent's name"
-                placeholder="pi-fast"
-                value={newId}
-                spellCheck={false}
-                autoCapitalize="off"
-                onChange={(e) => setNewId(e.target.value)}
-              />
-              <input
-                className="field font-mono text-[13px]"
-                aria-label="New agent's command"
-                placeholder={`${addId || "pi-fast"} -p {prompt}`}
-                value={newCommand}
-                spellCheck={false}
-                autoCapitalize="off"
-                onChange={(e) => setNewCommand(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    addAgent();
-                  }
-                }}
-              />
-              <button type="button" className="btn btn-ghost" disabled={!addId || addError !== null} onClick={addAgent}>
-                <Plus aria-hidden className="size-3.5" />
-                Add
-              </button>
+            {ids.map((id) => {
+              const info = infoOf(id);
+              const command = settings.agents[id]!.command;
+              return (
+                <Field key={id} label={agentLabel(id)} error={fields[`agents.${id}`]}>
+                  {(p) => (
+                    <div className="flex gap-2">
+                      <input
+                        {...p}
+                        className="field font-mono text-[13px]"
+                        value={command}
+                        spellCheck={false}
+                        autoCapitalize="off"
+                        onChange={(e) => setCommand(id, e.target.value)}
+                      />
+                      {info?.builtin ? (
+                        <button
+                          type="button"
+                          className="icon-btn shrink-0"
+                          title="Reset to the preset"
+                          aria-label={`Reset ${info.label} to the preset`}
+                          disabled={command === info.preset}
+                          onClick={() => info.preset !== null && setCommand(id, info.preset)}
+                        >
+                          <RotateCcw className="size-4" />
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="icon-btn shrink-0"
+                          title={settings.defaultAgent === id ? "Choose another default launcher first" : "Remove"}
+                          aria-label={`Remove ${id}`}
+                          disabled={settings.defaultAgent === id}
+                          onClick={() => removeAgent(id)}
+                        >
+                          <Trash2 className="size-4" />
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </Field>
+              );
+            })}
+            <div className="grid gap-2 rounded-[12px] border border-steel/30 bg-inkwell/40 p-4">
+              <div className="text-[13px] font-semibold">Add a launcher</div>
+              <p className="text-[12px] leading-snug text-fog">
+                Use a launcher for a custom command. Choose built-in Pi model aliases directly in jobs or chats.
+              </p>
+              <div className="grid gap-2 sm:grid-cols-[180px_minmax(0,1fr)_auto]">
+                <input
+                  className="field font-mono text-[13px]"
+                  aria-label="New launcher name"
+                  placeholder="pi-fast"
+                  value={newId}
+                  spellCheck={false}
+                  autoCapitalize="off"
+                  onChange={(e) => setNewId(e.target.value)}
+                />
+                <input
+                  className="field font-mono text-[13px]"
+                  aria-label="New launcher command"
+                  placeholder={`${addId || "pi-fast"} -p {prompt}`}
+                  value={newCommand}
+                  spellCheck={false}
+                  autoCapitalize="off"
+                  onChange={(e) => setNewCommand(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      addAgent();
+                    }
+                  }}
+                />
+                <button type="button" className="btn btn-ghost" disabled={!addId || addError !== null} onClick={addAgent}>
+                  <Plus aria-hidden className="size-3.5" />
+                  Add
+                </button>
+              </div>
+              {addError && <p className="text-[12px] text-red">{addError}</p>}
+              {/* Errors for agents no longer in the form, such as one removed while a job still uses it. */}
+              {Object.entries(fields)
+                .filter(([key]) => key.startsWith("agents.") && !Object.hasOwn(settings.agents, key.slice("agents.".length)))
+                .map(([key, message]) => (
+                  <p key={key} className="text-[12px] text-red">
+                    {key.slice("agents.".length)}: {message}
+                  </p>
+                ))}
             </div>
-            {addError && <p className="text-[12px] text-red">{addError}</p>}
-            {fields.defaultAgent && <p className="text-[12px] text-red">{fields.defaultAgent}</p>}
-            {/* Errors for agents no longer in the form, such as one removed while a job still uses it. */}
-            {Object.entries(fields)
-              .filter(([key]) => key.startsWith("agents.") && !Object.hasOwn(settings.agents, key.slice("agents.".length)))
-              .map(([key, message]) => (
-                <p key={key} className="text-[12px] text-red">
-                  {key.slice("agents.".length)}: {message}
-                </p>
-              ))}
           </div>
-        </fieldset>
+        </details>
+        {fields.defaultAgent && <p role="alert" className="text-sm text-red">{fields.defaultAgent}</p>}
 
         <fieldset className="grid gap-4">
           <legend className="section-label mb-3">Notifications</legend>
-          <p className="-mt-1 text-[13px] text-fog">
-            A command pi-jobs runs when something needs you: a run to approve, work to review or decide on, a failure (a job that keeps
-            failing on its schedule says so at the first failure, then once a day, and when it works again), a release that went out or
-            failed, a watch that stopped working. It gets <code className="font-mono text-bone">PI_JOBS_EVENT</code>,{" "}
-            <code className="font-mono text-bone">PI_JOBS_TITLE</code>, <code className="font-mono text-bone">PI_JOBS_MESSAGE</code> and{" "}
-            <code className="font-mono text-bone">PI_JOBS_URL</code>, so any service works, for example{" "}
-            <code className="font-mono text-bone">{'curl -fsS -H "Title: $PI_JOBS_TITLE" -H "Click: $PI_JOBS_URL" -d "$PI_JOBS_MESSAGE" ntfy.sh/your-topic'}</code>.
-          </p>
+          <details className="-mt-1 text-[13px] text-fog">
+            <summary className="cursor-pointer py-1 hover:text-bone">Events and command example</summary>
+            <p className="mt-2 wrap-anywhere">Alerts cover decisions, failures, recovery, releases and broken watches.
+              Repeated scheduled failures notify once a day after the first alert. The command receives
+              {" "}<code>PI_JOBS_EVENT</code>, <code>PI_JOBS_TITLE</code>, <code>PI_JOBS_MESSAGE</code> and <code>PI_JOBS_URL</code>.</p>
+            <code className="mt-2 block wrap-anywhere font-mono text-bone">{'curl -fsS -H "Title: $PI_JOBS_TITLE" -H "Click: $PI_JOBS_URL" -d "$PI_JOBS_MESSAGE" ntfy.sh/your-topic'}</code>
+          </details>
           <Field label="Notify command" error={fields.notifyCommand}>
             {(p) => (
               <input

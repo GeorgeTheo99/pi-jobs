@@ -142,8 +142,8 @@ function Conversation({
           )
         )}
         <details className="min-w-0 text-[12px] text-bone/80">
-          <summary className="cursor-pointer truncate py-1 font-medium hover:text-amber">
-            {agentLabel(chat.agent)} · {dirs.length || "No"} {dirs.length === 1 ? "folder" : "folders"} · Settings
+          <summary className="cursor-pointer wrap-anywhere py-2 font-medium hover:text-amber">
+            Settings · {agentLabel(chat.agent)} · {dirs.length || "No"} {dirs.length === 1 ? "folder" : "folders"}
           </summary>
           <div className="grid gap-2 pt-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -252,7 +252,7 @@ export function SideChat({
     <>
       <header className="flex items-center gap-1 border-b border-steel/40 py-2.5 pr-2 pl-4 pt-[calc(10px+var(--safe-top))] md:pt-2.5">
         <h2 className="mr-auto text-[14px] font-bold text-bone">
-          {isJobs ? (chatId ? `AI organize · Chat #${chatId}` : "AI organize") : itemScope ? (chatId ? `Chat #${chatId}` : `New chat · ${subject}`) : "Inbox chat"}
+          {isJobs ? (chatId ? `Folder chat #${chatId}` : "Folder chat") : itemScope ? (chatId ? `Chat #${chatId}` : `New chat · ${subject}`) : "Inbox chat"}
         </h2>
         {chatId !== null && (
           <>
@@ -296,8 +296,8 @@ export function SideChat({
           <div className="grid max-h-[65dvh] shrink-0 grid-cols-1 gap-2 overflow-y-auto border-t border-steel/40 p-4 pb-[calc(16px+var(--safe-bottom))]">
             {startError && <ErrorNote error={startError} />}
             <details className="min-w-0 text-[12px] text-bone/80">
-              <summary className="cursor-pointer truncate py-1 font-medium hover:text-amber">
-                {agentLabel(agent ?? settings?.defaultAgent ?? "pi")} · {allowedDirs.length || "No"} {allowedDirs.length === 1 ? "folder" : "folders"} · Settings
+              <summary className="cursor-pointer wrap-anywhere py-2 font-medium hover:text-amber">
+                Settings · {agentLabel(agent ?? settings?.defaultAgent ?? "pi")} · {allowedDirs.length || "No"} {allowedDirs.length === 1 ? "folder" : "folders"}
               </summary>
               <div className="grid gap-2 pt-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">

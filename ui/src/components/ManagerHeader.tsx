@@ -67,7 +67,7 @@ export function ManagerHeader({ data, busy, offline }: {
           className="group flex min-h-11 cursor-pointer items-center gap-1 rounded-md text-[13px] text-fog hover:text-bone aria-expanded:text-bone"
           onClick={() => setOpen(!open)}>
           <Activity aria-hidden className={`size-4 ${heartbeat ? "text-green" : ""}`} />
-          <span className="@max-[28rem]:sr-only">Inbox reviews:</span> <strong aria-live="polite" className="font-medium text-bone">{mode}</strong>
+          <span><span className="@max-[28rem]:hidden">Inbox reviews:</span><span className="@min-[28rem]:hidden">Reviews:</span></span> <strong aria-live="polite" className="font-medium text-bone">{mode}</strong>
           <ChevronDown aria-hidden className="size-3.5 group-aria-expanded:rotate-180" />
         </button>
         <div id="manager-reviews" hidden={!open}

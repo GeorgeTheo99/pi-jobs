@@ -1,5 +1,11 @@
 import type { Job, Run } from "@/lib/api";
-import { compareJobs, filterJobs, groupJobsByFolder } from "./jobs";
+import { buildAiOrganizePrompt, compareJobs, filterJobs, groupJobsByFolder } from "./jobs";
+
+test("organizing a large selection identifies every job, not just the first forty", () => {
+  const selectedJobs = Array.from({ length: 55 }, (_, i) => ({ id: i + 1, name: "Nightly" }));
+  const prompt = buildAiOrganizePrompt({ scope: "selected", selectedJobs });
+  expect(prompt.match(/#\d+/g)).toEqual(selectedJobs.map(job => `#${job.id}`));
+});
 
 const makeRun = (overrides: Partial<Run>): Run => ({
   id: 10,

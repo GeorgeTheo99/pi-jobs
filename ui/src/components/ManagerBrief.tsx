@@ -20,7 +20,8 @@ function Entry({ entry, name }: { entry: WorkEntry; name?: string }) {
     <Icon aria-hidden className={`mt-0.5 size-4 ${entry.state === "failed" ? "text-coral" : entry.state === "running" ? "text-fog" : "text-amber"}`} />
     <span className="min-w-0">
       <span className="line-clamp-2">{entry.title}</span>
-      <span className="mt-1 block text-xs font-normal text-fog">{entry.status}{name && name !== entry.title && ` · ${name}`}</span>
+      <span className={`mt-1 block text-xs font-normal ${entry.state === "failed" ? "text-coral" : "text-fog"}`}>{entry.status}{name && name !== entry.title && ` · ${name}`}</span>
+      {entry.reason && entry.reason !== entry.title && <span className="mt-1 line-clamp-2 text-[13px] font-normal text-fog wrap-anywhere">{entry.reason}</span>}
     </span>
   </Link>;
 }
@@ -33,6 +34,7 @@ export function ManagerBrief({ inbox }: { inbox: InboxContext }) {
   const byId = new Map(jobs.data?.map(job => [job.id, job]));
   const work = inbox.work?.data && inbox.data && jobs.data ? factoryWork(inbox.work.data.map(toItem), inbox.data, byId) : null;
   const waiting = work?.filter(entry => entry.queue === "Waiting for you");
+  const held = work?.filter(entry => entry.queue === "Held by Pi");
   const active = work?.filter(entry => entry.queue === "In progress");
   const goals = outcomes.data?.filter(o => o.status === "open");
   const error = inbox.work?.error ?? inbox.error ?? jobs.error;
@@ -40,11 +42,12 @@ export function ManagerBrief({ inbox }: { inbox: InboxContext }) {
     <section>
       <Heading to="/inbox">Needs your attention</Heading>
       {error ? <ErrorNote error={error} /> : !waiting ? <Skeleton rows={2} /> : !waiting.length
-        ? <p className="brief-empty">Nothing waiting in Inbox</p>
+        ? <p className="brief-empty">No decisions waiting</p>
         : <>
           {waiting.slice(0, 4).map(row => <Entry key={`${row.to}:${row.runId}:${row.title}`} entry={row} name={byId.get(row.jobId)?.name} />)}
           {waiting.length > 4 && <Link className="brief-more" to="/inbox">View all {waiting.length} in Inbox</Link>}
         </>}
+      {!error && !!held?.length && <Link className="brief-more" to="/factory?stage=Held+by+Pi">{held.length} held by Pi</Link>}
     </section>
     <section className="border-t border-steel/40 pt-3">
       <Heading to="/outcomes">Open outcomes</Heading>
@@ -53,7 +56,10 @@ export function ManagerBrief({ inbox }: { inbox: InboxContext }) {
         : <>
           {goals.slice(0, 4).map(o => <Link key={o.id} to={`/outcomes?id=${o.id}`} className="brief-row">
             <Target aria-hidden className="mt-0.5 size-4 text-fog" />
-            <span className="line-clamp-2">{o.goal}</span>
+            <span className="min-w-0"><span className="line-clamp-2">{o.goal}</span>
+              {o.items?.some(i => i.status === "failed" || i.status === "timed_out") &&
+                <span className="mt-1 block text-xs text-coral">Linked run failed</span>}
+            </span>
           </Link>)}
           {goals.length > 4 && <Link className="brief-more" to="/outcomes">View all {goals.length} open outcomes</Link>}
         </>}

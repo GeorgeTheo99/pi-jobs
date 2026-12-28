@@ -185,6 +185,13 @@ test("extractFailureReason and extractFixCommand surface real causes and copyabl
   const payloadFix = JSON.stringify({ title: "Databricks login expired", fix: "databricks auth login -p gcp-fe-shared" });
   assert.equal(extractFixCommand("Verdict: needs your decision", payloadFix), "databricks auth login -p gcp-fe-shared");
 
+  const full = "Backup failed: destination full. No copy written.";
+  for (const error of ["Command failed (exit 1)", "The command exited with code 1: " + full]) {
+    const failed = run({ mode: "command", status: "failed", error, summary: full });
+    assert.equal(failed.failureSummary, full);
+    assert.equal(failed.error, error, "the full diagnostic stays available");
+  }
+
   // runView upgrades legacy generic command exit error to the extracted failureSummary.
   const view = run({ mode: "command", status: "failed", error: "The command exited with code 1", summary: sfJson });
   assert.match(view.failureSummary ?? "", /salesforce: RuntimeError: Salesforce not authenticated/);

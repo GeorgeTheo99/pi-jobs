@@ -99,6 +99,8 @@ export function InboxPage() {
   const pick = (states: readonly ItemState[]) => items?.filter((item) => states.includes(item.state)) ?? [];
   const waiting = useMemo(() => sortWaiting(items?.filter((item) => WAITING_STATES.includes(item.state)) ?? []), [items]);
   const waitingCount = waiting.length + actionable.length;
+  const heldCount = waiting.filter(withPi).length;
+  const ownerCount = waitingCount - heldCount;
   const loading = items === null || (findings.data === null && !findings.error);
   const approvals = waiting.filter((item) => item.state === "approval");
   const startable = approvals.filter((item) => !withPi(item) && jobs.get(item.root.jobId)?.enabled !== false);
@@ -345,11 +347,6 @@ export function InboxPage() {
     <>
       <PageHeader
         title="Inbox"
-        meta={
-          watchJobs.length > 0
-            ? `${watchJobs.length} active watch${watchJobs.length === 1 ? "" : "es"}${lastCheck ? ` · checked ${relativeTime(lastCheck, now)}` : ""}`
-            : undefined
-        }
         actions={
           <>
             {!selected.size && <OpenInPi scope="inbox" />}
@@ -363,9 +360,9 @@ export function InboxPage() {
               {chat.open ? "Hide chat" : chat.chatId ? "Resume chat" : "Inbox chat"}
             </button>
             {watchJobs.length > 0 && (
-              <button type="button" className="btn btn-ghost" disabled={checking} onClick={() => void check()}>
+              <button type="button" className="btn btn-ghost" title={lastCheck ? `Last watch check ${relativeTime(lastCheck, now)}` : undefined} disabled={checking} onClick={() => void check()}>
                 <RefreshCw aria-hidden className={`size-3.5 ${checking ? "animate-spin motion-reduce:animate-none" : ""}`} />
-                {checking ? "Checking…" : "Check now"}
+                {checking ? "Checking…" : `Check ${watchJobs.length} watch${watchJobs.length === 1 ? "" : "es"}`}
               </button>
             )}
           </>
@@ -429,8 +426,9 @@ export function InboxPage() {
           <>
             {waitingCount > 0 ? (
               <Section
-                title="Waiting for you"
-                count={waitingCount}
+                title={ownerCount ? "Waiting for you" : "Held by Pi"}
+                count={ownerCount || heldCount}
+                extra={ownerCount && heldCount ? `${heldCount} held by Pi` : undefined}
                 aside={(waiting.length > 1 || selected.size > 0) && (
                   <div role="group" aria-label="Select waiting items" className="flex min-w-0 flex-wrap items-center gap-1.5">
                     {repoQuickFilters.map((group) => {
@@ -762,13 +760,14 @@ export function InboxPage() {
   );
 }
 
-function Section({ title, count, aside, children }: { title: string; count?: number; aside?: ReactNode; children: ReactNode }) {
+function Section({ title, count, extra, aside, children }: { title: string; count?: number; extra?: string; aside?: ReactNode; children: ReactNode }) {
   return (
     <section className="grid min-w-0 grid-cols-1 gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="section-heading flex items-baseline gap-2">
+        <h2 className="section-heading flex flex-wrap items-baseline gap-2">
           {title}
           {count !== undefined && <span className="text-sm text-amber tabular-nums">{count}</span>}
+          {extra && <span className="text-sm font-normal text-fog">· {extra}</span>}
         </h2>
         {aside}
       </div>

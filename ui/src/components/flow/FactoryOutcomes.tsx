@@ -1,7 +1,7 @@
 import { ArrowLeft, ArrowUpRight, ChevronRight, CircleCheck, MessageCircle, Plus, RotateCcw } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import type { Outcome, OutcomeChange, OutcomeDraft, OutcomeItem } from "../../../../shared/outcomes";
+import { linkedProgress, type Outcome, type OutcomeChange, type OutcomeDraft, type OutcomeItem } from "../../../../shared/outcomes";
 import { api, type Job } from "@/lib/api";
 import { dateTime } from "@/lib/format";
 import { itemTitle, type Item } from "@/lib/items";
@@ -137,7 +137,8 @@ function OutcomeList({ rows, selected, choose }: { rows: Outcome[]; selected?: O
 function LinkedWork({ links, editing }: { links: OutcomeItem[]; editing: boolean }) {
   if (!links.length) return null;
   return <ul className="@container/links divide-y divide-steel/35">
-    {links.map(({ itemId, jobName, headline, batchId, runId, status }) => {
+    {links.map(link => {
+      const { itemId, jobName, headline, batchId, runId, status } = link;
       const title = headline ?? jobName ?? `Item #${itemId}`;
       const meta = [headline && headline !== jobName && jobName, (headline || jobName) && itemId !== runId && `Item #${itemId}`, batchId && `Batch #${batchId}`, runId && `Run #${runId}`];
       const row = <>
@@ -146,7 +147,7 @@ function LinkedWork({ links, editing }: { links: OutcomeItem[]; editing: boolean
           <span className="mt-0.5 block text-[13px] text-fog">{meta.filter(Boolean).join(" · ")}</span>
         </span>
         <span className={`text-[13px] @sm/links:shrink-0 ${status === "failed" || status === "timed_out" ? "text-coral" : "text-fog"}`}>
-          {status === "running" ? "In progress" : status === "awaiting_approval" ? "Needs approval" : status ? `Run ${status.replaceAll("_", " ")}` : "Unavailable"}
+          {linkedProgress(link) ?? (status === "running" ? "In progress" : status ? `Run ${status.replaceAll("_", " ")}` : "Unavailable")}
         </span>
       </>;
       const style = "flex flex-col gap-x-3 py-3 @sm/links:flex-row @sm/links:items-center @sm/links:justify-between";
@@ -198,8 +199,7 @@ function Overview({ outcome, start, editing }: {
         <p className="max-w-prose whitespace-pre-wrap">{latest.note}</p>
       </>}
     </div>
-    {!editing && (open ? <button type="button" className="btn btn-ghost" onClick={() => start("verify")}><CircleCheck aria-hidden className="size-4" />Verify</button> :
-      <button type="button" className="btn btn-ghost" onClick={() => start("reopen")}><RotateCcw aria-hidden className="size-4" />Reopen</button>)}
+    {!editing && !open && <button type="button" className="btn btn-ghost" onClick={() => start("reopen")}><RotateCcw aria-hidden className="size-4" />Reopen</button>}
   </>;
 }
 
@@ -300,6 +300,8 @@ export function FactoryOutcomes({ items, jobs, onAsk, initialDraft, repo }: Prop
           <p role="status" className="text-fog">This outcome isn’t available{repo ? " in this repository" : ""}.</p>}
         {edit && <Editor items={items} jobs={jobs} edit={edit} latest={selected} cancel={() => setEdit(null)} saved={saved} refresh={refresh} />}
         {selected && !editingGoal && <WorkSection key={`work-${selected.id}`} outcome={selected} onAsk={onAsk} editing={!!edit} />}
+        {!edit && selected?.status === "open" && <button type="button" className="btn btn-ghost"
+          onClick={() => setEdit({ action: "verify", original: selected })}><CircleCheck aria-hidden className="size-4" />Verify</button>}
       </article>
     </div>}
   </div>;

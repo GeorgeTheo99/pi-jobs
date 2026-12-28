@@ -146,7 +146,7 @@ export function Turn({
             {(run.status === "failed" || run.status === "timed_out") && (run.failureSummary ?? run.error) && (
               <p className="text-[14px] text-red">{run.failureSummary ?? run.error}</p>
             )}
-            <div className={expanded ? "" : "turn-collapsed"}>
+            <div className={expanded ? "" : "turn-collapsed"} inert={!expanded}>
               <Markdown text={report} fileNav={fileNav} />
             </div>
           </>
@@ -156,7 +156,7 @@ export function Turn({
           <p className="text-[14px] text-fog">{active ? "" : "No report output."}</p>
         )}
         {report && long && !active && (
-          <button type="button" className="justify-self-start text-[12px] font-semibold text-fog hover:text-bone" onClick={() => setExpanded((e) => !e)}>
+          <button type="button" className="justify-self-start text-[12px] font-semibold text-fog hover:text-bone" aria-expanded={expanded} onClick={() => setExpanded((e) => !e)}>
             {expanded ? "Show less" : "Show full report"}
           </button>
         )}

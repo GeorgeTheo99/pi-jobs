@@ -5,6 +5,7 @@ import { itemHeadCommit, itemView, listRunView, type ListedRun } from "./items.t
 import { parseVerdict, summarizePayload } from "./report.ts";
 import { parseStructuredResult } from "./result.ts";
 import { RELEASE_MODES, type Job, type Run, type Store } from "./store.ts";
+import { linkedProgress } from "../shared/outcomes.ts";
 import { listOutcomes } from "./outcomes.ts";
 import { listFindings } from "./workspace-reports.ts";
 
@@ -238,7 +239,7 @@ export function managerInbox(store: Store, previous: Snapshot | null, runs = man
 
   const outcomes = listOutcomes(store, true);
   for (const outcome of outcomes) {
-    const work = outcome.items.map(i => i.runId ? `#${i.itemId} → run #${i.runId} ${i.status}` : `#${i.itemId} unavailable`);
+    const work = outcome.items.map(i => i.runId ? `#${i.itemId} → run #${i.runId} ${linkedProgress(i) ?? i.status}` : `#${i.itemId} unavailable`);
     const links = work.slice(0, 8).join(", ") + (work.length > 8 ? ` (+${work.length - 8} more)` : "");
     add(`outcome:${outcome.id}`, outcome.revision,
       `Open outcome #${outcome.id}: ${sanitizeText(outcome.goal, 180)}. Success: ${sanitizeText(outcome.success, 300)}. ${links || "No linked work."}`, 1);

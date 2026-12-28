@@ -367,8 +367,9 @@ function JobList() {
             ? "selected"
             : "all";
   const aiSuggestions = useMemo(
-    () => aiOrganizeSuggestions({ hasFolders, unfiledCount: totalUnfiledCount, pausedCount }),
-    [hasFolders, totalUnfiledCount, pausedCount],
+    () => selectedJobs.length ? [buildAiOrganizePrompt({ scope: "selected", selectedJobs })]
+      : aiOrganizeSuggestions({ hasFolders, unfiledCount: totalUnfiledCount, pausedCount }),
+    [selectedJobs, hasFolders, totalUnfiledCount, pausedCount],
   );
 
   const toggleCollapsed = (key: string) => {
@@ -618,7 +619,9 @@ function JobList() {
               {job.kind === "command" ? "Command" : job.profile?.profileName ?? agentLabel(job.effectiveAgent)} · {repoName(job.repoPath)}
               {job.kind === "agent" && job.baseRef && ` · ${job.baseRef}`}
             </p>
-            {job.description && <p className="line-clamp-1 text-xs text-bone/85" title={job.description}>{job.description}</p>}
+            {job.lastRun?.failureSummary && (job.lastRun.status === "failed" || job.lastRun.status === "timed_out")
+              ? <p className="line-clamp-2 text-[13px] text-coral wrap-anywhere">{job.lastRun.failureSummary}</p>
+              : job.description && <p className="line-clamp-2 text-[13px] text-bone/85 wrap-anywhere">{job.description}</p>}
           </div>
           <div className="job-trigger min-w-0 wrap-anywhere">
             {job.watchCommand ? `Watch · ${describeSchedule(job.schedule)}` : job.feedback ? "Feedback" : job.schedule ? describeSchedule(job.schedule) : !job.webhookToken && "Manual"}
@@ -1068,7 +1071,7 @@ function JobList() {
               <button type="button" className="btn btn-ghost btn-sm" aria-expanded={aiPanelOpen}
                 onClick={() => setAiPanelOpen((open) => !open)}>
                 <Sparkles aria-hidden className="size-3.5" />
-                {aiPanelOpen ? "Hide AI organize" : aiChatId !== null ? "Resume AI organize" : "AI organize"}
+                {aiPanelOpen ? "Hide folder chat" : aiChatId !== null ? "Resume folder chat" : "Folder chat"}
               </button>
               {!selectedJobs.length && <>
                 <button type="button" className="btn btn-ghost btn-sm" onClick={() => startBatch("import")}><Upload aria-hidden className="size-3.5" />Import</button>

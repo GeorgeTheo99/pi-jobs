@@ -12,7 +12,7 @@ import { useSideChat } from "@/lib/useSideChat";
 import { CopyButton, Disclosure, ErrorNote, Skeleton, StatusPill } from "@/components/ui";
 import { agentLabel, api, isActive, type ChangedFile, type Job, type ReleasePreview, type Run } from "@/lib/api";
 import { dateTime, relativeTime, repoName, runDelaySummary, summarizePayload } from "@/lib/format";
-import { isPendingRelease, itemFields, itemTitle, toItem, type Item } from "@/lib/items";
+import { isPendingRelease, itemFields, itemTitle, latestProposal, toItem, type Item } from "@/lib/items";
 import { outcomeView } from "@/lib/outcomeProposal";
 import { splitReply } from "@/lib/report";
 import { useNow, usePoll, useRefreshOnChange } from "@/lib/usePoll";
@@ -197,6 +197,7 @@ function RunPage({ runId }: { runId: number }) {
     <article className="grid max-w-[880px] grid-cols-1 gap-6">
       <ItemHeader
         run={run}
+        reviewNav={showReviewSummary}
         openChat={panel.setChatId}
         item={item}
         job={job}
@@ -216,9 +217,9 @@ function RunPage({ runId }: { runId: number }) {
               <Terminal aria-hidden className="size-3.5" />
               Open in Pi
             </button>}
-            <Link to={showRelease ? "#release" : "#decision"} className="btn btn-ghost">
-              {showRelease ? "Jump to release" : waiting ? "Jump to decision" : "Latest activity"} ↓
-            </Link>
+            {!showReviewSummary && !withPi && !held && thread && <Link to="#decision" className="btn btn-ghost">
+              {waiting ? "Jump to decision" : "Latest activity"} ↓
+            </Link>}
             {!withPi && !inBatch && itemFinished && item.latestWork.mode !== "release" && item.state !== "merged" && item.state !== "released" && item.state !== "partial" && (
               <button
                 type="button"
@@ -431,7 +432,7 @@ function RunPage({ runId }: { runId: number }) {
                     onClick={() => void reverifyRelease(true)}
                   >
                     <CheckCircle2 aria-hidden className="size-3.5" />
-                    Mark released
+                    Mark released without verification
                   </button>
                 </>
               )}
@@ -440,7 +441,7 @@ function RunPage({ runId }: { runId: number }) {
           </div>
           {resolution && (
             <dl className="grid gap-x-3 gap-y-1.5 text-[13px] leading-relaxed sm:grid-cols-[auto_1fr]">
-              <dt className="text-fog">By itself</dt>
+              <dt className="text-fog">Automatic action</dt>
               <dd className="text-bone">
                 {resolution.automatic}
                 {resolution.retryRunId !== null && (
@@ -452,7 +453,7 @@ function RunPage({ runId }: { runId: number }) {
                   </>
                 )}
               </dd>
-              <dt className="text-fog">Next</dt>
+              <dt className="text-fog">Next step</dt>
               <dd className="text-bone">{resolution.next}</dd>
               {resolution.sameCause.length > 0 && (
                 <>
@@ -672,11 +673,13 @@ function RelatedOutcomes({ item }: { item: Item }) {
   </section>;
 }
 
-function ItemHeader({ run, item, job, actions, openChat }: {
+function ItemHeader({ run, item, job, actions, openChat, reviewNav }: {
+  reviewNav: boolean;
   run: Run; item: Item; job: Job | null; actions: ReactNode; openChat: (id: number) => void;
 }) {
   const { reference, kind } = itemFields(item.root);
   const submission = summarizePayload(item.root.payload).headline;
+  const proposal = item.state === "approval" && (!item.latestHandoff || item.latestHandoff.returnedAt) ? latestProposal(item) : null;
   const sourceChat = run.sourceChatId;
   return (
     <header className="grid min-w-0 gap-3">
@@ -700,9 +703,14 @@ function ItemHeader({ run, item, job, actions, openChat }: {
         <FlowLink run={run} />
         {sourceChat && <button type="button" onClick={() => openChat(sourceChat)} className="hover:text-bone">Started by chat #{sourceChat}</button>}
         <span>{run.mode === "command" ? "Command" : agentLabel(run.agent)}{job && ` · ${repoName(job.repoPath)}`}</span>
-        {run.status !== "awaiting_approval" && <Link to="#report" className="hover:text-bone">Report ↓</Link>}
-        <Link to="#log" className="hover:text-bone">Details &amp; log ↓</Link>
+        {!reviewNav && run.status !== "awaiting_approval" && <Link to="#report" className="hover:text-bone">Report ↓</Link>}
+        {!reviewNav && <Link to="#log" className="hover:text-bone">Details &amp; log ↓</Link>}
       </div>
+      {proposal?.status === "succeeded" && proposal.summaryHeadline && proposal.summaryHeadline !== submission && (
+        <p className="max-w-prose text-sm leading-relaxed wrap-anywhere">
+          <span className="font-semibold text-amber">Proposal: </span>{proposal.summaryHeadline.replace(/^(?:proposal|recommendation):\s+(?=\S)/i, "")}
+        </p>
+      )}
       <div className="flex flex-wrap gap-2">{actions}</div>
       <RelatedOutcomes item={item} />
     </header>

@@ -31,6 +31,15 @@ test("one session appears for a group and resume focuses the new window", async 
   expect(screen.getByText("Focus in tmux")).toBeTruthy();
 });
 
+test("show the item name and surviving ownership even after the window closes", async () => {
+  vi.spyOn(api, "chats").mockResolvedValue([]);
+  vi.spyOn(api, "handoffs").mockResolvedValue([handoff(4, { title: "Check duplicate receipts" })]);
+  render(<MemoryRouter><SessionsPage /></MemoryRouter>);
+  expect(await screen.findByText("Check duplicate receipts")).toBeTruthy();
+  expect(screen.getByText("1 item held by Pi", { exact: false })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Return item to Inbox" })).toBeTruthy();
+});
+
 test("only the current links can return, and the entire stale session cannot resume", async () => {
   vi.spyOn(api, "chats").mockResolvedValue([]);
   vi.spyOn(api, "handoffs").mockResolvedValue([handoff(5, { returnedAt: "later" }), handoff(4, { resumeBlocked: true })]);

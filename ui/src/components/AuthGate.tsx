@@ -58,11 +58,11 @@ function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
         </div>
         <div>
           <h1 className="text-[20px] font-bold tracking-[-0.02em]">Sign in</h1>
-          <p className="mt-1 text-[13px] text-fog">
-            Enter your password or an API token. Create one on the server with{" "}
-            <code className="font-mono text-bone">pi-jobs token create &lt;name&gt; [--set]</code>, or under Settings → API tokens on a device
-            that's already signed in.
-          </p>
+          <details className="mt-1 text-[13px] text-fog">
+            <summary className="cursor-pointer py-1 hover:text-bone">Where do I get a token?</summary>
+            <p>On a signed-in device, open Settings → API tokens. Or run
+              {" "}<code className="font-mono text-bone">pi-jobs token create &lt;name&gt; [--set]</code> on the server.</p>
+          </details>
         </div>
         <label className="grid gap-1.5">
           <span className="text-[13px] font-semibold">Password or API token</span>

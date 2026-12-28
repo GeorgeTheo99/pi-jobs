@@ -49,6 +49,20 @@ test("direct Factory links show the page title and keep the historical Finished 
   expect(button(/^Release/).getAttribute("aria-pressed")).toBe("true");
 });
 
+test("held work is discoverable without presenting an approval the owner cannot start", async () => {
+  const sample = [1, 2].map(id => ({
+    id, state: "approval", latestWorkId: id, runs: [{ id, jobId: 1, payload: JSON.stringify({ title: `Order ${id}` }) }],
+    latestHandoff: id === 2 ? { id: 3, returnedAt: null } : null,
+  })) as unknown as Awaited<ReturnType<typeof api.items>>;
+  show(data, sample);
+  await screen.findByText("Approve or dismiss");
+  expect(details().queryByText("Order 2")).toBeNull();
+  expect(button(/Waiting for you.*1/)).toBeTruthy();
+  click(/Held by Pi.*1/);
+  expect(details().getByText("Order 2")).toBeTruthy();
+  expect(details().queryByText("Approve or dismiss")).toBeNull();
+});
+
 test("one status per item; stages and repository filters scope the view and both Pi actions", async () => {
   const sample = [
     ["running", "change", 1], ["failed", "change", 1], ["failed", "release", 2],

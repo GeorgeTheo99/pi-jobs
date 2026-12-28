@@ -24,7 +24,10 @@ export function ReleasePill({ partial }: { partial: boolean }) {
 
 export function StatusPill({ run }: { run: Run }) {
   const { status } = run;
+  if (run.heldByPi) return <span className="pill pill-blue">Held by Pi</span>;
   if (isReleaseMode(run.mode) && status === "succeeded") return <ReleasePill partial={Boolean(run.stillToShip)} />;
+  if (run.mode === "propose" && status === "succeeded") return <span className="pill pill-amber">Proposal ready</span>;
+  if (run.mode === "ask" && status === "succeeded") return <span className="pill pill-muted">Answered</span>;
   const { label, className } = STATUS_STYLES[status];
   return (
     <span

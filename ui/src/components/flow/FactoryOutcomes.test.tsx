@@ -37,6 +37,18 @@ const click = (name: string) => fireEvent.click(button(name));
 const fill = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.resetAllMocks(); });
 
+test("approval and ownership are explicit before verifying linked work", async () => {
+  vi.mocked(api.outcomes).mockResolvedValue([{ ...outcome, items: [
+    { ...outcome.items[0]!, mode: "propose", needsApproval: true, status: "succeeded" },
+    { ...outcome.items[1]!, heldByPi: true },
+  ] }]);
+  render(view());
+  const proposal = await screen.findByText("Proposal ready · Needs approval");
+  expect(screen.getByText("Held by Pi")).toBeTruthy();
+  expect(screen.queryByText("Run succeeded")).toBeNull();
+  expect(proposal.compareDocumentPosition(button("Verify")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
 test("Inbox opens a draft once, without saving; search adds work and preserves missing selections", async () => {
   vi.mocked(api.outcomes).mockResolvedValue([]);
   vi.mocked(api.createOutcome).mockImplementation(async draft => {

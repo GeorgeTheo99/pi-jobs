@@ -172,7 +172,7 @@
     min-height: 38px;
     padding: 8px 11px;
     border-radius: 8px;
-    border: 1px solid color-mix(in oklch, var(--color-steel) 75%, transparent);
+    border: 1px solid color-mix(in oklch, var(--color-steel) 66%, var(--color-fog));
     background: var(--color-inkwell);
     color: var(--color-bone);
     font-size: 14px;
@@ -182,7 +182,7 @@
     color: var(--color-fog);
   }
   .field:hover {
-    border-color: var(--color-steel);
+    border-color: var(--color-fog);
   }
   .field:focus-visible {
     outline: 2px solid rgb(245 166 35 / 0.55);
@@ -768,10 +768,9 @@
     .btn-sm {
       min-height: 36px;
     }
-    .field {
-      min-height: 44px;
-      font-size: 16px;
-    }
+    /* Compact desktop utility classes must not shrink phone input targets or trigger zoom. */
+    .field { font-size: 16px !important; }
+    input.field, select.field { min-height: 44px !important; }
   }
 
   .log-view {

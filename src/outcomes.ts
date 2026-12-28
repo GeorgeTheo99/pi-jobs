@@ -37,11 +37,17 @@ function draft(store: Store, input: unknown, existing: number[] = []): OutcomeDr
 
 function describe(store: Store, row: Row, includeHistory: boolean): Outcome {
   const itemIds: number[] = JSON.parse(row.item_ids);
-  const last = store.db.prepare(`SELECT r.id, r.status, r.head_commit, r.check_status, r.closed_at, r.still_to_ship,
+  // A proposal has a higher ID than the work it precedes. Once that work starts,
+  // don't leave the older proposal looking like the most recent result.
+  const last = store.db.prepare(`SELECT r.id, r.status, r.mode, r.head_commit, r.check_status, r.closed_at, r.still_to_ship,
+    EXISTS(SELECT 1 FROM runs w WHERE w.item_id=r.item_id AND w.status='awaiting_approval') AS needs_approval,
+    (SELECT h.returned_at IS NULL FROM handoffs h WHERE h.item_id=r.item_id ORDER BY h.id DESC LIMIT 1) AS held,
     CASE WHEN json_valid(r.payload) THEN substr(coalesce(
       json_extract(r.payload,'$.title'), json_extract(r.payload,'$.subject'), json_extract(r.payload,'$.summary')),1,160) END AS title,
     substr(r.summary,1,512) AS summary, j.id AS job, j.name FROM runs r JOIN jobs j ON j.id=r.job_id
-    WHERE r.item_id=? ORDER BY r.id DESC LIMIT 1`);
+    WHERE r.item_id=? AND (r.mode <> 'propose' OR EXISTS (
+      SELECT 1 FROM runs target WHERE target.id=r.follow_up_of AND target.status='awaiting_approval'
+    )) ORDER BY r.id DESC LIMIT 1`);
   const observations: unknown[] = [row.id, row.version];
   const items = itemIds.map((itemId): OutcomeItem => {
     const batch = store.batchFor(itemId);
@@ -54,6 +60,10 @@ function describe(store: Store, row: Row, includeHistory: boolean): Outcome {
       headline: summaryHeadline(typeof original?.title === "string" && original.title.trim() ? original.title : original?.summary as string | null),
       runId: current ? Number(current.id) : null,
       status: current ? String(current.status) : null,
+      ...(current && {
+        mode: String(current.mode), needsApproval: !!current.needs_approval, heldByPi: !!current.held,
+        partial: current.mode === "release" && current.status === "succeeded" && !!current.still_to_ship,
+      }),
     };
   });
   const history: OutcomeEvent[] = includeHistory ? store.db.prepare(`SELECT status,note,at,snapshot FROM factory_outcome_events

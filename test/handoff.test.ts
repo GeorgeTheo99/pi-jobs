@@ -237,6 +237,20 @@ test("dedicated team topics focus or resume across service recreation, without s
   assert.equal(tmux.opened.length, 4);
 });
 
+test("Jobs, Activity and Sessions identify work held by Pi until explicitly returned", async t => {
+  const { job, store, call } = await managementApp(t);
+  const task = job("Backup");
+  const item = store.createRun(task.id, "watch", "command", JSON.stringify({ title: "Missing copy", body: "Other details" }), "awaiting_approval", "command");
+  const { json: link } = await call("POST", `/api/runs/${item.id}/handoff`, {});
+  assert.ok(link.id);
+  assert.equal((await call("GET", "/api/jobs")).json[0].lastRun.heldByPi, true);
+  assert.equal((await call("GET", "/api/runs")).json[0].heldByPi, true);
+  assert.equal((await call("GET", "/api/handoffs")).json[0].title, "Missing copy");
+  assert.equal((await call("POST", "/api/handoffs/return", { handoffIds: [link.id] })).status, 200);
+  assert.equal((await call("GET", "/api/runs")).json[0].heldByPi, undefined);
+  assert.equal(store.getRun(item.id)?.status, "awaiting_approval");
+});
+
 test("management previews and global sessions work before the first job", async (t) => {
   const { post, store, tmux, chats } = await managementApp(t);
   store.saveSettings({ ...store.getSettings(), publicUrl: "https://example.test/pi-jobs/" });

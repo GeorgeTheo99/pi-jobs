@@ -7,6 +7,7 @@ import { Feedback } from "./Feedback";
 import { CommandPalette } from "./CommandPalette";
 import { DockContext, useDockBeside, type Dock } from "@/lib/dock";
 import { usePoll, useRefreshOnChange } from "@/lib/usePoll";
+import { withPi } from "@/lib/inbox";
 import { MANAGER_SEEN } from "@/lib/useManager";
 
 const workspace = [
@@ -37,7 +38,7 @@ function useWaiting(showWork: boolean) {
   const { data, refresh, error } = usePoll(() => api.items(showWork ? {} : { waiting: true, limit: 200 }), 5000, [showWork]);
   useRefreshOnChange(refresh);
   const findings = usePoll(api.findings, 5000);
-  const count = (data?.filter(item => WAITING_STATES.includes(item.state)).length ?? 0) + (findings.data?.length ?? 0);
+  const count = (data?.filter(item => WAITING_STATES.includes(item.state) && !withPi(item)).length ?? 0) + (findings.data?.length ?? 0);
   useEffect(() => {
     document.title = count > 0 ? `(${count}) pi-jobs` : "pi-jobs";
   }, [count]);

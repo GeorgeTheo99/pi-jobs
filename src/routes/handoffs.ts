@@ -140,13 +140,17 @@ export function handoffRoutes(ctx: AppContext): Route[] {
         const limit = Math.min(Math.max(intParam(url, "limit") ?? 50, 1), 200);
         const records = store.listHandoffs({ jobId: intParam(url, "jobId"), itemId: intParam(url, "itemId"), limit });
         const views = await handoffs.enrich(records);
-        const lookup = store.db.prepare(`SELECT CASE
-          WHEN EXISTS (SELECT 1 FROM runs WHERE id = ? AND flow_snapshot IS NOT NULL) THEN 'run'
-          WHEN EXISTS (SELECT 1 FROM jobs WHERE id = ? AND flow IS NOT NULL) THEN 'job'
-          END AS target`);
+        // A session title must not expose an arbitrary payload or private report body.
+        const lookup = store.db.prepare(`SELECT j.name,
+          CASE WHEN json_valid(r.payload) THEN substr(coalesce(json_extract(r.payload,'$.title'),
+            json_extract(r.payload,'$.subject'),json_extract(r.payload,'$.summary')),1,120) END AS title,
+          CASE WHEN r.flow_snapshot IS NOT NULL THEN 'run' WHEN j.flow IS NOT NULL THEN 'job' END AS target
+          FROM jobs j LEFT JOIN runs r ON r.id = ? AND r.job_id = j.id WHERE j.id = ?`);
         return views.map((view) => {
-          const flow = view.jobId && lookup.get(view.runId, view.jobId)?.target;
-          return flow ? { ...view, flow } : view;
+          const row = view.jobId && lookup.get(view.runId, view.jobId);
+          if (!row) return view;
+          const title = typeof row.title === "string" && row.title.trim() ? row.title.trim().split("\n")[0] : row.name;
+          return { ...view, title, ...(row.target ? { flow: row.target } : {}) };
         });
       },
     ],

@@ -308,7 +308,7 @@ open the corresponding flow when available.
 **Factory** (`/factory`) opens on work waiting for you. Existing Factory bookmarks still work.
 The Inbox remains the queue for individual decisions. Factory groups work across jobs by
 what needs attention, starting with failed releases. The status lists don’t overlap:
-**Waiting for you**, **In progress**, **Partly released** and **Finished**. Use **By stage**
+**Waiting for you**, **Held by Pi**, **In progress**, **Partly released** and **Finished**. Use **By stage**
 to see work at a particular stage across statuses. On phones, use the work list selector.
 
 **Jobs & flows** finds jobs by name, ID or repository, including paused jobs and jobs
@@ -710,7 +710,7 @@ to `/api/handoffs/return` to return one or more items together.
 
 The **Inbox** tab (`/inbox`) groups runs into **items**: a run started by a trigger, with its retries, follow-ups
 and releases (a support report's triage, your questions about it, the run that implements it and
-its release are one item). **Waiting for you** holds failures (a release that didn't finish first),
+its release are one item). The Inbox badge counts owner decisions and open findings. Items held by Pi stay visible for return or resume, but don’t count as owner decisions. **Waiting for you** holds failures (a release that didn't finish first),
 runs to approve (**Start**, or **Select all** → **Actions** for bulk approval or dismissal), proposals that need your decision
 (**Implement it** opens the composer with that instruction filled in), and changes ready to review.
 Then **In progress**, **Pending releases** and **Recent** (released, merged, closed).
@@ -915,7 +915,7 @@ A missing alias gets a fresh lookup before the run fails, since Pi's launcher wo
 otherwise read an unknown alias as the start of the prompt. With stock Pi, which has no aliases,
 pi-jobs never asks it for models.
 
-Besides the three built-ins, **Add an agent** names another command line, such as Pi with options
+Besides the three built-ins, **Settings → Launcher commands → Add a launcher** names another command line, such as Pi with options
 of its own:
 
 | Name | Command |

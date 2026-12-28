@@ -76,16 +76,18 @@ export type RunView = Run & {
 
 /** Whether a persisted error string is only the generic exit-code placeholder, so an extracted cause is more informative. */
 const isGenericExitError = (error: string | null) =>
-  !error || /^The command exited with (?:code \d+|a signal)$/.test(error);
+  !error || /^(?:The command exited with (?:code \d+|a signal)|Command failed \(exit \d+\))$/.test(error);
+
+export function failureCause(run: Run): string | null {
+  if (run.status !== "failed" && run.status !== "timed_out") return null;
+  const reason = run.mode === "command"
+    ? run.error?.replace(/^The command exited with (?:code \d+|a signal):\s+(?=\S)/, "") ?? null
+    : run.error;
+  return isGenericExitError(reason) ? extractFailureReason(run.summary) ?? reason : reason;
+}
 
 export function runView(run: Run, merged: boolean, wait: Wait | null = null, live: LiveStatus | null = null): RunView {
-  const failed = run.status === "failed" || run.status === "timed_out";
-  const extracted = failed ? extractFailureReason(run.summary) : null;
-  const failureSummary = failed
-    ? isGenericExitError(run.error)
-      ? extracted ?? run.error
-      : run.error
-    : null;
+  const failureSummary = failureCause(run);
   const fixCommand = extractFixCommand(run.checkStatus === "failed" ? run.error : (run.summary ?? run.error), run.payload);
   const structuredVerdict = run.structuredResult?.verdict && run.structuredResult.verdict !== "answered" ? run.structuredResult.verdict : null;
   const rawHeadline = run.structuredResult?.headline ?? summaryHeadline(run.summary);

@@ -26,6 +26,7 @@ const PILL_CLASSES: Record<Exclude<ItemState, "released" | "partial">, string> =
 
 /** An item's state ("Ready to review", "Released"), with what its report concluded as a chip beside it. */
 export function ItemPill({ item, inTriage = false }: { item: Item; inTriage?: boolean }) {
+  if (item.state === "approval" && withPi(item) && !inTriage) return <HandoffChip handoff={item.latestHandoff} />;
   const failedRelease = item.state === "failed" && isReleaseMode(item.latestWork.mode);
   const proposing =
     item.state === "running" && item.runs.some((r) => r.mode === "propose" && (r.status === "queued" || r.status === "running"));
@@ -267,7 +268,7 @@ export function WaitingCard({ item, job, onChanged, selection, inTriage = false,
         <ItemPill item={item} inTriage={inTriage} />
         <FlowLink run={item.latestWork} />
         {kind && <span className="text-[13px] text-fog capitalize">{kind}</span>}
-        {item.state === "approval" && (
+        {!handedOff && item.state === "approval" && (
           <span className={`text-[13px] ${paused ? "text-amber" : "text-fog"}`}>
             {paused
               ? "Job is paused. Resume it to start."

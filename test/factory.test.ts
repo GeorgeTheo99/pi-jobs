@@ -66,6 +66,24 @@ async function fixture(t: TestContext) {
 }
 
 
+test("a successful proposal cannot stand in for work awaiting approval or the subsequent attempt", async t => {
+  const { store, request, to } = await fixture(t);
+  const work = store.createRun(to, "manual", "pi", null, "awaiting_approval");
+  const proposal = store.createProposal(work, "pi");
+  store.updateRun(proposal.id, { status: "succeeded" });
+  const draft = { goal: "Orders work", success: "Place an order", itemIds: [work.itemId] };
+  const outcome = await (await request("/outcomes", draft)).json() as Outcome;
+  assert.equal(outcome.items[0]?.mode, "propose");
+  assert.equal(outcome.items[0]?.needsApproval, true);
+  assert.match(managerInbox(store, null).brief, /Proposal ready · Needs approval/);
+  store.updateRun(work.id, { status: "failed" });
+  const after = await (await request("/outcomes/1")).json() as Outcome;
+  assert.notEqual(after.revision, outcome.revision);
+  assert.equal(after.items[0]?.runId, work.id);
+  assert.equal(after.items[0]?.status, "failed");
+  assert.equal(after.items[0]?.needsApproval, false);
+});
+
 test("only the owner can track outcomes; follow-ups invalidate decisions and success never verifies itself", async t => {
   const { store, request, to } = await fixture(t);
   const item = store.createRun(to, "manual", "pi", JSON.stringify({ title: "Missing invoices", body: "Private details" }), "awaiting_approval");

@@ -18,9 +18,9 @@ function describeEntry(entry: Entry, name: string) {
     const context = name !== title ? name : entry.state === "failed" ? failureText(entry) : entry.latest.summaryHeadline;
     return {
       title,
-      status: entry.state === "failed" && isReleaseMode(entry.latestWork.mode) ? "Release failed" : ITEM_STATE_LABELS[entry.state],
+      status: withPi(entry) ? "Held by Pi" : entry.state === "failed" && isReleaseMode(entry.latestWork.mode) ? "Release failed" : ITEM_STATE_LABELS[entry.state],
       label: `Select: ${title}`,
-      meta: withPi(entry) ? "Held by Pi" : [reference, context].filter(Boolean).join(" · ") || `#${entry.id}`,
+      meta: withPi(entry) ? [name !== title && name, entry.state === "failed" && "Failed"].filter(Boolean).join(" · ") : [reference, context].filter(Boolean).join(" · ") || `#${entry.id}`,
     };
   }
   const count = entry.items.length;

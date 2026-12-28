@@ -1,4 +1,4 @@
-import { ArrowLeft, Folder, FolderOpen, Lock, MessagesSquare, Plus, Square, Trash2 } from "lucide-react";
+import { ArrowLeft, Folder, FolderOpen, MessagesSquare, Plus, Square, Trash2 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { AgentSelect } from "@/components/AgentSelect";
@@ -157,32 +157,22 @@ export function ChatsPage() {
           : "Set up a job, change one, ask why a run failed, approve what's waiting…";
   const composerHint = hasFolders
     ? "The agent can edit files and run commands in the granted folder(s), and proposes pi-jobs changes as cards."
-    : "Read-only — the agent proposes changes as cards; choose a folder above to let it edit files directly.";
+    : "Review proposed changes before applying them. Folder access allows direct edits.";
 
   return (
     <>
-      <PageHeader title="Chat" meta="Ask about pi-jobs, or grant folder access to work directly in a repo." />
-      <div className="grid min-w-0 max-w-[880px] gap-8">
-        <div className="grid min-w-0 gap-3">
-          {settings && (
-            <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-[10px] border border-steel/30 bg-inkwell/40 px-3 py-2 text-[12.5px] text-fog">
-              <FolderOpen aria-hidden className="size-3.5 shrink-0 text-amber" />
-              {hasFolders ? (
-                <>
-                  Runs in
-                  <code className="min-w-0 break-all font-mono text-[12px] text-bone" title={allowedDirs[0]}>
-                    {allowedDirs[0]}
-                  </code>
-                </>
-              ) : (
-                <>
-                  With no folder chosen, the chat runs read-only in its own scratch folder
-                  <code className="min-w-0 break-all font-mono text-[12px] text-bone" title={`${settings.chatScratchDir}/chat-<id>`}>
-                    {settings.chatScratchDir}/chat-&lt;id&gt;
-                  </code>
-                </>
-              )}
-            </p>
+      <PageHeader title="New chat" />
+      <div className="grid min-w-0 max-w-[880px] grid-cols-1 gap-8">
+        <div className="grid min-w-0 grid-cols-1 gap-3">
+          {settings && (hasFolders ?
+            <p className="flex min-w-0 items-center gap-2 text-sm text-fog">
+              <FolderOpen aria-hidden className="size-4 shrink-0 text-amber" />
+              Working in <code className="break-all text-bone">{allowedDirs[0]}</code>
+            </p> :
+            <details className="text-sm text-fog">
+              <summary className="cursor-pointer py-1 hover:text-bone">Scratch folder</summary>
+              <code className="break-all">{settings.chatScratchDir}/chat-&lt;id&gt;</code>
+            </details>
           )}
           {(scopedToItem || (settings && (Object.keys(settings.agents).length > 1 || (piModels?.models.length ?? 0) > 0))) && (
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -190,11 +180,11 @@ export function ChatsPage() {
               {settings && (Object.keys(settings.agents).length > 1 || (piModels?.models.length ?? 0) > 0) && (
                 <div className="flex min-w-0 max-w-full items-start gap-2 text-[12.5px] text-fog">
                   <label htmlFor="new-chat-agent" className="pt-1.5">
-                    Agent
+                    Launcher
                   </label>
                   <AgentSelect
                     id="new-chat-agent"
-                    ariaLabel="Agent"
+                    ariaLabel="Launcher"
                     value={agent || null}
                     defaultLabel={`Default (${agentLabel(settings.defaultAgent)})`}
                     settings={settings}
@@ -249,7 +239,7 @@ export function ChatsPage() {
             }}
           />
         </div>
-        <section aria-label="Chats" className="grid gap-2">
+        <section aria-label="Chats" className="grid min-w-0 grid-cols-1 gap-2">
           <h2 className="section-label">Recent chats</h2>
           <ErrorNote error={error} />
           {!chats ? (
@@ -257,7 +247,7 @@ export function ChatsPage() {
           ) : chats.length === 0 ? (
             <p className="text-[14px] text-fog">No chats yet.</p>
           ) : (
-            <ul className="grid gap-2">
+            <ul className="grid min-w-0 grid-cols-1 gap-2">
               {chats.map((chat) => {
                 const pending = chat.lastTurn?.actions.filter((a) => a.status === "proposed").length ?? 0;
                 const dirs = chatDirs(chat);
@@ -265,7 +255,7 @@ export function ChatsPage() {
                   <li key={chat.id}>
                     <Link
                       to={`/chats/${chat.id}`}
-                      className="grid gap-1 rounded-[10px] border border-steel/30 bg-inkwell/40 px-4 py-3 transition-colors duration-150 hover:border-steel/60 hover:bg-inkwell/60"
+                      className="grid min-w-0 grid-cols-1 gap-1 rounded-[10px] border border-steel/30 bg-inkwell/40 px-4 py-3 transition-colors duration-150 hover:border-steel/60 hover:bg-inkwell/60"
                     >
                       <span className="flex items-center gap-2 text-[14px] font-semibold text-bone">
                         {dirs.length > 0 ? (
@@ -273,9 +263,9 @@ export function ChatsPage() {
                         ) : (
                           <MessagesSquare aria-hidden className="size-3.5 shrink-0 text-fog" />
                         )}
-                        <span className="truncate">{chat.title}</span>
+                        <span className="line-clamp-2 min-w-0 wrap-anywhere">{chat.title}</span>
                       </span>
-                      <span className="text-[12px] text-fog">
+                      <span className="text-[12px] text-fog wrap-anywhere">
                         {relativeTime(chat.updatedAt, now)}
                         {chat.busy && " · replying…"}
                         {pending > 0 && ` · ${pending} change${pending === 1 ? "" : "s"} to review`}
@@ -380,7 +370,7 @@ export function ChatPage() {
     ? "Continues this session directly in the granted folder(s) — the agent can edit files and run commands."
     : dirs.length > 0
       ? "The agent can edit files and run commands in the granted folder(s), and proposes pi-jobs changes as cards."
-      : "Read-only — the agent proposes changes as cards. Grant folder access above to let it edit files directly.";
+      : "Review proposed changes before applying them. Folder access allows direct edits.";
 
   return (
     <article className="grid max-w-[880px] gap-7">
@@ -408,10 +398,10 @@ export function ChatPage() {
                 </span>
               ))
             ) : (
-              <span className="chip max-w-full" title={`Runs read-only in ${chat.scratchDir}`}>
-                <Lock aria-hidden className="size-3 shrink-0 text-fog" />
-                Read-only ·<span className="truncate font-mono">{chat.scratchDir}</span>
-              </span>
+              <details className="min-w-0 max-w-full">
+                <summary className="cursor-pointer py-1 hover:text-bone">Read-only</summary>
+                <code className="break-all text-xs">{chat.scratchDir}</code>
+              </details>
             )}
             <span className="chip">{agentLabel(chat.agent)}</span>
           </div>

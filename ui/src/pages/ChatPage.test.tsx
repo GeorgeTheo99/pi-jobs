@@ -412,7 +412,7 @@ test("starts a run-scoped chat with folder access and two-word Pi Antigravity al
   const allowBtn = await screen.findByRole("button", { name: /Allow home-server/ });
   fireEvent.click(allowBtn);
 
-  const agentSelect = await screen.findByRole("combobox", { name: "Agent" });
+  const agentSelect = await screen.findByRole("combobox", { name: "Launcher" });
   expect(await screen.findByRole("option", { name: /Pi · agy neon/ })).toBeTruthy();
   fireEvent.change(agentSelect, { target: { value: "pi:agy neon" } });
 

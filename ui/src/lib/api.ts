@@ -89,6 +89,7 @@ export interface HandoffPromptPreview {
 
 /** A bespoke interactive Pi session launched in tmux from a pi-jobs item or job. */
 export interface HandoffRecord {
+  title?: string;
   profile?: SessionProfile;
   flow?: "job" | "run";
   resumeBlocked?: boolean;
@@ -278,6 +279,8 @@ export interface JobPreflightResult {
 }
 
 export interface Run {
+  /** Used on run lists when approval is suspended by an item handoff. */
+  heldByPi?: boolean;
   id: number;
   jobId: number;
   trigger: Trigger;

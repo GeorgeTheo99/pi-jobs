@@ -4,12 +4,12 @@ import { canClose, isPastFailure, type Item, type ItemState } from "./items";
 /** A job's failures waiting on the owner, from this many, show as one group instead of a card each. */
 export const GROUP_MIN = 3;
 
-/** Failures first (a half-done release most of all), then approvals, decisions and reviews; oldest first within each. */
+/** Owner decisions first, then held items. Failed releases lead within each group. */
 const ORDER: ItemState[] = ["failed", "approval", "decision", "review"];
 const rank = (item: Item) => (item.state === "failed" && isReleaseMode(item.latestWork.mode) ? -1 : ORDER.indexOf(item.state));
 
 export function sortWaiting(items: Item[]): Item[] {
-  return [...items].sort((a, b) => rank(a) - rank(b) || a.latest.id - b.latest.id);
+  return [...items].sort((a, b) => Number(withPi(a)) - Number(withPi(b)) || rank(a) - rank(b) || a.latest.id - b.latest.id);
 }
 
 /** Several items of one job shown as one entry. */
@@ -29,7 +29,7 @@ export const isGroup = <T extends ItemGroup | TriageGroup>(entry: Item | T): ent
 
 type HandedOffItem = Item & { latestHandoff: NonNullable<Item["latestHandoff"]> };
 
-export function withPi(item: Item): item is HandedOffItem {
+export function withPi<T extends Pick<Item, "latestHandoff">>(item: T): item is T & { latestHandoff: NonNullable<Item["latestHandoff"]> } {
   return Boolean(item.latestHandoff && !item.latestHandoff.returnedAt);
 }
 

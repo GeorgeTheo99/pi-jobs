@@ -129,11 +129,20 @@ function AgentRow({ profile, team, jobs, edit }: { profile: Profile; team: TeamV
     finally { setBusy(false); }
   }
   const links = config.jobs.filter(j => j.profile === profile.key);
+  const [expanded, setExpanded] = useState(false);
+  const lead = profile.remit.split(/\n|(?<=[.!?])\s/, 1)[0].slice(0, 180);
   return <li className="grid gap-3 py-5">
     <div className="flex items-center justify-between gap-3">
       <h2 className="min-w-0 font-semibold wrap-anywhere">{profile.name} <span className="ml-1 text-sm font-normal text-fog">{agentLabel(profile.launcher)}</span></h2>
       <button className="btn btn-ghost btn-sm" onClick={edit} aria-label={`Edit ${profile.name}`}>Edit</button>
     </div>
+    <p className="max-w-prose text-sm leading-relaxed whitespace-pre-wrap text-fog wrap-anywhere">
+      {expanded ? profile.remit : lead + (lead.length === 180 && profile.remit.length > 180 ? "…" : "")}
+      {lead !== profile.remit && <button type="button" className="ml-1 cursor-pointer font-medium text-bone underline underline-offset-4 hover:text-amber"
+        aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        {expanded ? "Show less" : "Read more"}
+      </button>}
+    </p>
     <form className="flex min-w-0 flex-wrap items-center gap-2" onSubmit={e => { e.preventDefault(); void open(); }}>
       {!!profile.products.length && <select className="field min-w-0 flex-[1_1_10rem]" aria-label={`Project for ${profile.name}`} value={product ?? ""} disabled={busy} onChange={e => { setProduct(e.target.value || null); setTopic(""); setNotice(null); setError(null); }}>
         <option value="">No project</option>
