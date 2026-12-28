@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.51.0",
+  "version": "0.52.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Create reusable agent profiles, assign them to existing jobs and open dedicated Pi conversations by product and topic. Preview team changes in Agents or the CLI. Existing jobs keep their settings until you opt in."
+    "releaseNotes": "Create agents, assign jobs and open Pi conversations without selecting a project. Choose project context only when needed. General and project topics stay separate, and existing configurations keep working."
   },
   "private": true,
   "license": "Apache-2.0",
