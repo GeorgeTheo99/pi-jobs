@@ -55,6 +55,25 @@ beforeEach(() => {
 
 afterEach(() => { setChatDraft("job-manager", ""); vi.restoreAllMocks(); });
 
+test("a held plan drafts an editable reply without authorizing work or replacing another answer", async () => {
+  render(<ManagerPage />);
+  const messages: ManagerFrame["messages"] = [{ id: 10, at: 100, role: "review", text: "**Split the routing fix?**",
+    suggestions: { planId: 42, choices: ["Fix routing separately", "Keep together"] } }];
+  await act(async () => frame({ messages }));
+  fireEvent.click(screen.getByRole("button", { name: "Fix routing separately" }));
+  const editor = screen.getByRole("textbox") as HTMLTextAreaElement;
+  expect(editor.value).toBe("For plan #42, my preference is: Fix routing separately");
+  expect(document.activeElement).toBe(editor);
+  expect(screen.queryByText("Keep together")).toBeNull();
+  expect(api.tellManager).not.toHaveBeenCalled();
+  fireEvent.change(editor, { target: { value: editor.value + " without new permissions" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  await waitFor(() => expect(api.tellManager).toHaveBeenCalledWith(expect.stringContaining("without new permissions"), undefined));
+  await act(async () => frame({ messages, live: { ...live, question: { id: "q", method: "confirm", title: "Start work?" } } }));
+  expect(screen.queryByText("Keep together")).toBeNull();
+  expect(api.answerManager).not.toHaveBeenCalled();
+});
+
 test("Factory reuses the conversation; only final assistant proposals open as drafts", async () => {
   vi.spyOn(api, "jobs").mockResolvedValue([{ id: 1, name: "Triage", repoPath: "/demo" }] as Awaited<ReturnType<typeof api.jobs>>);
   vi.spyOn(api, "factory").mockResolvedValue({ plans: [], evidence: [], truncated: false });

@@ -1,13 +1,22 @@
 import { useMemo } from "react";
-import { api, type Job } from "./api";
+import { api, type ItemData, type Job } from "./api";
 import { toItem, type Item } from "./items";
 import { usePoll, useRefreshOnChange } from "./usePoll";
 
 /** Polls items (newest first) and jobs. */
 export function useItems(interval = 4000, jobId?: number) {
   const runs = usePoll(() => api.items({ jobId }), interval, [jobId]);
-  const jobs = usePoll(api.jobs, 15_000);
   useRefreshOnChange(runs.refresh);
+  return useItemRows(runs);
+}
+
+/** Inbox shares its item request with the navigation count. */
+export function useItemRows(runs: {
+  data: ItemData[] | null;
+  error: Error | null;
+  refresh: () => Promise<ItemData[] | null>;
+}) {
+  const jobs = usePoll(api.jobs, 15_000);
   useRefreshOnChange(jobs.refresh);
   const items = useMemo<Item[] | null>(() => (runs.data ? runs.data.map(toItem) : null), [runs.data]);
   const jobsById = useMemo(() => new Map<number, Job>(jobs.data?.map((job) => [job.id, job])), [jobs.data]);

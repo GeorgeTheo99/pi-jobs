@@ -35,6 +35,9 @@ test("Factory Manager leads with context but only interactive turns offer decisi
   assert.match(interactive, /Only the owner's reply authorizes work/);
   assert.match(heartbeat, /No tools or actions.*NO_UPDATE/);
   assert.match(heartbeat, /Link the relevant phrase naturally/);
+  assert.match(heartbeat, /ask the actual question first/);
+  assert.match(interactive, /Take the next permitted step/);
+  assert.match(interactive, /direction, not approval/);
   assert.doesNotMatch(heartbeat, /relevant IDs at the end|I'd check which/);
   assert.doesNotMatch(heartbeat, /ask_user|Owner message:|pi-jobs-flow/);
 });
@@ -121,7 +124,8 @@ test("autonomous checks investigate, report across restarts and fail closed on m
     advance(5);
     await next.check();
     assert.equal(next.state().autonomous, true);
-    assert.ok(next.history().messages.some(m => m.text.includes("Preserve local links")));
+    // A ready diagnosis is not the owner's decision. Wait for the independent review.
+    assert.ok(!next.history().messages.some(m => m.text.includes("Preserve local links")));
     const proposal = store.itemRuns(waiting.id).at(-1)!;
     assert.equal(proposal.mode, "propose");
     assert.equal((await waitForFinish(runner, proposal.id)).status, "succeeded");
@@ -129,6 +133,7 @@ test("autonomous checks investigate, report across restarts and fail closed on m
     advance(5);
     await next.check();
     await until(next);
+    assert.match(next.history().messages.at(-1)!.text, /clearer plan.*\?/);
     assert.equal(store.getRun(waiting.id)?.status, "awaiting_approval");
     assert.equal(store.getRun(failure.id)?.status, "failed");
     assert.equal(store.itemRuns(waiting.id).length, 2);
@@ -136,6 +141,68 @@ test("autonomous checks investigate, report across restarts and fail closed on m
     assert.equal(store.itemRuns(skip.id).length, 1);
     next.setHeartbeat(false);
     assert.equal(next.state().autonomous, false);
+  } finally { await next.shutdown(); }
+});
+
+test("an investigating agent's open choice reaches the owner without starting the plan", async t => {
+  const { manager, store, jobInput, runner, advance } = fixture(t);
+  const settings = store.getSettings();
+  settings.agents.claude!.command = `${process.execPath} ${FAKE_AGENT} recommend {prompt}`;
+  store.saveSettings(settings);
+  const job = store.createJob(jobInput({ approveRuns: true, agent: "claude" }), null);
+  const work = store.createRun(job.id, "webhook", "claude", null, "awaiting_approval");
+  manager.setHeartbeat(true);
+  await until(manager);
+  manager.setAutonomous(true);
+  await manager.check();
+  const proposal = store.itemRuns(work.id).at(-1)!;
+  await waitForFinish(runner, proposal.id);
+  const choices = ["Keep local copies", "Use remote files"];
+  store.updateRun(proposal.id, { structuredResult: { plan: "decision", headline: "Keep a local copy?",
+    summary: "I recommend it for offline access.", choices } });
+  advance(5);
+  await manager.check();
+  await until(manager);
+  const question = manager.history().messages.find(m => m.suggestions?.planId === proposal.id)!;
+  assert.match(question.text, /^\*\*Keep a local copy\?\*\*\s+I recommend it for offline access\./);
+  assert.deepEqual(question.suggestions?.choices, choices);
+  assert.equal(store.getRun(work.id)?.status, "awaiting_approval");
+});
+
+test("a hold asks for direction with draft replies, not authorization, even across a restart", async t => {
+  const { manager, store, jobInput, options, advance } = fixture(t);
+  const job = store.createJob(jobInput({ approveRuns: true, agent: "claude" }), null);
+  const work = store.createRun(job.id, "webhook", "claude", null, "awaiting_approval");
+  const proposal = store.createProposal(work, "claude");
+  store.updateRun(proposal.id, { status: "succeeded", structuredResult: { plan: "ready" }, summary: "Fix routing and grant access" });
+  manager.setHeartbeat(true);
+  await until(manager);
+  manager.setAutonomous(true);
+  const plan = candidate(store, work.id, 1);
+  assert.ok(plan?.decision);
+  const hold = { run: work.id, action: "hold", reason: "Split them so the fix doesn't expand access.",
+    question: "Should we fix routing separately from permissions?", choices: ["Split the fix", "Keep them together"] };
+  for (const bad of [{ action: "implement" }, { question: "I recommend splitting" }, { choices: ["Yes", "Yes"] }]) {
+    const parsed = readDecision(JSON.stringify({ ...hold, ...bad }), plan);
+    assert.ok(!parsed.proceed);
+    assert.match(parsed.question, /clearer plan.*\?$/);
+  }
+  options.env.FIXTURE_REVIEW = JSON.stringify(hold);
+  await manager.check();
+  await until(manager);
+  const message = manager.history().messages.at(-1)!;
+  assert.ok(message.text.startsWith(`**${hold.question}**`));
+  assert.ok(message.text.includes(hold.reason));
+  assert.deepEqual(message.suggestions, { planId: proposal.id, choices: hold.choices });
+  assert.deepEqual(manager.since(message.id - 1), [message]);
+  await manager.shutdown();
+  const next = new JobManager(options);
+  try {
+    advance(5);
+    await next.check();
+    await until(next);
+    assert.deepEqual(next.history().messages.filter(m => m.suggestions), [message]);
+    assert.equal(store.getRun(work.id)?.status, "awaiting_approval");
   } finally { await next.shutdown(); }
 });
 

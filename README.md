@@ -592,6 +592,9 @@ autonomy off. Stop already running work from its run page.
   ready plan, a separate tool-free Pi turn reviews that item. The server rechecks the job,
   discussion and grant before starting implementation or recovery. No decision from a
   general Inbox review, peer message or chat can be used here.
+- When a plan needs your judgement, the Chief of Staff asks a question in the conversation.
+  Pick a direction to draft a reply, edit it and send it, or write your own. These shortcuts
+  do not approve a plan, answer a confirmation or start work.
 - The normal queue, worktree, setup, check, retry and branch push settings apply. **Only you
   can release items started by the Chief of Staff**, even when automatic release is on.
   The home conversation records starts, holds and results. Repeated failures without

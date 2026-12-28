@@ -26,6 +26,11 @@ function plain(text: string) {
   return text.replace(/[\\[\]*_`<>]/g, "\\$&");
 }
 
+function messageFromRow(row: Record<string, unknown>): ManagerMessage {
+  const { suggestions, ...message } = row;
+  return { ...message, ...(suggestions ? { suggestions: JSON.parse(String(suggestions)) } : {}) } as ManagerMessage;
+}
+
 interface Saved extends Omit<ManagerState, "defaultAgent" | "live"> {
   sessionId: string;
   snapshot: Record<string, string> | null;
@@ -88,8 +93,9 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
     this.#store.db.prepare("INSERT OR REPLACE INTO settings(key, value) VALUES ('jobManager', ?)").run(JSON.stringify(this.#saved));
   }
 
-  #append(role: ManagerMessage["role"], text: string) {
-    this.#store.db.prepare("INSERT INTO manager_messages(role, text, at) VALUES (?, ?, ?)").run(role, text, this.#now());
+  #append(role: ManagerMessage["role"], text: string, suggestions?: ManagerMessage["suggestions"]) {
+    this.#store.db.prepare("INSERT INTO manager_messages(role, text, at, suggestions) VALUES (?, ?, ?, ?)")
+      .run(role, text, this.#now(), suggestions ? JSON.stringify(suggestions) : null);
   }
 
   state(): ManagerState {
@@ -100,11 +106,11 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
 
   history(before = Number.MAX_SAFE_INTEGER): ManagerHistory {
     const rows = this.#store.db.prepare("SELECT * FROM manager_messages WHERE id < ? ORDER BY id DESC LIMIT ?").all(before, MANAGER_PAGE + 1);
-    return { messages: rows.slice(0, MANAGER_PAGE).reverse() as unknown as ManagerMessage[], hasEarlier: rows.length > MANAGER_PAGE };
+    return { messages: rows.slice(0, MANAGER_PAGE).reverse().map(messageFromRow), hasEarlier: rows.length > MANAGER_PAGE };
   }
 
   since(id: number): ManagerMessage[] {
-    return this.#store.db.prepare("SELECT * FROM manager_messages WHERE id > ? ORDER BY id LIMIT ?").all(id, MANAGER_PAGE) as unknown as ManagerMessage[];
+    return this.#store.db.prepare("SELECT * FROM manager_messages WHERE id > ? ORDER BY id LIMIT ?").all(id, MANAGER_PAGE).map(messageFromRow);
   }
 
   attention() {
@@ -183,8 +189,24 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
       for (const run of this.#store.itemRuns(first.itemId)) if (run.retryOf === result.id) result = run;
       if (["queued", "running"].includes(result.status)) return true;
       const title = sanitizeText(this.#store.getJob(result.jobId)?.name, 80);
+      // A ready proposal/diagnosis is an intermediate step. Let the actual decision
+      // speak for it, unless coordination has stopped or the plan is ineligible.
+      if (state.autonomous && result.structuredResult?.plan === "ready" && ["propose", "ask"].includes(result.mode)) {
+        const work = this.#store.itemRuns(result.itemId).findLast(run => run.mode === "change");
+        const task = work && candidate(this.#store, work.id, state.generation!);
+        if (task?.decision && task.last.id === result.id) return false;
+      }
       const detail = sanitizeText(result.structuredResult?.headline ?? result.error ?? result.summary, 320);
       const link = `[${plain(title) || "View details"}](/runs/${result.id})`;
+      if (result.status === "succeeded" && result.structuredResult?.plan === "decision") {
+        const choices = [...new Set((result.structuredResult.choices ?? []).map(s => sanitizeText(s, 100)).filter(Boolean))];
+        const question = detail.endsWith("?") ? plain(detail) : `Which approach should we take for ${plain(title)}?`;
+        const reason = detail.endsWith("?") ? sanitizeText(result.structuredResult.summary, 320) : detail;
+        const context = reason && reason !== question ? `${plain(reason)} ` : "";
+        this.#append("review", `**${question}**\n\n${context}[View plan](/runs/${result.id})`,
+          choices.length ? { planId: result.id, choices } : undefined);
+        return false;
+      }
       const sentence = result.status === "failed" ? `${link} ran into a problem.`
         : result.status === "timed_out" ? `${link} ran out of time.`
         : result.status === "canceled" ? `${link} was canceled.`
@@ -223,7 +245,9 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
         "Chief of Staff investigation. Diagnose the failure and check for partial effects. Recommend the smallest safe fix and how to verify it. Do not retry or change anything.", "ask");
       if (!next) continue;
       this.#store.updateRun(next.id, { requestedBy: "Chief of Staff" });
-      this.#queued(next.id, task.job.name, proposal ? "I’ve asked for a plan before we make any changes." : "I’ve asked the team to find out what went wrong before we try again.");
+      // Track routine requests without interrupting the owner to narrate them.
+      (state.pending ??= []).push(next.id);
+      this.#save();
       return;
     }
     return ready;
@@ -235,10 +259,13 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
     if (!state.autonomous || !runner || runner.drained || this.#closing || this.#active) return;
     const current = candidate(this.#store, plan.work.id, state.generation!);
     if (current?.revision !== plan.revision) return;
-    const { proceed, reason } = readDecision(text, plan);
-    if (!proceed) {
+    const decision = readDecision(text, plan);
+    const { reason } = decision;
+    if (!decision.proceed) {
       (state.held ??= []).push(plan.last.id);
-      this.#append("review", `${plain(reason)}\n\n[Review the plan for ${plain(sanitizeText(plan.job.name))}](/runs/${plan.last.id})`);
+      const link = `[View plan](/runs/${plan.last.id})`;
+      this.#append("review", `**${plain(decision.question)}**\n\n${plain(reason)} ${link}`,
+        { planId: plan.last.id, choices: decision.choices });
       return;
     }
     const next = plan.kind === "implement"

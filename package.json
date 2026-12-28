@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.56.0",
+  "version": "0.56.1",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Read agent messages together on the Chief of Staff page. Discuss a message there or reply directly, and keep read status across devices. Check-ins now focus on what changed and what needs your judgement."
+    "releaseNotes": "Chief of Staff asks a direct question when a plan needs your judgement. Pick a suggested reply to edit before sending. The Inbox count stays steady while the queue loads."
   },
   "private": true,
   "license": "Apache-2.0",

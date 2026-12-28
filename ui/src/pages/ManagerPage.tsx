@@ -21,8 +21,10 @@ import { getChatDraft, setChatDraft } from "@/lib/chatState";
 import { dateTime } from "@/lib/format";
 import { useManager } from "@/lib/useManager";
 
-const Message = memo(function Message({ message, name, profile }: { message: ManagerMessage; name: string; profile: boolean }) {
-  const { role, text, at } = message;
+const Message = memo(function Message({ message, name, profile, onDraft }: {
+  message: ManagerMessage; name: string; profile: boolean; onDraft?: (value: string) => void;
+}) {
+  const { role, text, at, suggestions } = message;
   const iso = new Date(at).toISOString();
   const owner = role === "user";
   const sender = owner ? "You" : name;
@@ -44,6 +46,12 @@ const Message = memo(function Message({ message, name, profile }: { message: Man
       {role === "report" ? <Report text={text} /> : owner || role === "notification" ? <p className="text-[15px] leading-relaxed whitespace-pre-wrap wrap-anywhere">{text}</p>
         : recorded ? <><p className="mb-2 font-semibold">{recorded.title}</p><DecisionBody title={recorded.title} message={recorded.body} /></>
         : <Markdown text={outcome?.message ?? proposal?.message ?? text} />}
+      {suggestions && onDraft && <div role="group" aria-label="Draft a reply" className="mt-3 flex flex-wrap gap-2">
+        {suggestions.choices.map(choice => (
+          <button type="button" key={choice} className="btn btn-ghost min-h-11 max-w-full whitespace-normal wrap-anywhere"
+            onClick={() => onDraft(`For plan #${suggestions.planId}, my preference is: ${choice}`)}>{choice}</button>
+        ))}
+      </div>}
       {outcome && <div className="mt-4 space-y-2 rounded-lg border border-steel/60 bg-inkwell p-4 text-sm wrap-anywhere">
         <p className="font-semibold">{outcome.draft.goal}</p>
         <p className="whitespace-pre-wrap">{outcome.draft.success}</p>
@@ -291,7 +299,9 @@ function Conversation({ profileKey }: { profileKey?: string }) {
             beforeLoad.current = previous;
           })}>Earlier messages</button>}
           <div role="log" aria-label="Messages" aria-live="polite" className="space-y-6">
-            {data.messages.map(message => <Message key={message.id} message={message} name={name} profile={!!profile} />)}
+            {data.messages.map(message => <Message key={message.id} message={message} name={name} profile={!!profile}
+              onDraft={message.suggestions && !profileKey && !quote && !draft && !question && !working && !disabled
+                ? value => { updateDraft(value); editor.current?.focus(); } : undefined} />)}
           </div>
           {live?.text && <Markdown text={profile ? live.text : live.text.split(/```pi-jobs-(?:flow|outcome)/)[0]} className="max-w-[72ch]" />}
           {question ? <Question key={replyId} question={question} onAnswer={answer} busy={disabled} /> : live && !live.review && (

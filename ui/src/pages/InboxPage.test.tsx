@@ -65,6 +65,7 @@ function serve(wide: boolean, stored: Record<string, string> = {}) {
       item(8, "decision", { jobId: 2, mode: "change", status: "succeeded", error: null, summaryHeadline: "Adopt the new model?" }),
     ],
     findings: [] as Finding[],
+    delayItems: null as Promise<void> | null,
     posts: [] as { path: string; body: Record<string, unknown> }[],
     storage: new Map(Object.entries(stored)),
     latestChat: null as Record<string, unknown> | null,
@@ -97,7 +98,10 @@ function serve(wide: boolean, stored: Record<string, string> = {}) {
         state.findings = [];
         return json({ ok: true });
       }
-      if (pathname === "/api/items") return json(searchParams.get("waiting") ? state.items.filter((i) => i.state !== "closed") : state.items);
+      if (pathname === "/api/items") {
+        if (!searchParams.get("waiting") && state.delayItems) await state.delayItems;
+        return json(searchParams.get("waiting") ? state.items.filter((i) => i.state !== "closed") : state.items);
+      }
       if (/^\/api\/runs\/\d+$/.test(pathname)) {
         const id = Number(pathname.split("/")[3]);
         const report = state.items.flatMap((i) => i.runs).find((r) => r.id === id);
@@ -180,10 +184,10 @@ function serve(wide: boolean, stored: Record<string, string> = {}) {
 
 const renderInbox = () =>
   render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={["/inbox"]}>
       <Routes>
         <Route element={<Layout />}>
-          <Route path="/" element={<InboxPage />} />
+          <Route path="/inbox" element={<InboxPage />} />
         </Route>
       </Routes>
     </MemoryRouter>,
@@ -192,6 +196,28 @@ const renderInbox = () =>
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+test("opening Inbox never replaces the total with just the findings while rows load", async () => {
+  const server = serve(false);
+  server.findings = [{
+    id: 3, jobId: 1, key: "sync:menu", title: "Menu did not open", detail: "Timed out", status: "open",
+    firstRunId: 7, lastRunId: 9, count: 2, itemId: null, reason: "", evidence: [],
+  }];
+  let finish!: () => void;
+  server.delayItems = new Promise<void>(resolve => { finish = resolve; });
+  const router = createMemoryRouter([{ element: <Layout />, children: [
+    { path: "/jobs", element: <div>Jobs list</div> }, { path: "/inbox", element: <InboxPage /> },
+  ] }], { initialEntries: ["/jobs"] });
+  render(<RouterProvider router={router} />);
+  await waitFor(() => expect(document.title).toBe("(5) pi-jobs"));
+  await act(async () => { await router.navigate("/inbox"); });
+  expect(document.title).toBe("(5) pi-jobs");
+  expect(screen.getAllByRole("link", { name: /Inbox.*5/ }).length).toBeGreaterThan(0);
+  expect(screen.queryByRole("heading", { name: /Waiting for you/ })).toBeNull();
+  await act(async () => finish());
+  expect(await screen.findByRole("heading", { name: /Waiting for you.*5/ })).toBeTruthy();
+  expect(document.title).toBe("(5) pi-jobs");
 });
 
 test("findings wait independently of items and open a job chat without sending or starting work", async () => {

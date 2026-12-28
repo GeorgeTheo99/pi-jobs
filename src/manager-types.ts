@@ -4,6 +4,8 @@ export interface ManagerMessage {
   role: "user" | "assistant" | "review" | "notice" | "notification" | "report" | "decision";
   text: string;
   at: number;
+  /** Optional draft replies to a held plan. Never answers a live tool dialog. */
+  suggestions?: { planId: number; choices: string[] };
 }
 
 export interface ManagerQuestion {

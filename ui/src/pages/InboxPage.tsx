@@ -17,7 +17,7 @@ import { relativeTime, repoName } from "@/lib/format";
 import { foldPastFailures, itemsOfRuns, sortWaiting, suggestedQuestions, withPi } from "@/lib/inbox";
 import { WAITING_STATES, canClose, isPendingRelease, itemRun, type Item, type ItemState } from "@/lib/items";
 import { useInboxChat } from "@/lib/useInboxChat";
-import { useItems } from "@/lib/useItems";
+import { useItemRows } from "@/lib/useItems";
 import { useNow, usePoll } from "@/lib/usePoll";
 
 const RECENT_LIMIT = 20;
@@ -33,8 +33,8 @@ const normalizeBaseBranch = (baseRef: string | undefined) =>
 
 export function InboxPage() {
   const navigate = useNavigate();
-  const { items, jobs, jobList, error, refresh } = useItems();
   const findings = useOutletContext<InboxContext>();
+  const { items, jobs, jobList, error, refresh } = useItemRows(findings.work!);
   const actionable = findings.data ?? [];
   const [investigation, setInvestigation] = useState<{ finding: Finding; chatId: number | null } | null>(null);
   const closeInvestigation = useCallback(() => setInvestigation(null), []);
@@ -101,7 +101,7 @@ export function InboxPage() {
   const waitingCount = waiting.length + actionable.length;
   const heldCount = waiting.filter(withPi).length;
   const ownerCount = waitingCount - heldCount;
-  const loading = items === null || (findings.data === null && !findings.error);
+  const loading = (items === null && !error) || (findings.data === null && !findings.error);
   const approvals = waiting.filter((item) => item.state === "approval");
   const startable = approvals.filter((item) => !withPi(item) && jobs.get(item.root.jobId)?.enabled !== false);
   const selected = useMemo(() => new Set(waiting.filter((item) => ticked.has(item.id)).map((item) => item.id)), [waiting, ticked]);
@@ -418,10 +418,10 @@ export function InboxPage() {
             </Link>
           </p>
         )}
-        {loading && !waitingCount ? (
+        {loading ? (
           <Skeleton rows={4} />
         ) : !items?.length && !actionable.length ? (
-          !findings.error && <Empty />
+          !error && !findings.error && <Empty />
         ) : (
           <>
             {waitingCount > 0 ? (

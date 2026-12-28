@@ -48,15 +48,19 @@ function Signal({ notice }: { notice: ReturnType<typeof signal> }) {
 
 /** Count findings separately: they can outlive every waiting run. Share one poll with the Inbox. */
 function useWaiting(showWork: boolean) {
-  // Agents and the wide Manager view also use recent work, including runs still in progress.
-  const { data, refresh, error } = usePoll(() => api.items(showWork ? {} : { waiting: true, limit: 200 }), 5000, [showWork]);
+  // Both queries include every waiting item. Retain just the total while a
+  // route change reloads the rows; findings alone aren't the Inbox count.
+  const [waiting, setWaiting] = useState<number | null>(null);
+  const { data, refresh, error } = usePoll(() => api.items(showWork ? {} : { waiting: true }), 5000, [showWork], {
+    onData: rows => setWaiting(rows.filter(item => WAITING_STATES.includes(item.state) && !withPi(item)).length),
+  });
   useRefreshOnChange(refresh);
   const findings = usePoll(api.findings, 5000);
-  const count = (data?.filter(item => WAITING_STATES.includes(item.state) && !withPi(item)).length ?? 0) + (findings.data?.length ?? 0);
+  const count = waiting !== null && findings.data ? waiting + findings.data.length : 0;
   useEffect(() => {
     document.title = count > 0 ? `(${count}) pi-jobs` : "pi-jobs";
   }, [count]);
-  return { count, findings: { ...findings, work: showWork ? { data, error } : null } };
+  return { count, findings: { ...findings, work: showWork ? { data, refresh, error } : null } };
 }
 
 export type InboxContext = ReturnType<typeof useWaiting>["findings"] & {
@@ -80,7 +84,7 @@ export function Layout() {
   const conversation = home || !!profileKey;
   const beside = useDockBeside();
   const team = !!useMatch(agents.to);
-  const { count: waiting, findings } = useWaiting(team || (home && beside));
+  const { count: waiting, findings } = useWaiting(!!useMatch("/inbox") || team || (home && beside));
   const current = pathname.split("/")[1];
   const section = profileKey ? agents.to : current === "chats" ? "/sessions" : "/" + current;
   const menu = useRef<HTMLDivElement>(null);
