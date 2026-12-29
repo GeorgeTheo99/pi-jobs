@@ -144,6 +144,14 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
       defaultAgent: resolveHandoffAgent(this.#store.getSettings(), null) };
   }
 
+  assignment(id: number) {
+    const assignment = this.assignments.list(0, id).find(a => a.id === id);
+    if (!assignment) throw new HttpError(404, "Assignment not found.");
+    const messages = this.#store.db.prepare("SELECT * FROM manager_messages WHERE assignment_id=? ORDER BY id")
+      .all(id).map(messageFromRow);
+    return { assignment, messages };
+  }
+
   history(before = Number.MAX_SAFE_INTEGER): ManagerHistory {
     const rows = this.#store.db.prepare("SELECT * FROM manager_messages WHERE id < ? ORDER BY id DESC LIMIT ?").all(before, MANAGER_PAGE + 1);
     return { messages: rows.slice(0, MANAGER_PAGE).reverse().map(messageFromRow), hasEarlier: rows.length > MANAGER_PAGE };
@@ -156,7 +164,8 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
   attention() {
     const row = this.#store.db.prepare("SELECT max(id) AS latest FROM manager_messages").get();
     const { name, heartbeat, autonomous, lastCheck, fixReleaseJobs } = this.state();
-    return { name, heartbeat, autonomous, lastCheck, ...(fixReleaseJobs && { fixReleaseJobs }), busy: !!this.#active || !!this.#review || this.assignments.busy,
+    const decisions = this.assignments.list(0).filter(a => a.decision || a.live?.question).map(({ id, title }) => ({ id, title }));
+    return { name, heartbeat, autonomous, lastCheck, decisions, ...(fixReleaseJobs && { fixReleaseJobs }), busy: !!this.#active || !!this.#review || this.assignments.busy,
       latest: Number(row?.latest ?? 0), waiting: !!this.#active?.live.question || this.assignments.waiting };
   }
 

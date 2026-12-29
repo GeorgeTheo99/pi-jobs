@@ -399,6 +399,12 @@ test("a durable owner decision survives restart, refuses changed tasks and can o
   assert.equal((await decide(2, current.revision)).status, 409);
   assert.equal(store.listRuns().length, 1);
   assert.equal(manager.assignments.list().at(-1)?.runId, store.listRuns()[0]!.id);
+  const thread = await (await request("/assignments/2")).json() as ReturnType<JobManager["assignment"]>;
+  assert.equal(thread.assignment.success, "Receipt matches the total");
+  assert.equal(thread.assignment.latestRun?.status, "queued");
+  assert.equal(thread.assignment.itemId, store.listRuns()[0]!.itemId);
+  assert.ok(thread.messages.every(m => m.assignmentId === 2));
+  assert.equal((await request("/assignments/999")).status, 404);
 });
 
 test("Main Chat accepts independent owner messages during decisions without steering, replay or credential sharing", async t => {

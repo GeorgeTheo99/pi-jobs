@@ -58,6 +58,9 @@ function serve(initial = "/inbox", channels = sampleChannels) {
     <Route element={<Layout />}>
       <Route path="/" element={<p>Home conversation</p>} />
       <Route path="/inbox" element={<p>Queue</p>} />
+      <Route path="/work" element={<p>Work view</p>} />
+      <Route path="/runs/:id" element={<p>Run view</p>} />
+      <Route path="/projects" element={<p>Project list</p>} />
       <Route path="/team" element={<TeamPage />} />
       <Route path="/channels/:profileKey" element={<ManagerPage />} />
     </Route>
@@ -79,7 +82,7 @@ test("wide and phone navigation summarize agent messages; names open separate co
   setChatDraft("job-manager", "Manager draft");
   await screen.findAllByRole("link", { name: /Avery.*needs an answer/ });
   const nav = await screen.findAllByRole("link", { name: "Agents" });
-  expect(nav.map(link => link.getAttribute("href"))).toEqual(["/team"]);
+  expect(nav.map(link => link.getAttribute("href"))).toEqual(["/team", "/team"]);
   expect(screen.getAllByRole("link", { name: /Avery.*needs an answer/ }).map(link => link.getAttribute("href"))).toEqual(["/", "/"]);
   expect(screen.queryByRole("link", { name: /Ellis|Sasha|Editorial review/ })).toBeNull();
   fireEvent.click(nav[0]);
@@ -112,6 +115,32 @@ test("wide and phone navigation summarize agent messages; names open separate co
   expect(screen.getByDisplayValue("Only for Ellis")).toBeTruthy();
   expect(getChatDraft("job-manager")).toBe("Manager draft");
   expect(server.posts).toEqual([]);
+});
+
+test("the rail and phone bar share six destinations and keep Work selected on a run", async () => {
+  serve("/runs/18", []);
+  await screen.findAllByRole("link", { name: /Avery/ });
+  const navs = screen.getAllByRole("navigation", { name: "Main" });
+  expect(navs).toHaveLength(2);
+  for (const nav of navs) {
+    const links = within(nav).getAllByRole("link");
+    expect(links.slice(0, 6).map(link => link.getAttribute("href"))).toEqual(["/", "/work", "/inbox", "/projects", "/jobs", "/team"]);
+    expect(within(nav).getByRole("link", { name: "Work", current: "page" })).toBeTruthy();
+    expect(within(nav).getByRole("link", { name: "Tasks" })).toBeTruthy();
+    expect(within(nav).queryByRole("link", { name: /Sessions|History|Outcomes|Factory/ })).toBeNull();
+  }
+  expect(screen.getByRole("button", { name: "More" }).getAttribute("popovertarget")).toBe("more-pages");
+  expect(screen.getAllByRole("button", { name: /Quick find/ })).toHaveLength(2);
+  fireEvent.click(within(navs[1]).getByRole("link", { name: "Work" }));
+  await screen.findByText("Work view");
+  fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+  const search = screen.getByRole("combobox");
+  for (const label of ["Work", "History", "Sessions", "Factory", "Outcomes", "Tasks", "Settings"]) {
+    expect(screen.getByRole("option", { name: label })).toBeTruthy();
+  }
+  fireEvent.change(search, { target: { value: "projects" } });
+  fireEvent.keyDown(search, { key: "Enter" });
+  await screen.findByText("Project list");
 });
 
 test("Quick find opens the renamed home conversation by role with the keyboard", async () => {

@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowRight, ArrowUp, ChevronDown, CircleHelp, FileCheck, LoaderCircle, Square, X } from "lucide-react";
-import { memo, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { memo, useContext, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useLocation, useOutletContext, useParams, useSearchParams } from "react-router-dom";
 import type { ManagerAnswer, ManagerAssignment, ManagerLive, ManagerMessage, ManagerQuestion } from "../../../src/manager-types";
 import { DEFAULT_MANAGER_NAME, type AgentMail } from "../../../shared/team";
@@ -19,8 +19,8 @@ import { ErrorNote, Skeleton } from "@/components/ui";
 import { agentLabel, api } from "@/lib/api";
 import { getChatDraft, setChatDraft } from "@/lib/chatState";
 import { dateTime } from "@/lib/format";
-import { usePoll } from "@/lib/usePoll";
-import { useManager } from "@/lib/useManager";
+import { usePoll, useRefreshOnChange } from "@/lib/usePoll";
+import { ManagerName, useManager } from "@/lib/useManager";
 import { activeAssignment, conversationThreads, useAssignmentSender } from "@/lib/managerAssignments";
 
 const Message = memo(function Message({ message, name, profile, queued, onDraft }: {
@@ -225,6 +225,7 @@ function AssignmentActions({ assignment, messages, offline }: {
       {decision.runId && <Link className="text-amber underline" to={`/runs/${decision.runId}`}>Run #{decision.runId}</Link>}
       <p>{decision.push ? "May push the working branch." : "The branch stays local."} No automatic release.</p>
       <p className="whitespace-pre-wrap wrap-anywhere">{decision.instructions}</p>
+      {decision.success && <p className="wrap-anywhere"><strong>How to verify:</strong> {decision.success}</p>}
       <details className="text-fog"><summary className="cursor-pointer">Execution details</summary>
         <p className="wrap-anywhere">{decision.repo} · {decision.agent}{decision.head && ` · ${decision.head}`}</p>
       </details>
@@ -262,9 +263,44 @@ function AssignmentActions({ assignment, messages, offline }: {
 
 const suggestions = ["What needs my attention?", "What’s ready to release?", "Find related failures"];
 
+function AssignmentThread({ id }: { id: number }) {
+  const { data, error, refresh } = usePoll(() => api.assignment(id), 3000, [id]);
+  useRefreshOnChange(refresh);
+  const name = useContext(ManagerName);
+  const assignment = data?.assignment;
+  return <div className="mx-auto flex h-full max-w-3xl flex-col">
+    <nav className="flex min-h-11 shrink-0 items-center justify-between text-sm text-amber">
+      <Link to="/work">← Work</Link>
+      <Link to="/">{name}</Link>
+    </nav>
+    <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-1 pb-8" tabIndex={0} role="region" aria-label="Assignment">
+      {error && <><ErrorNote error={error} /><button className="btn btn-ghost" onClick={() => void refresh()}>Retry</button></>}
+      {!data && !error && <Skeleton />}
+      {data && assignment && <>
+        <h1 className="text-lg font-semibold">Assignment #{assignment.id}</h1>
+        {data.messages.map(message => <Message key={message.id} message={message} name={name} profile={false} />)}
+        {assignment.success && <p className="wrap-anywhere"><strong>How to verify:</strong> {assignment.success}</p>}
+        {assignment.latestRun && <p className="text-sm text-fog">
+          Latest {assignment.latestRun.mode} run #{assignment.latestRun.id}: {assignment.latestRun.status.replaceAll("_", " ")}
+          {assignment.latestRun.check && ` · Checks: ${assignment.latestRun.check}`}
+          {assignment.latestRun.pending && " · Partly released"}
+        </p>}
+        {assignment.runId && <div className="flex flex-wrap items-center gap-4 text-sm">
+          <Link className="text-amber underline" to={`/runs/${assignment.latestRun?.id ?? assignment.runId}`}>Review evidence</Link>
+          <Link className="btn btn-ghost" to={outcomeView} state={{ outcomeDraft: { goal: assignment.title, success: assignment.success ?? "",
+            itemIds: [assignment.itemId ?? assignment.runId] } }}>Track verification</Link>
+        </div>}
+        <AssignmentActions assignment={assignment} messages={data.messages} offline={!!error}
+          key={assignment.live?.question?.id ?? assignment.id} />
+      </>}
+    </div>
+  </div>;
+}
+
 export function ManagerPage() {
   const { profileKey } = useParams();
   const [params] = useSearchParams();
+  if (!profileKey && params.has("assignment")) return <AssignmentThread key={params.get("assignment")} id={Number(params.get("assignment"))} />;
   if (!profileKey && params.get("view") === "factory") return <LegacyFactory />;
   return <Conversation key={profileKey ?? ""} profileKey={profileKey} />;
 }

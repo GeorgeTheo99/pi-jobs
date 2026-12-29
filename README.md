@@ -250,6 +250,18 @@ or command. Update it with `pi-jobs job update <id> --description "…"` or the 
 `description` field. Open a job to see its saved schedule, approval and release behavior,
 read its configuration and see recent tasks. **History** shows prior tasks and Pi sessions without entering **Edit job**.
 
+## Work
+
+Open **Work** for Main Chat assignments, open goals, findings and task runs.
+Filter by Running now, Needs attention, Waiting, Completed or Closed. A finished
+chat response is not a finished implementation. Work links delegated assignments
+to the item and its latest attempt. Open **Conversation** for the original request,
+its criteria, check status and follow-up. **Track verification** keeps a goal open
+when it needs evidence beyond the current run. Decisions stay accessible in Inbox.
+
+**History**, **Sessions**, **Outcomes** and the advanced **Factory** are available
+from Work and Quick find. Old links still work. Job IDs and the API are unchanged.
+
 ## Outcomes
 
 An outcome describes a result, not an attempt. Go to **Outcomes** (`/outcomes`),

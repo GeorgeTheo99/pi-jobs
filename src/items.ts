@@ -262,6 +262,8 @@ export async function listItems(
 ): Promise<ItemView<ListedRun>[]> {
   const ids = [...new Set([
     ...store.itemIds({ jobId, limit: 500 }),
+    ...store.db.prepare("SELECT DISTINCT item_id FROM runs WHERE status IN ('queued','running','awaiting_approval') AND (? IS NULL OR job_id=?)")
+      .all(jobId ?? null, jobId ?? null).map(row => Number(row.item_id)),
     ...store.pendingReleases(jobId).map((run) => run.itemId),
   ])];
   const runs = store.runsOfItems(ids);

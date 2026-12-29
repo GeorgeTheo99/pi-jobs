@@ -116,6 +116,7 @@ export function managerRoutes(ctx: AppContext, manager: JobManager): Route[] {
       try { return resolveWork(ctx.store, ctx.runner, Number(id), body.revision, body.accept, owner.name); }
       finally { manager.emit("change"); }
     }],
+    ["GET", /^\/api\/manager\/assignments\/(\d+)$/, async (_req, [id]) => manager.assignment(Number(id))],
     ["GET", /^\/api\/manager\/assignments$/, async () => manager.assignments.list(200)],
     ["POST", /^\/api\/manager\/assignments$/, async req => {
       const body = await readJson(req);

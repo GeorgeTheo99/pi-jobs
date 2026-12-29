@@ -11,7 +11,7 @@ import { ItemList, type Selection } from "@/components/Items";
 import { outcomeView } from "@/lib/outcomeProposal";
 import { OpenInPi } from "@/components/OpenInPi";
 import { ErrorNote, PageHeader, Skeleton } from "@/components/ui";
-import { agentLabel, api, isReleaseMode, type AgentId, type ChatIntent, type Finding, type Job } from "@/lib/api";
+import { agentLabel, api, isReleaseMode, type AgentId, type ChatIntent, type Finding } from "@/lib/api";
 import { setCachedChat } from "@/lib/chatState";
 import { relativeTime, repoName } from "@/lib/format";
 import { foldPastFailures, itemsOfRuns, sortWaiting, suggestedQuestions, withPi } from "@/lib/inbox";
@@ -418,10 +418,14 @@ export function InboxPage() {
             </Link>
           </p>
         )}
+        {!!findings.decisions?.length && <Section title="Decisions in Main Chat" count={findings.decisions.length}>
+          {findings.decisions.map(d => <Link className="flex min-h-11 items-center text-amber hover:underline wrap-anywhere"
+            key={d.id} to={`/?assignment=${d.id}`}>{d.title}</Link>)}
+        </Section>}
         {loading ? (
           <Skeleton rows={4} />
         ) : !items?.length && !actionable.length ? (
-          !error && !findings.error && <Empty />
+          !error && !findings.error && !findings.decisions?.length && <Empty />
         ) : (
           <>
             {waitingCount > 0 ? (
@@ -701,9 +705,9 @@ export function InboxPage() {
                 )}
               </Section>
             ) : (
-              !findings.error && <p className="-mt-2 text-[14px] text-fog">Nothing needs you right now.</p>
+              !findings.error && !findings.decisions?.length && !pending.length && <p className="-mt-2 text-[14px] text-fog">Nothing needs you right now.</p>
             )}
-            {running.length > 0 && <ItemSection title="In progress" items={running} jobs={jobs} />}
+            {running.length > 0 && <Link to="/work?stage=running" className="text-sm text-amber hover:underline">In progress ({running.length}) →</Link>}
             {pending.length > 0 && (
               <div id="pending-releases" tabIndex={-1} className="scroll-mt-6">
                 <Section title="Pending releases" count={pending.length}>
@@ -711,7 +715,8 @@ export function InboxPage() {
                 </Section>
               </div>
             )}
-            {recent.length > 0 && (
+            {recent.length > 0 && <details>
+              <summary className="min-h-11 cursor-pointer text-sm text-fog">Recent activity</summary>
               <Section
                 title="Recent"
                 aside={
@@ -727,7 +732,7 @@ export function InboxPage() {
                   </button>
                 )}
               </Section>
-            )}
+            </details>}
           </>
         )}
       </div>
@@ -773,14 +778,6 @@ function Section({ title, count, extra, aside, children }: { title: string; coun
       </div>
       {children}
     </section>
-  );
-}
-
-function ItemSection({ title, items, jobs }: { title: string; items: Item[]; jobs: Map<number, Job> }) {
-  return (
-    <Section title={title}>
-      <ItemList items={items} jobs={jobs} />
-    </Section>
   );
 }
 

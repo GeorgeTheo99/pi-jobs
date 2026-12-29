@@ -35,12 +35,16 @@ export interface ManagerLive {
 
 export interface WorkDecision {
   jobId: number; jobName: string; repo: string; agent: string;
-  instructions: string; push: boolean; runId?: number; head?: string | null;
+  instructions: string; success?: string; push: boolean; runId?: number; head?: string | null;
   revision: string;
 }
 
 export interface ManagerAssignment {
   decision?: WorkDecision;
+  success?: string;
+  /** Current item evidence is independent from the status of the original chat turn. */
+  itemId?: number;
+  latestRun?: { id: number; mode: string; status: string; check: string | null; pending: boolean };
   runId?: number;
   id: number;
   title: string;

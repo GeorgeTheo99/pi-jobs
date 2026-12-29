@@ -69,6 +69,9 @@ beforeEach(() => {
     })),
   });
   vi.spyOn(api, "items").mockResolvedValue([]);
+  vi.spyOn(api, "findings").mockResolvedValue([]);
+  vi.spyOn(api, "jobs").mockResolvedValue([]);
+  vi.spyOn(api, "outcomes").mockResolvedValue([]);
   vi.spyOn(api, "managerAttention").mockResolvedValue({ name: "Chief of Staff", latest: 0, waiting: false, busy: false, heartbeat: false, autonomous: false, lastCheck: null });
   vi.spyOn(api, "channels").mockResolvedValue([]);
   vi.spyOn(api, "chats").mockResolvedValue([]);
@@ -90,6 +93,11 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
 });
+
+function openSessions() {
+  fireEvent.keyDown(window, { key: "k", metaKey: true });
+  fireEvent.click(screen.getByRole("option", { name: "Sessions" }));
+}
 
 test("Sessions resumes the last chat with its scroll position and draft without a skeleton flash", async () => {
   const scrollTo = vi.fn();
@@ -121,7 +129,7 @@ test("Sessions resumes the last chat with its scroll position and draft without 
       }),
   );
 
-  fireEvent.click(screen.getAllByRole("link", { name: "Sessions" })[0]!);
+  openSessions();
   fireEvent.click(await screen.findByRole("link", { name: "Resume chat" }));
   expect(router.state.location.pathname).toBe("/chats/7");
   // Cached content is visible immediately (no skeleton flash) and draft is preserved.
@@ -143,7 +151,7 @@ test("clicking All chats clears the remembered chat in Sessions", async () => {
   fireEvent.click(screen.getAllByRole("link", { name: /Inbox/ })[0]!);
   await screen.findByText("Inbox view");
 
-  fireEvent.click(screen.getAllByRole("link", { name: "Sessions" })[0]!);
+  openSessions();
   await screen.findByRole("link", { name: "New chat" });
   expect(screen.queryByRole("link", { name: "Resume chat" })).toBeNull();
   fireEvent.click(screen.getByRole("link", { name: "New chat" }));

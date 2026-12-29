@@ -1,5 +1,5 @@
 import type { JobDefinition, JobOperation } from "../../../src/job-file";
-import type { ManagerAnswer, ManagerFrame } from "../../../src/manager-types";
+import type { ManagerAnswer, ManagerAssignment, ManagerMessage, ManagerFrame } from "../../../src/manager-types";
 import type { AgentChannel, AgentMailPage, ProfileRef, SessionProfile, TeamConfig, TeamPreview, TeamView } from "../../../shared/team";
 import type { FlowReport, JobFlow } from "../../../shared/job-flow";
 import type { Outcome, OutcomeChange, OutcomeDraft } from "../../../shared/outcomes";
@@ -10,6 +10,7 @@ import type { FlowHistory } from "../../../shared/flow-usage";
 export type AgentId = string;
 
 export interface ManagerAttention {
+  decisions?: { id: number; title: string }[];
   name: string;
   latest: number;
   waiting: boolean;
@@ -822,6 +823,8 @@ export const api = {
   /** Checks a token without storing it. */
   session: (token?: string) => request<{ token: ApiToken }>("GET", "/api/session", undefined, token ?? tokenStore.get()),
   ...conversation("/api/manager"),
+  assignments: () => request<ManagerAssignment[]>("GET", "/api/manager/assignments"),
+  assignment: (id: number) => request<{ assignment: ManagerAssignment; messages: ManagerMessage[] }>("GET", `/api/manager/assignments/${id}`),
   decideAssignment: (id: number, revision: string, accept: boolean) =>
     request<{ ok: true; runId?: number }>("POST", `/api/manager/assignments/${id}/decision`, { revision, accept }),
   assignManager: (assignment: { message: string; requestId: string; from?: { key: string; id: number }; followUpOf?: number }) =>

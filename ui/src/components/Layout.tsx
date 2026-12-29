@@ -1,4 +1,4 @@
-import { Activity, CalendarClock, Ellipsis, Folder, Inbox, MessageSquarePlus, MessagesSquare, Search, Settings, Target, Terminal, Users, Workflow } from "lucide-react";
+import { Ellipsis, MessageSquarePlus, MessagesSquare, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, Outlet, useLocation, useMatch } from "react-router-dom";
 import { DEFAULT_MANAGER_NAME, type AgentChannel } from "../../../shared/team";
@@ -10,21 +10,7 @@ import { DockContext, useDockBeside, type Dock } from "@/lib/dock";
 import { usePoll, useRefreshOnChange } from "@/lib/usePoll";
 import { withPi } from "@/lib/inbox";
 import { ManagerName, seenKey } from "@/lib/useManager";
-
-const workspace = [
-  { to: "/inbox", label: "Inbox", icon: Inbox },
-  { to: "/outcomes", label: "Outcomes", icon: Target },
-  { to: "/factory", label: "Factory", icon: Workflow },
-];
-const agents = { to: "/team", label: "Agents", icon: Users };
-const operations = [
-  { to: "/projects", label: "Projects", icon: Folder },
-  { to: "/jobs", label: "Tasks", icon: CalendarClock },
-  { to: "/runs", label: "Activity", icon: Activity },
-  { to: "/sessions", label: "Sessions", icon: Terminal },
-];
-const settings = { to: "/settings", label: "Settings", icon: Settings };
-const more = [agents, ...operations, settings];
+import { settings, workspace, workPages } from "@/lib/navigation";
 
 function Brand() {
   return <Link to="/" aria-label="pi-jobs home" className="inline-flex items-center gap-2.5 rounded-md">
@@ -67,6 +53,7 @@ function useWaiting(showWork: boolean) {
 export type InboxContext = ReturnType<typeof useWaiting>["findings"] & {
   channels?: AgentChannel[];
   channelError?: Error | null;
+  decisions?: ManagerAttention["decisions"];
 };
 export type TeamContext = {
   work: InboxContext["work"];
@@ -84,10 +71,10 @@ export function Layout() {
   const profileKey = useMatch("/channels/:profileKey")?.params.profileKey;
   const conversation = home || !!profileKey;
   const beside = useDockBeside();
-  const team = !!useMatch(agents.to);
-  const { count: waiting, findings } = useWaiting(!!useMatch("/inbox") || team || (home && beside));
-  const current = pathname.split("/")[1];
-  const section = profileKey ? agents.to : current === "chats" ? "/sessions" : "/" + current;
+  const current = "/" + pathname.split("/")[1];
+  const team = current === "/team" || current === "/projects";
+  const { count: waiting, findings } = useWaiting(current === "/inbox" || current === "/work" || team || (home && beside));
+  const section = profileKey ? "/team" : current === "/chats" || workPages.some(page => page.to === current) ? "/work" : current;
   const menu = useRef<HTMLDivElement>(null);
   const attention = usePoll(api.managerAttention, 10_000);
   useRefreshOnChange(attention.refresh);
@@ -143,14 +130,13 @@ export function Layout() {
     };
   }, [over, node, dismiss]);
   function navLink({ to, label, icon: Icon }: typeof workspace[number], tab = false) {
-    const count = to === "/inbox" && waiting > 0;
+    const total = waiting + (attention.data?.decisions?.length ?? 0);
+    const count = to === "/inbox" && total > 0;
     return <Link key={to} to={to} aria-current={section === to ? "page" : undefined}
       onClick={() => menu.current?.hidePopover?.()} className={tab ? "tab-link" : "rail-link"}>
       <Icon aria-hidden className={tab ? "size-5" : "size-[17px] shrink-0"} />
-      {to !== manager.to ? label : <span className="max-w-full truncate" title={label}>
-        {label}
-      </span>}
-      {count && <span className="nav-signal">{waiting}</span>}
+      {to !== manager.to ? label : <span className="max-w-full truncate" title={label}>{label}</span>}
+      {count && <span className="nav-signal">{total}</span>}
       {to === manager.to && (communication === "question" || !unread ? <Signal notice={communication} /> :
         <span className="nav-signal"><span aria-hidden>{unread}</span><span className="sr-only">{unread} unread agent {unread === 1 ? "message" : "messages"}</span></span>)}
     </Link>;
@@ -170,9 +156,6 @@ export function Layout() {
           <nav aria-label="Main" className="flex flex-1 flex-col gap-1">
             {navLink(manager)}
             {workspace.map(entry => navLink(entry))}
-            <div className="mx-3 my-4 border-t border-steel/35" />
-            {navLink(agents)}
-            {operations.map(entry => navLink(entry))}
             <div className="mt-auto pt-8">{navLink(settings)}</div>
             {feedbackAction}
           </nav>
@@ -181,9 +164,19 @@ export function Layout() {
 
       <header inert={over} className="flex shrink-0 flex-wrap items-center justify-between border-b border-steel/25 bg-abyss px-4 pt-[calc(4px+var(--safe-top))] pb-1 md:hidden">
         <Brand />
-        <button type="button" aria-label="Quick find" className="icon-btn -mr-2 size-11" onClick={() => setSearchOpen(true)}>
-          <Search aria-hidden className="size-[19px]" />
-        </button>
+        <div className="-mr-2 flex">
+          <button type="button" aria-label="Quick find" className="icon-btn size-11" onClick={() => setSearchOpen(true)}>
+            <Search aria-hidden className="size-[19px]" />
+          </button>
+          <button type="button" aria-label="More" popoverTarget="more-pages" className="icon-btn size-11">
+            <Ellipsis aria-hidden className="size-5" />
+          </button>
+          <div id="more-pages" popover="auto" ref={menu}
+            className="fixed inset-auto top-[calc(52px+var(--safe-top))] right-3 m-0 max-h-[calc(100dvh-68px-var(--safe-top))] w-56 overflow-auto rounded-xl border border-steel/60 bg-inkwell p-2 text-bone shadow-xl md:hidden">
+            {navLink(settings)}
+            {feedbackAction}
+          </div>
+        </div>
       </header>
       {searchOpen && <CommandPalette channels={activity} managerName={manager.label} onClose={() => setSearchOpen(false)} />}
       {feedback && <Feedback onClose={() => setFeedback(false)} />}
@@ -193,7 +186,7 @@ export function Layout() {
           ? "min-h-0 max-w-[1480px] flex-1 pt-2 pb-[calc(70px+var(--safe-bottom))] md:pt-6 md:pb-6"
           : "max-w-[1344px] pt-5 pb-[calc(88px+var(--safe-bottom))] md:pt-7 md:pb-12"}`}>
           <ManagerName value={manager.label}>
-            <Outlet context={team ? teamContext : home ? { ...findings, channels: channels.data, channelError: channels.error } : findings} />
+            <Outlet context={team ? teamContext : home ? { ...findings, channels: channels.data, channelError: channels.error } : { ...findings, decisions: attention.data?.decisions }} />
           </ManagerName>
         </main>
       </DockContext>
@@ -209,17 +202,9 @@ export function Layout() {
         className="fixed inset-0 z-30 flex flex-col bg-midnight outline-none empty:hidden md:left-auto md:w-[min(440px,100vw)] md:border-l md:border-steel/40 md:shadow-[-16px_0_40px_rgb(0_0_0/0.35)] dock:sticky dock:inset-auto dock:top-0 dock:z-auto dock:h-dvh dock:w-[400px] dock:bg-inkwell/40 dock:shadow-none"
       />
 
-      <nav inert={over} aria-label="Main" className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-5 border-t border-steel/40 bg-abyss pb-[var(--safe-bottom)] md:hidden">
+      <nav inert={over} aria-label="Main" className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-[minmax(0,1.3fr)_repeat(5,minmax(0,1fr))] border-t border-steel/40 bg-abyss pb-[var(--safe-bottom)] md:hidden">
         {navLink(manager, true)}
         {workspace.map(entry => navLink(entry, true))}
-        <button type="button" popoverTarget="more-pages" className="tab-link" data-active={more.some(e => e.to === section)}>
-          <Ellipsis aria-hidden className="size-5" />More
-        </button>
-        <div id="more-pages" popover="auto" ref={menu}
-          className="fixed inset-auto right-3 bottom-[calc(68px+var(--safe-bottom))] m-0 max-h-[calc(100dvh-88px-var(--safe-bottom))] w-56 overflow-auto rounded-xl border border-steel/60 bg-inkwell p-2 text-bone shadow-xl md:hidden">
-          {more.map(entry => navLink(entry))}
-          {feedbackAction}
-        </div>
       </nav>
     </div>
   );

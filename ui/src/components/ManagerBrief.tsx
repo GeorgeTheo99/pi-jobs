@@ -41,7 +41,7 @@ export function ManagerBrief({ inbox }: { inbox: InboxContext }) {
   const error = inbox.work?.error ?? inbox.error ?? jobs.error;
   return <aside aria-label="Work summary" className="min-h-0 space-y-6 overflow-y-auto pt-2 pr-1">
     {!error && !!active?.length && <section className="border-b border-steel/40 pb-3">
-      <Heading to="/factory?stage=In+progress">Running now</Heading>
+      <Heading to="/work?stage=running">Running now</Heading>
       {active.slice(0, 4).map(entry => <Entry key={entry.runId} entry={entry} name={byId.get(entry.jobId)?.name} />)}
     </section>}
     <section>
@@ -52,7 +52,7 @@ export function ManagerBrief({ inbox }: { inbox: InboxContext }) {
           {waiting.slice(0, 4).map(row => <Entry key={`${row.to}:${row.runId}:${row.title}`} entry={row} name={byId.get(row.jobId)?.name} />)}
           {waiting.length > 4 && <Link className="brief-more" to="/inbox">View all {waiting.length} in Inbox</Link>}
         </>}
-      {!error && !!held?.length && <Link className="brief-more" to="/factory?stage=Held+by+Pi">{held.length} held by Pi</Link>}
+      {!error && !!held?.length && <Link className="brief-more" to="/work?stage=waiting">{held.length} held by Pi</Link>}
     </section>
     <section className="border-t border-steel/40 pt-3">
       <Heading to="/outcomes">Open outcomes</Heading>

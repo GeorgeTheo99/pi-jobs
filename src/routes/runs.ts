@@ -54,7 +54,7 @@ export function runRoutes(ctx: AppContext): Route[] {
         );
         const waiting = (item: (typeof items)[number]) => WAITING_STATES.includes(item.state);
         if (url.searchParams.get("waiting") === "1") return items.filter(waiting);
-        return items.filter((item, index) => index < limit || waiting(item) || item.state === "partial");
+        return items.filter((item, index) => index < limit || waiting(item) || item.state === "partial" || item.state === "running");
       },
     ],
     [

@@ -92,7 +92,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       emit({ type: "agent_settled" }); continue;
     }
     if (message.endsWith("[request]")) {
-      done("Ready for review.\n\n```pi-jobs-request\n" + JSON.stringify({ jobId: 1, instructions: "Inspect rounding" }) + "\n```");
+      done("Ready for review.\n\n```pi-jobs-request\n" + JSON.stringify({ jobId: 1, instructions: "Inspect rounding", success: "Receipt matches the total" }) + "\n```");
       continue;
     }
     if (message.includes("[wait]")) {

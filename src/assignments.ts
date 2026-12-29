@@ -17,7 +17,7 @@ interface Request {
 }
 interface Row {
   id: number; owner: number; session: string; title: string; status: ManagerAssignment["status"];
-  decision: string | null; run_id: number | null;
+  decision: string | null; run_id: number | null; success: string | null;
   created_at: number; updated_at: number; launcher: string; source: string | null;
 }
 interface Options {
@@ -62,13 +62,21 @@ export class Assignments {
     if (notice) this.#append(id, "notice", notice);
   }
 
-  list(limit = 12): ManagerAssignment[] {
-    const rows = this.#options.store.db.prepare(`SELECT * FROM manager_assignments WHERE status IN ${active} OR decision IS NOT NULL OR id IN
+  list(limit = 12, selected?: number): ManagerAssignment[] {
+    const rows = this.#options.store.db.prepare(`SELECT * FROM manager_assignments WHERE id=? OR status IN ${active} OR decision IS NOT NULL OR id IN
       (SELECT id FROM manager_assignments WHERE status NOT IN ${active} ORDER BY updated_at DESC,id DESC LIMIT ?)
-      ORDER BY id`).all(limit) as unknown as Row[];
+      ORDER BY id`).all(selected ?? null, limit) as unknown as Row[];
+    const evidence = this.#options.store.db.prepare(`SELECT item_id, id, mode, status, check_status, still_to_ship FROM runs
+      WHERE item_id=(SELECT item_id FROM runs WHERE id=?) AND mode NOT IN ('propose','ask') ORDER BY id DESC LIMIT 1`);
     return rows.map(row => {
+      const latest = row.run_id && evidence.get(row.run_id);
       const live = this.#workers.get(row.id)?.turn.live;
       return { ...(row.decision && row.status === "completed" ? { decision: JSON.parse(row.decision) } : {}),
+        ...(row.success && { success: row.success }),
+        ...(latest && { itemId: Number(latest.item_id), latestRun: {
+          id: Number(latest.id), status: String(latest.status), mode: String(latest.mode),
+          check: latest.check_status as string | null, pending: !!latest.still_to_ship,
+        } }),
         ...(row.run_id && { runId: row.run_id }), id: row.id, title: row.title, status: row.status, createdAt: row.created_at, updatedAt: row.updated_at,
         ...(live ? { live } : row.status === "queued" ? { live: { id: `queued:${row.id}`, activity: "Queued", text: "", question: null, review: false } } : {}) };
     });

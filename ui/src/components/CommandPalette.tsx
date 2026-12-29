@@ -3,16 +3,18 @@ import { useNavigate } from "react-router-dom";
 import { DEFAULT_MANAGER_NAME, type AgentChannel } from "../../../shared/team";
 import { api } from "@/lib/api";
 import { repoName } from "@/lib/format";
+import { settings, workspace, workPages } from "@/lib/navigation";
 import { usePoll } from "@/lib/usePoll";
 import { Modal } from "./Modal";
 import { ErrorNote } from "./ui";
 
-const shortcuts = ([
-  ["Inbox", "/inbox"], ["Outcomes", "/outcomes"], ["Factory", "/factory"],
-  ["Agents", "/team"], ["Jobs", "/jobs"], ["Sessions", "/sessions"], ["Activity", "/runs"],
-  ["New job", "/jobs/new"], ["New chat", "/chats"], ["Failed runs", "/runs?filter=failed"],
-  ["Settings", "/settings"],
-] as const).map(([label, path]) => ({ label, path, detail: "" }));
+const shortcuts = [
+  ...workspace, ...workPages, settings,
+  { label: "New task", to: "/jobs/new" }, { label: "New chat", to: "/chats" }, { label: "Failed runs", to: "/runs?filter=failed" },
+].map(({ label, to }) => ({ label, path: to, detail: "" }));
+
+// Keep familiar search terms useful without showing duplicate destinations.
+const aliases: Record<string, string> = { "/": "Main Chat", "/jobs": "Jobs", "/jobs/new": "New job", "/runs": "Activity Runs" };
 
 export function CommandPalette({ managerName, channels = [], onClose }: { managerName: string; channels?: AgentChannel[]; onClose: () => void }) {
   const { data, error } = usePoll(api.jobs, null);
@@ -30,7 +32,7 @@ export function CommandPalette({ managerName, channels = [], onClose }: { manage
     label: goal, path: `/outcomes?id=${id}`, detail: `Outcome #${id} · ${status === "verified" ? "owner verified" : status}`,
   })), ...(data ?? []).map((job) => ({
     label: job.name, path: `/jobs/${job.id}`, detail: `#${job.id} · ${repoName(job.repoPath)}${job.archived ? " · Archived" : ""}`,
-  }))].filter(({ label, detail }) => `${label} ${detail}`.toLowerCase().includes(query.trim().toLowerCase()));
+  }))].filter(({ label, detail, path }) => `${label} ${detail} ${aliases[path] ?? ""}`.toLowerCase().includes(query.trim().toLowerCase()));
   const choose = (path: string) => {
     onClose();
     void navigate(path);
@@ -38,9 +40,9 @@ export function CommandPalette({ managerName, channels = [], onClose }: { manage
   return <Modal title="Quick find" onClose={onClose}>
     <div className="grid gap-2 p-4">
       <input className="field" type="search" role="combobox" autoFocus autoComplete="off"
-        aria-controls={listId} aria-expanded="true" aria-label="Find an outcome, job or page"
+        aria-controls={listId} aria-expanded="true" aria-label="Find an outcome, task or page"
         aria-activedescendant={results[index] ? `${listId}-${index}` : undefined}
-        placeholder="Find an outcome, job or page" value={query}
+        placeholder="Find an outcome, task or page" value={query}
         onChange={(e) => { setQuery(e.target.value); setIndex(0); }}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing || !results.length) return;

@@ -8,12 +8,14 @@ import { MAX_INSTRUCTIONS } from "./validate.ts";
 import { workspacePolicy } from "./workspace.ts";
 import type { Runner } from "./runner.ts";
 
-export const decisionPrompt = 'For a new agent task or implementation follow-up that needs consent, end your answer with one fenced `pi-jobs-request` JSON block: {"jobId":12,"instructions":"exact task payload"} or {"runId":123,"instructions":"exact follow-up"}. Use verified IDs, not examples. Explain the recommendation in plain language. This presents one durable decision without waiting in Pi. Never also start or ask for the same work via another tool. For releases, automatic releases, commands, batches, or other changes use the existing dedicated review path instead.';
+export const decisionPrompt = 'For a new agent task or implementation follow-up that needs consent, end your answer with one fenced `pi-jobs-request` JSON block: {"jobId":12,"instructions":"exact task payload"} or {"runId":123,"instructions":"exact follow-up"}. Use verified IDs, not examples. Explain the recommendation in plain language. Include an optional "success" string describing observable evidence. This presents one durable decision without waiting in Pi. Never also start or ask for the same work via another tool. For releases, automatic releases, commands, batches, or other changes use the existing dedicated review path instead.';
 
 function preview(store: Store, input: unknown): WorkDecision | null {
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
-  const { instructions, runId, jobId } = input as Record<string, unknown>;
-  if (Object.keys(input).length !== 2 || (runId !== undefined) === (jobId !== undefined) ||
+  const { instructions, runId, jobId, success } = input as Record<string, unknown>;
+  if (success !== undefined && (typeof success !== "string" || !success.trim() || success.length > 1500 ||
+      /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(success))) return null;
+  if (Object.keys(input).length !== (success === undefined ? 2 : 3) || (runId !== undefined) === (jobId !== undefined) ||
       !Number.isSafeInteger(runId ?? jobId) || typeof instructions !== "string" || !instructions.trim() ||
       instructions.length > MAX_INSTRUCTIONS || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(instructions)) return null;
   const run = runId !== undefined ? store.getRun(Number(runId)) : null;
@@ -26,9 +28,9 @@ function preview(store: Store, input: unknown): WorkDecision | null {
   const agent = run?.agentOverride ? run.agent : launcherFor(job, settings);
   const latest = run ? store.itemRuns(run.itemId) : store.listRuns({ jobId: job.id, limit: 1 });
   // Bind the owner-visible action to the exact execution settings and item history.
-  const revision = createHash("sha256").update(JSON.stringify([job, agent, agentCommand(settings.agents, agent), latest, instructions])).digest("hex");
+  const revision = createHash("sha256").update(JSON.stringify([job, agent, agentCommand(settings.agents, agent), latest, instructions, success])).digest("hex");
   return { jobId: job.id, jobName: job.name, repo: job.repoPath, agent, push: job.pushBranch,
-    ...(run && { runId: run.id, head: run.headCommit }), instructions, revision };
+    ...(run && { runId: run.id, head: run.headCommit }), ...(success ? { success } : {}), instructions, revision };
 }
 
 /** Only a terminal assistant reply can propose. Tool arguments, partial streams and reviews cannot. */
@@ -40,8 +42,9 @@ export function parseDecision(store: Store, text: string) {
   if (!body || !body[1] || body[1].includes("```")) return null;
   try {
     const input = JSON.parse(body[1]);
-    const target = typeof input?.profile === "string" && typeof input?.project === "string" && Object.keys(input).length === 3
-      ? { jobId: resolveManualTaskJobId(store, input.profile, input.project), instructions: input.instructions } : input;
+    const { profile, project, ...rest } = input;
+    const target = typeof profile === "string" && typeof project === "string" && !("jobId" in rest)
+      ? { ...rest, jobId: resolveManualTaskJobId(store, profile, project) } : input;
     const card = preview(store, target);
     return card ? { card, text: text.slice(0, start).trim() } : null;
   } catch { return null; }
@@ -53,7 +56,7 @@ export function resolveWork(store: Store, runner: Runner, assignment: number, re
   if (!card || typeof accept !== "boolean" || card.revision !== revision) throw new HttpError(409, "That decision is no longer available.");
   // One synchronous claim before queueing. Even a crash between queue and receipt cannot replay it.
   if (accept) {
-    const fresh = preview(store, { ...(card.runId ? { runId: card.runId } : { jobId: card.jobId }), instructions: card.instructions });
+    const fresh = preview(store, { ...(card.runId ? { runId: card.runId } : { jobId: card.jobId }), instructions: card.instructions, ...(card.success && { success: card.success }) });
     if (fresh?.revision !== revision) throw new HttpError(409, "The work changed. Decline this draft and ask for a new review.");
   }
   const claimed = store.db.prepare("UPDATE manager_assignments SET decision=NULL WHERE id=? AND decision=?").run(assignment, String(row!.decision));
@@ -68,7 +71,7 @@ export function resolveWork(store: Store, runner: Runner, assignment: number, re
       : runner.trigger(store.getJob(card.jobId)!, "manual", card.instructions);
     if ("skipped" in result) throw new HttpError(409, result.skipped);
     const run = store.updateRun(result.run.id, { requestedBy: owner });
-    store.db.prepare("UPDATE manager_assignments SET run_id=? WHERE id=?").run(run.id, assignment);
+    store.db.prepare("UPDATE manager_assignments SET run_id=?,success=? WHERE id=?").run(run.id, card.success ?? null, assignment);
     record.run(assignment, "review", `Started [run #${run.id}](/runs/${run.id}).`, Date.now());
     return { ok: true, runId: run.id };
   } catch (error) {

@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.63.0",
+  "version": "0.64.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Main Chat coordinates work separately from specialist agents. Projects groups repository tasks and execution settings. Propose work by specialist and project without changing permissions."
+    "releaseNotes": "Find active assignments, decisions, task history, findings and verification evidence in Work. Inbox prioritizes decisions. Existing links and Open in Pi remain available."
   },
   "private": true,
   "license": "Apache-2.0",
