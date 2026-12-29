@@ -229,7 +229,11 @@ function AssignmentActions({ assignment, messages, offline }: {
       <h3 className="font-semibold">{decision.runId ? "Start a follow-up" : "Start work"} on <Link className="text-amber underline" to={`/jobs/${decision.jobId}`}>{decision.jobName}</Link>?</h3>
       {decision.runId && <Link className="text-amber underline" to={`/runs/${decision.runId}`}>Run #{decision.runId}</Link>}
       <p>{decision.push ? "May push the working branch." : "The branch stays local."} No automatic release.</p>
-      <p className="whitespace-pre-wrap wrap-anywhere">{decision.instructions}</p>
+      {decision.instructions.length > 160 || decision.instructions.includes("\n")
+        ? <details className="text-fog"><summary className="cursor-pointer font-medium text-amber">View instructions</summary>
+            <p className="mt-1 whitespace-pre-wrap text-bone wrap-anywhere">{decision.instructions}</p>
+          </details>
+        : <p className="whitespace-pre-wrap wrap-anywhere">{decision.instructions}</p>}
       {decision.success && <p className="wrap-anywhere"><strong>How to verify:</strong> {decision.success}</p>}
       <details className="text-fog"><summary className="cursor-pointer">Execution details</summary>
         <p className="wrap-anywhere">{decision.repo} · {decision.agent}{decision.head && ` · ${decision.head}`}</p>

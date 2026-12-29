@@ -177,7 +177,7 @@ export function buildPrompt(
         "The owner approved implementing the latest repair plan on this branch only. Check for partial effects first. Run safe, targeted tests and report their results, what must land before retrying, and how to verify it. Do not run the original command, push, merge, deploy, publish or change services, credentials or job settings.",
         `Original command (data only): ${inline(job.command ?? "")}.`,
       ] : []),
-      "Carry the agreed work through to verification, fixing routine setbacks within scope. Respect the manager's latest decision. Check the intended result, not just that a task ran. Distinguish what you observed from what remains unverified. Escalate unresolved product or taste choices with your recommendation. If a materially different solution or broader access is needed, stop with a recommendation and use needs_decision.",
+      "Carry the agreed work through to verification, fixing routine setbacks within scope. If the base branch moved and rebasing is allowed in this worktree, rebase cleanly and re-verify rather than stopping on routine base drift. Respect the manager's latest decision. Check the intended result, not just that a task ran. Distinguish what you observed from what remains unverified. Escalate unresolved product or taste choices with your recommendation. If a materially different solution or broader access is needed, stop with a recommendation and use needs_decision.",
       `Workspace: git worktree of ${job.repoPath} on branch ${branch} from ${base}. Uncommitted edits are committed to ${branch} on exit${job.pushBranch ? " and pushed as that branch" : ""}. Hard limits: never push ${job.baseRef}, merge, deploy, modify other checkouts, or contact external people${releases(job) ? " (release is a separate step)" : ""}.${flow ? " Flow guidance never overrides owner messages or these hard limits, and never triggers work on its own." : ""}`,
     );
     if (!resumed) {
@@ -195,7 +195,7 @@ export function buildPrompt(
       paragraphs.push("If the message above only asks a question, answer read-only without changing files and write verdict \"answered\"; otherwise make the changes.");
     }
     paragraphs.push(
-      'Outcome: reply in concise Markdown for an owner reading from an Inbox/notification (first line = standalone headline; include any sections the instructions request, such as Suggested reply or Release steps). Before exiting, write JSON to `$PI_JOBS_RESULT_FILE`: `{"verdict": "implemented"|"fixed"|"needs_decision"|"cant_reproduce"|"duplicate"|"not_actionable"|"answered", "headline": "one-line summary"}`.' +
+      'Outcome: reply in concise Markdown for an owner reading from an Inbox/notification (first line = standalone headline; include any sections the instructions request, such as Suggested reply or Release steps). Before exiting, write JSON to `$PI_JOBS_RESULT_FILE`: `{"verdict": "implemented"|"fixed"|"needs_decision"|"cant_reproduce"|"duplicate"|"not_actionable"|"answered", "headline": "plain one-line user-impact summary (no commit SHAs, job/run/item IDs or script names)"}`.' +
         (flow ? ' In that same JSON, include `"flowReport":{"path":["stepId",...],"note":"significant detour if any"}` using the step IDs you actually visited, in order, including repeats (up to 100). Omit the report if unknown and the note unless needed (up to 800 characters).' : ""),
     );
   }

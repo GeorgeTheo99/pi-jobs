@@ -615,3 +615,36 @@ test("a changed instruction never approves a question, never overwrites the draf
   await act(async () => frame());
   expect(input.value).toBe("Save this");
 });
+
+test("follow-up and reply cards collapse branch metadata and worker prompts by default", async () => {
+  render(<ManagerPage />);
+  const title = "Start a follow-up for run #660?";
+  const message = [
+    "Support triage (Ktima) (job #27)",
+    "• Batch #657 · 2 items — item #657, failed. [Run #660](/runs/660)",
+    "The working branch stays local. Release requires a separate decision.",
+    "Branch: pi-jobs/support-triage-ktima/run-660 at f3f4d327dfc8020b658022a7ece3d737a4a63bc2",
+    "Check: failed",
+    "",
+    "Instructions:",
+    "Verification only on the existing combined item.",
+  ].join("\n");
+  await act(async () => frame({ live: { ...live, question: { id: "followup", method: "confirm", title, message } } }));
+  const details = screen.getByText("View instructions").closest("details")!;
+  expect(details.open).toBe(false);
+  expect(details.textContent).toContain("f3f4d327dfc8020b658022a7ece3d737a4a63bc2");
+  expect(details.textContent).toContain("Verification only on the existing combined item.");
+
+  const replyTitle = "Reply to this item?";
+  const replyMessage = [
+    "Support triage (Myai) (job #6) · item #674 · [Run #674](/runs/674)",
+    "Sends this reply to the item’s agent.",
+    "",
+    "Reply:",
+    "Please revise the proposal to search timeouts only.",
+  ].join("\n");
+  await act(async () => frame({ live: { ...live, question: { id: "reply", method: "confirm", title: replyTitle, message: replyMessage } } }));
+  const replyDetails = screen.getByText("View reply").closest("details")!;
+  expect(replyDetails.open).toBe(false);
+  expect(replyDetails.textContent).toContain("Please revise the proposal to search timeouts only.");
+});

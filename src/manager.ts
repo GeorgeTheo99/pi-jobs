@@ -14,7 +14,7 @@ import { candidate, decisionPrompt, readDecision, type Plan } from "./manager-wo
 import { applyMail, contacts, currentGrant, followStatus, grantFollowUp, nextMail, type FollowGrant, type MailReview } from "./manager-follow-up.ts";
 import { managerPrompt } from "./manager-prompt.ts";
 import { monitorWork } from "./work-monitor.ts";
-import { syncReports } from "./manager-reports.ts";
+import { cleanReportDetail, humanJobSubject, syncReports } from "./manager-reports.ts";
 import { Assignments } from "./assignments.ts";
 import { ManagerTurn } from "./manager-rpc.ts";
 import type { ManagerAnswer, ManagerHistory, ManagerMessage, ManagerState } from "./manager-types.ts";
@@ -277,14 +277,14 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
       if (["queued", "running"].includes(result.status) || this.#options.runner?.isActive(result.id)) return true;
       const deployment = this.#store.itemRuns(first.itemId).find(r => r.decision?.fixDigest && r.decision.workId === result.id);
       if (deployment && ["queued", "running"].includes(deployment.status)) return true;
-      const title = sanitizeText(this.#store.getJob(result.jobId)?.name, 80);
+      const title = humanJobSubject(this.#store.getJob(result.jobId)?.name);
       if (deployment) {
-        const fix = sanitizeText(result.structuredResult?.headline || result.summary, 140);
+        const fix = cleanReportDetail(result.structuredResult?.headline || result.summary, 140);
         const link = `[${plain(fix || title)}](/runs/${deployment.id})`;
         const deployed = deployment.status === "succeeded";
         const detail = deployed
-          ? `Deployed and verified on the live server: ${link}${deployment.stillToShip ? " Still to ship: " + plain(sanitizeText(deployment.stillToShip, 220)) : ""}`
-          : `I couldn’t verify the deployment of ${link}. ${plain(sanitizeText(deployment.error, 180))} I haven’t retried it. Should we hold the release while I check what went live?`;
+          ? `Deployed and verified on the live server: ${link}${deployment.stillToShip ? " Still to ship: " + plain(cleanReportDetail(deployment.stillToShip, 220)) : ""}`
+          : `I couldn’t verify the deployment of ${link}. ${plain(cleanReportDetail(deployment.error, 180))} I haven’t retried it. Should we hold the release while I check what went live?`;
         this.#append("review", detail);
         return false;
       }
@@ -295,12 +295,12 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
         const task = work && candidate(this.#store, work.id, state.generation!);
         if (task?.decision && task.last.id === result.id) return false;
       }
-      const detail = sanitizeText(result.structuredResult?.headline ?? result.error ?? result.summary, 320);
+      const detail = cleanReportDetail(result.structuredResult?.headline ?? result.error ?? result.summary, 320);
       const link = `[${plain(title) || "View details"}](/runs/${result.id})`;
       if (result.status === "succeeded" && result.structuredResult?.plan === "decision") {
         const choices = [...new Set((result.structuredResult.choices ?? []).map(s => sanitizeText(s, 100)).filter(Boolean))];
         const question = detail.endsWith("?") ? plain(detail) : `Which approach should we take for ${plain(title)}?`;
-        const reason = detail.endsWith("?") ? sanitizeText(result.structuredResult.summary, 320) : detail;
+        const reason = detail.endsWith("?") ? cleanReportDetail(result.structuredResult.summary, 320) : detail;
         const context = reason && reason !== question ? `${plain(reason)} ` : "";
         this.#append("review", `**${question}**\n\n${context}[View plan](/runs/${result.id})`,
           choices.length ? { planId: result.id, choices } : undefined);
@@ -313,7 +313,7 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
         : `[See ${plain(title)}](/runs/${result.id})`;
       const success = result.status === "succeeded";
       if (success && result.autoReleaseNote?.startsWith("Needs your release decision:")) {
-        this.#append("review", `**Should we release the [changes for ${plain(title)}](/runs/${result.id}) or hold them?**\n\n${plain(detail)} ${plain(sanitizeText(result.autoReleaseNote.slice("Needs your release decision:".length), 180))} I recommend reviewing the changes before release.`);
+        this.#append("review", `**Should we release the [changes for ${plain(title)}](/runs/${result.id}) or hold them?**\n\n${plain(detail)} ${plain(cleanReportDetail(result.autoReleaseNote.slice("Needs your release decision:".length), 180))} I recommend reviewing the changes before release.`);
         return false;
       }
       this.#append("review", (success ? [plain(detail), sentence] : [sentence, plain(detail)]).filter(Boolean).join("\n\n"));
@@ -325,7 +325,7 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
 
   #queued(id: number, name: string, description: string) {
     (this.#saved.pending ??= []).push(id);
-    this.#append("review", `${description}\n\n[${plain(sanitizeText(name, 80))}](/runs/${id})`);
+    this.#append("review", `${description}\n\n[${plain(humanJobSubject(name) || sanitizeText(name, 80))}](/runs/${id})`);
     this.#save();
     this.emit("change");
   }
@@ -375,9 +375,8 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
       ? runner.approve(plan.work.id, "Main Chat", null, undefined, plan.decision)
       : runner.recover(plan.work, plan.decision);
     if (!next) return;
-    const branch = plan.job.pushBranch ? " The team can push a review branch." : "";
     const action = plan.kind === "recover" ? "I’ve asked the team to fix it and check the result." : "I’ve given the team the go-ahead.";
-    this.#queued(next.id, plan.job.name, `${plain(reason)} ${action}${branch}`);
+    this.#queued(next.id, plan.job.name, `${plain(reason)} ${action}`);
   }
 
   /** Called from the server, including when all browsers are closed. No process or model for a quiet tick.
@@ -507,7 +506,7 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
     if (!command || !supportsSessions(command)) throw new HttpError(409, "Select an available Pi launcher in Job Manager.");
     return {
       ...this.#options, command, env: this.#options.env ?? process.env, sessionId: this.#saved.sessionId,
-      onChange: () => this.emit("change"),
+      autonomous: !!this.#saved.autonomous, onChange: () => this.emit("change"),
     };
   }
 
@@ -590,7 +589,8 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
     const state = this.#saved;
     const launcher = this.#launcher();
     const peerEpoch = epoch(this.#store, MANAGER);
-    const resume = owner === this.#owner && this.#peerActor?.epoch === peerEpoch && this.#interactive?.canContinue(launcher.command);
+    const resume = owner === this.#owner && this.#peerActor?.epoch === peerEpoch &&
+      this.#interactive?.canContinue(launcher.command, !!state.autonomous);
     const turn = resume ? this.#interactive! : new ManagerTurn({
       ...launcher, review: false, keepAlive: true, onMessage: text => this.#append("assistant", text),
       onNotice: text => this.#append("notice", text),

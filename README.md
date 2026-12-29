@@ -608,10 +608,11 @@ not mark messages read. **Agent messages** still opens the original feed when ne
 On wide screens, **Running now** links to active work beside the conversation.
 
 For a new manual agent task or implementation follow-up with no automatic release, Main Chat
-can offer a saved **Start work** or **Start follow-up** decision. It survives an update without
+executes isolated worktree work directly when **Autonomous** is on, or offers a saved
+**Start work** or **Start follow-up** decision when **Autonomous** is off. Saved decisions survive an update without
 keeping Pi running. Review the exact brief and branch policy before acting. Changed work
-invalidates the draft. Only one answer can start work. Other actions, including releases,
-retain their existing checks; a restart never replays a live tool dialog.
+invalidates the draft. Only one answer can start work. Releases, live command jobs, automatic-release jobs and policy edits
+always retain their confirmation checks; a restart never replays a live tool dialog.
 On smaller screens, switch between **Conversation** and **Agent messages**. **Reply** opens
 the sender’s conversation. **Ask Main Chat** attaches just that message to your draft.
 By default nothing is shared until you send it. A pending tool question can only be answered

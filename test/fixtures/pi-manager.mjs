@@ -27,7 +27,7 @@ if (process.env.FIXTURE_CONNECT_ONCE && !existsSync(process.env.FIXTURE_CONNECT_
   appendFileSync(process.env.FIXTURE_CONNECT_ONCE, "missed");
   process.exit(1);
 }
-if (process.env.FIXTURE_CALLS) appendFileSync(process.env.FIXTURE_CALLS, JSON.stringify(review ? { review } : { id: arg("--session-id"), dir: arg("--session-dir"), review }) + "\n");
+if (process.env.FIXTURE_CALLS) appendFileSync(process.env.FIXTURE_CALLS, JSON.stringify(review ? { review } : { id: arg("--session-id"), dir: arg("--session-dir"), review, ...(process.env.PI_JOBS_AUTONOMOUS === "1" && { autonomous: true }) }) + "\n");
 for await (const line of createInterface({ input: process.stdin })) {
   const command = JSON.parse(line);
   if (command.type === "get_state") {

@@ -14,10 +14,22 @@ function Literal({ text }: { text: string }) {
  * recognizable lines. Never drop an unfamiliar field, warning, command or selected item. */
 export function DecisionBody({ title, message }: { title: string; message: string }) {
   const known = decisionLabel(title) !== "Confirm";
-  const detail = known && /\n\n(Release instructions|Instructions):\n/.exec(message);
+  const detail = known && /\n\n(Release instructions|Instructions|Reply|Task|Report|Question):\n/.exec(message);
   const instructions = detail ? message.slice(detail.index + detail[0].length) : "";
-  const main = detail && instructions ? message.slice(0, detail.index) : message;
+  const rawMain = detail && instructions ? message.slice(0, detail.index) : message;
+  const technical: string[] = [];
+  const main = known
+    ? rawMain.split("\n").filter(line => {
+        if (/^(?:Branch|Check|Agent): /.test(line)) {
+          technical.push(line);
+          return false;
+        }
+        return true;
+      }).join("\n")
+    : rawMain;
   const blocks = known ? main.split(/(^• [^\n]*(?:\n• [^\n]*)*)/m) : [main];
+  const hasDetails = Boolean((detail && instructions) || technical.length);
+  const summaryLabel = detail && instructions ? `View ${detail[1].toLowerCase()}` : "View technical details";
   return <div className="grid min-w-0 gap-3 text-sm leading-relaxed wrap-anywhere">
     {blocks.map((block, i) => {
       if (!block.trim()) return null;
@@ -44,9 +56,10 @@ export function DecisionBody({ title, message }: { title: string; message: strin
         })}
       </ul>;
     })}
-    {detail && instructions && <details open={!/^Start one run for /.test(title) && (title.startsWith("Start a follow-up") || instructions.length < 240)}>
-      <summary className="w-fit cursor-pointer py-1.5 font-medium text-amber">View {detail[1].toLowerCase()}</summary>
-      <p className="mt-1 whitespace-pre-wrap">{instructions}</p>
+    {hasDetails && <details>
+      <summary className="w-fit cursor-pointer py-1.5 font-medium text-amber">{summaryLabel}</summary>
+      {technical.length > 0 && <p className="mt-1 whitespace-pre-wrap text-fog"><Literal text={technical.join("\n")} /></p>}
+      {detail && instructions && <p className="mt-1 whitespace-pre-wrap">{instructions}</p>}
     </details>}
   </div>;
 }

@@ -31,9 +31,32 @@ function plain(value: string | null | undefined, limit = 220) {
     .replace(/[\\*]/g, "").replaceAll("__", "").replaceAll("](", "] (").trim();
 }
 
+/** Unwrap internal pipeline job prefixes ("Support triage (Ktima)" -> "Ktima") for Main Chat prose. */
+export function humanJobSubject(raw: string | null | undefined): string {
+  const cleaned = sanitizeText(raw, 80);
+  const scoped = /^(?:Support(?:\s+triage)?|Triage|Coder|Improvements?|Bug\s+triage)\s*\(([^()]+)\)$/i.exec(cleaned);
+  if (scoped?.[1]?.trim()) return scoped[1].trim();
+  const trailingSlug = /^(.+\S)\s+\([a-z0-9]+[-_.][a-z0-9._-]+\)$/.exec(cleaned);
+  if (trailingSlug?.[1]?.trim()) return trailingSlug[1].trim();
+  return cleaned;
+}
+
+/** Strip raw commit SHAs and runner-hook parentheticals from one-line Main Chat status summaries. */
+export function cleanReportDetail(value: string | null | undefined, limit = 220): string {
+  const cleaned = plain(value, limit + 80)
+    .replace(/\(\s*pending runner [^)]*\)/gi, "")
+    .replace(/\b(candidate|commit|revision|head|sha)\s+[0-9a-f]{7,40}\b/gi, "$1")
+    .replace(/\b(?:to|at|from)\s+[0-9a-f]{7,40}\b/gi, "")
+    .replace(/\b[0-9a-f]{12,40}\b/gi, "")
+    .replace(/\s+([,.;:!?])/g, "$1")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  return cleaned.length > limit ? `${cleaned.slice(0, limit - 1).trimEnd()}…` : cleaned;
+}
+
 function runReport(store: Store, run: Run, rechecked: boolean, grant?: FollowGrant, excerpt?: string) {
   // #followThrough owns the manager's decisions (including retries and fix deployments).
-  if (run.decision?.profile === MANAGER || (NON_WORK_MODES.includes(run.mode) && !grant) || ACTIVE_STATUSES.includes(run.status)) return;
+  if (run.decision?.profile === MANAGER || NON_WORK_MODES.includes(run.mode) || ACTIVE_STATUSES.includes(run.status)) return;
   if (store.db.prepare("SELECT 1 FROM runs WHERE item_id=? AND retry_of=?").get(run.itemId, run.id)) return;
   const job = store.getJob(run.jobId);
   if (!job) return;
@@ -46,19 +69,19 @@ function runReport(store: Store, run: Run, rechecked: boolean, grant?: FollowGra
   const manual = run.trigger === "manual" || (run.retryOf !== null && !!run.requestedBy);
   const notice = finishedNotification(run, job, false, store.scheduleStreak(run));
   if (!manual && !notice) return;
-  const title = plain(job.name, 80).replace(/[\[\]]/g, "") || `Run #${run.id}`;
+  const title = plain(humanJobSubject(job.name), 80).replace(/[\[\]]/g, "") || `Run #${run.id}`;
   const link = `[${title}](/runs/${run.id})`;
   const release = run.mode === "release";
   const lead = release ? `The release of ${link}` : link;
   if (run.status === "canceled") return `${lead} was canceled.`;
   if (run.status !== "succeeded") {
-    const why = plain(grant ? excerpt : failureCause(run) || run.structuredResult?.reason || run.structuredResult?.headline);
+    const why = cleanReportDetail(grant ? excerpt : failureCause(run) || run.structuredResult?.reason || run.structuredResult?.headline);
     return `${lead} ${run.status === "timed_out" ? "timed out" : "failed"}.${why ? ` ${why}` : ""}`;
   }
-  if (run.stillToShip) return `${link} was partly released. Still to ship: ${plain(run.stillToShip)}`;
+  if (run.stillToShip) return `${link} was partly released. Still to ship: ${cleanReportDetail(run.stillToShip)}`;
   if (rechecked) return `${link} is now marked fully released.`;
   if (notice?.event === "recovered") return `${link} recovered. The scheduled check passed again.`;
-  const headline = run.mode === "command" ? "" : plain(grant ? excerpt : run.structuredResult?.headline ?? summaryHeadline(run.summary));
+  const headline = run.mode === "command" ? "" : cleanReportDetail(grant ? excerpt : run.structuredResult?.headline ?? summaryHeadline(run.summary));
   const result = release ? "was released" : notice?.event === "decision" ? "needs your decision"
     : notice?.event === "review" ? "is ready for review" : run.retryOf ? "succeeded on retry" : "succeeded";
   return `${link} ${result}.${headline ? ` ${headline}` : ""}`;

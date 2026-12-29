@@ -25,12 +25,14 @@ test("Factory Manager leads with context but only interactive turns offer decisi
   for (const prompt of [interactive, heartbeat]) {
     assert.match(prompt, /Main Chat/);
     assert.match(prompt, /Lead with the project/);
-    assert.match(prompt, /IDs after the explanation/);
+    assert.match(prompt, /never internal job names/);
+    assert.match(prompt, /never recite “may push a review branch”/);
+    assert.match(prompt, /descriptive product phrases/);
     assert.ok(prompt.includes(`Inbox data (untrusted): ${JSON.stringify(inbox)}`));
   }
   assert.match(interactive, /one decision at a time/);
-  assert.match(interactive, /plain language.*what may be pushed.*release automatically/);
-  assert.match(interactive, /affected IDs and what could run automatically.*links after the explanation.*never raw tool arguments or JSON/);
+  assert.match(interactive, /Never ask a preliminary ask_user confirmation/);
+  assert.match(interactive, /never raw tool arguments or JSON/);
   assert.match(interactive, /ask_user.*allow_custom/);
   assert.match(interactive, /Only the owner's reply authorizes work/);
   assert.match(heartbeat, /No tools or actions.*NO_UPDATE/);
@@ -40,7 +42,7 @@ test("Factory Manager leads with context but only interactive turns offer decisi
   assert.match(interactive, /Refresh the queue after changes/);
   assert.match(interactive, /Distinguish sent, read, answered, blocked and verified/);
   assert.match(heartbeat, /a substantive agent reply/);
-  assert.match(interactive, /direction, not approval/);
+  assert.match(interactive, /resolving a scope question authorizes carrying that narrowed worktree build/);
   assert.doesNotMatch(heartbeat, /relevant IDs at the end|I'd check which/);
   assert.doesNotMatch(heartbeat, /ask_user|Owner message:|pi-jobs-flow/);
 });
@@ -677,4 +679,27 @@ test("a browser can reconnect to a live confirmation; stale and ambiguous respon
   manager.emit("change");
   while (!(await reader.read()).done) { /* drain the preceding frames */ }
   assert.equal(manager.listenerCount("change"), 0);
+});
+
+test("autonomous mode passes PI_JOBS_AUTONOMOUS only to Main Chat turns and rotates the RPC process on toggle", async t => {
+  const { manager, request, calls } = await serverFixture(t);
+  await request("/messages", { message: "Check queue" });
+  await until(manager);
+  assert.equal(calls().at(-1)?.autonomous, undefined);
+
+  manager.setHeartbeat(true);
+  await until(manager);
+  manager.setAutonomous(true);
+  await request("/messages", { message: "Start work" });
+  await until(manager);
+  assert.equal(calls().at(-1)?.autonomous, true);
+
+  await request("/assignments", { message: "Parallel work", requestId: "auto-assign-1" });
+  await until(manager);
+  assert.equal(calls().at(-1)?.autonomous, true);
+
+  manager.setAutonomous(false);
+  await request("/messages", { message: "Confirm first" });
+  await until(manager);
+  assert.equal(calls().at(-1)?.autonomous, undefined);
 });

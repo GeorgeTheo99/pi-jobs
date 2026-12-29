@@ -5,7 +5,7 @@ import { test, type TestContext } from "node:test";
 import { appendChannel, MANAGER } from "../src/agent-access.ts";
 import { AgentChannels } from "../src/channels.ts";
 import { grantFollowUp } from "../src/manager-follow-up.ts";
-import { syncReports } from "../src/manager-reports.ts";
+import { cleanReportDetail, humanJobSubject, syncReports } from "../src/manager-reports.ts";
 import { Store, type JobInput } from "../src/store.ts";
 import { parseTeam, recordTeam } from "../src/team.ts";
 
@@ -209,4 +209,42 @@ test("failure to append rolls back both transcript and cursors for safe replay",
   assert.equal(syncReports(store, 2, [grant]), 2);
   assert.equal(syncReports(store, 3, [grant]), 0);
   assert.equal(messages(store).length, 2);
+});
+
+test("reports unwrap internal pipeline job names, strip raw git SHAs/runner hooks, and skip ask/propose turns", t => {
+  const { store } = fixture(t);
+  assert.equal(humanJobSubject("Support triage (Ktima)"), "Ktima");
+  assert.equal(humanJobSubject("Coder (GT Labs)"), "GT Labs");
+  assert.equal(humanJobSubject("Improvements (Home Server)"), "Home Server");
+  assert.equal(humanJobSubject("Pi release sync (pi-shared)"), "Pi release sync");
+  assert.equal(humanJobSubject("Billing"), "Billing");
+  assert.equal(
+    cleanReportDetail("Candidate f3f4d327dfc8 is intact and clean (pending runner check-changes.sh), but origin/main drifted 4 commits to 54e38e5 with 14 overlapping files"),
+    "Candidate is intact and clean, but origin/main drifted 4 commits with 14 overlapping files",
+  );
+
+  const ktima = store.createJob({ ...input, name: "Support triage (Ktima)", approveRuns: true }, null);
+  team(store, ktima.id);
+  const grant = grantFollowUp(store, "alice");
+  const profile = store.getJob(ktima.id)!.profile!;
+  const snapshot = { ...profile, jobUpdatedAt: ktima.updatedAt, runtime: "test" };
+
+  // Intermediate read-only proposal/question runs never post as Main Chat completion updates.
+  const waiting = store.createRun(ktima.id, "watch", "pi", null, "awaiting_approval");
+  const proposal = store.updateRun(store.createProposal(waiting, "pi").id, {
+    status: "succeeded", summary: "Plan revision", finishedAt: new Date().toISOString(), profileSnapshot: snapshot,
+  });
+  appendChannel(store, "alice", "report", `Run #${proposal.id} · Support triage (Ktima) · succeeded\nPlan revision`, 1);
+  assert.equal(syncReports(store, 1, [grant]), 0);
+
+  const work = store.updateRun(store.createRun(ktima.id, "watch", "pi", null).id, {
+    status: "succeeded",
+    structuredResult: { verdict: "needs_decision", headline: "Candidate f3f4d327dfc8 is intact (pending runner check-changes.sh), drifted 4 commits to 54e38e5" },
+    summary: "Needs merge guidance",
+    finishedAt: new Date().toISOString(),
+  });
+  assert.equal(syncReports(store, 2, [grant]), 1);
+  assert.deepEqual(messages(store), [
+    `[Ktima](/runs/${work.id}) needs your decision. Candidate is intact, drifted 4 commits`,
+  ]);
 });

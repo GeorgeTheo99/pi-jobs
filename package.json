@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.65.0",
+  "version": "0.66.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Main Chat links launched runs to their assignments, flags prolonged silence and recovers missed connections without replaying work. Pending and declined follow-ups block duplicate automatic repair."
+    "releaseNotes": "Autonomous Main Chat executes isolated worktree tasks, follow-ups, closures and safe timeout/retry tuning directly without intermediate confirmations, speaks in product terms instead of job/CI plumbing, and collapses technical details in remaining decision cards."
   },
   "private": true,
   "license": "Apache-2.0",

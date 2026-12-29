@@ -8,7 +8,7 @@ import { MAX_INSTRUCTIONS } from "./validate.ts";
 import { workspacePolicy } from "./workspace.ts";
 import type { Runner } from "./runner.ts";
 
-export const decisionPrompt = 'For a new agent task or implementation follow-up that needs consent, end your answer with one fenced `pi-jobs-request` JSON block: {"jobId":12,"instructions":"exact task payload"} or {"runId":123,"instructions":"exact follow-up"}. Use verified IDs, not examples. Explain the recommendation in plain language. Include an optional "success" string describing observable evidence. This presents one durable decision without waiting in Pi. Never also start or ask for the same work via another tool. For releases, automatic releases, commands, batches, or other changes use the existing dedicated review path instead.';
+export const decisionPrompt = 'When autonomous execution is off and a new agent task or implementation follow-up needs consent, end your answer with one fenced `pi-jobs-request` JSON block: {"jobId":12,"instructions":"exact task payload"} or {"runId":123,"instructions":"exact follow-up"}. Use verified IDs inside the JSON only, not examples. In your visible message, describe the product change in plain language without internal job names, IDs, SHAs or branch disclaimers. Include an optional "success" string describing observable evidence. This presents one durable decision without waiting in Pi. Never also start or ask for the same work via another tool. For releases, automatic releases, commands, batches, or other changes use the existing dedicated review path instead.';
 
 function preview(store: Store, input: unknown): WorkDecision | null {
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;

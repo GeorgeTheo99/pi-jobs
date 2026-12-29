@@ -29,6 +29,7 @@ export interface TurnOptions {
   command: string;
   env: NodeJS.ProcessEnv;
   review: boolean;
+  autonomous?: boolean;
   /** Keep Pi's in-memory extension state (e.g. the pending jobs_bulk preview) across owner turns. */
   keepAlive?: boolean;
   onChange: () => void;
@@ -74,8 +75,9 @@ export class ManagerTurn {
 
   get stopped() { return this.#stopped; }
 
-  canContinue(command: string) {
-    return this.#settled && !this.#closed && !!this.#handle.child?.stdin?.writable && this.#options.command === command;
+  canContinue(command: string, autonomous = false) {
+    return this.#settled && !this.#closed && !!this.#handle.child?.stdin?.writable &&
+      this.#options.command === command && Boolean(this.#options.autonomous) === autonomous;
   }
 
   async shutdown() {
@@ -172,7 +174,8 @@ export class ManagerTurn {
       Object.assign(env, {
         PATH: [BIN, env.PATH].filter(Boolean).join(path.delimiter),
         PI_JOBS_STATE_DIR: stateDir, PI_JOBS_RUN_TOKEN: token, PI_JOBS_WEB_UI: "1",
-        ...(profile ? { PI_JOBS_PROFILE: "1", PI_JOBS_RUN_ID: "agent-channel" } : { PI_JOBS_MANAGER: "1" }),
+        ...(profile ? { PI_JOBS_PROFILE: "1", PI_JOBS_RUN_ID: "agent-channel" }
+          : { PI_JOBS_MANAGER: "1", ...(!review && this.#options.autonomous && { PI_JOBS_AUTONOMOUS: "1" }) }),
         PI_JOBS_URL: serverOrigin,
         ...(review ? { PI_JOBS_RUN_ID: "manager-review" } : { PI_JOBS_TOKEN: this.#credential }),
       });
@@ -339,7 +342,7 @@ export class ManagerTurn {
     const customOption = this.#askUser && last && /^✎ Type something else…*$/.test(last) ? last : undefined;
     // Don't rewrite literal instructions, shell commands or submitted replies as Markdown.
     const body = typeof message === "string" ? message : undefined;
-    const boundary = body?.search(/\n\n(?:Release instructions|Instructions|Report|Reply|Question):\n/) ?? -1;
+    const boundary = body?.search(/\n\n(?:Release instructions|Instructions|Report|Reply|Task|Question):\n/) ?? -1;
     const display = body && boundary >= 0 ? this.#localLinks(body.slice(0, boundary)) + body.slice(boundary)
       : body && this.#localLinks(body);
     const question: ManagerQuestion = {

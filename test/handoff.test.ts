@@ -264,7 +264,7 @@ test("management previews and global sessions work before the first job", async 
     }
     assert.match(preview.json.prompt, /Main Chat.*Lead with the project/);
     assert.match(preview.json.prompt, /one decision at a time/);
-    assert.match(preview.json.prompt, /affected IDs and what could run automatically/);
+    assert.match(preview.json.prompt, /affected IDs and automatic consequences/);
     assert.match(preview.json.prompt, /Ask me before any writes/);
     assert.match(preview.json.prompt, /This session owns no items/);
     assert.equal(existsSync(preview.json.cwd), false);
