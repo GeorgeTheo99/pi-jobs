@@ -217,6 +217,11 @@ function AssignmentActions({ assignment, messages, offline }: {
     finally { setBusy(false); }
   }
   return <div className="space-y-2 text-sm">
+    {!!assignment.runs?.length && <div aria-label="Dispatched runs" role="group" className="flex flex-wrap gap-x-4">
+      {assignment.runs.map(run => <Link key={run.id} to={`/runs/${run.id}`} className="inline-flex min-h-11 items-center text-amber underline">
+        Run #{run.id} · {run.status.replaceAll("_", " ")}
+      </Link>)}
+    </div>}
     {showText && <div aria-live="off"><Markdown text={text} className="max-w-[72ch]" /></div>}
     {live && question && <Question assignmentId={assignment.id} question={question} busy={disabled}
       onAnswer={answer => void perform(() => api.answerManager(live.id, question.id, answer))} />}
@@ -235,13 +240,15 @@ function AssignmentActions({ assignment, messages, offline }: {
         <button className="btn btn-ghost" disabled={disabled} onClick={() => void perform(() => api.decideAssignment(assignment.id, decision.revision, false))}>Decline</button>
       </div>
     </section> : <div className="flex flex-wrap items-baseline gap-x-3 text-fog">
-      {live && !question ? <LiveActivity live={live} /> : assignment.runId ? <Link className="text-amber underline" to={`/runs/${assignment.runId}`}>Run #{assignment.runId}</Link> : <span className="first-letter:uppercase">{status}</span>}
+      {live && !question ? <LiveActivity live={live} /> : assignment.runs?.length ? null : assignment.runId ? <Link className="text-amber underline" to={`/runs/${assignment.runId}`}>Run #{assignment.runId}</Link> : <span className="first-letter:uppercase">{status}</span>}
       {live && <button type="button" className="btn btn-ghost" disabled={disabled}
         onClick={() => void perform(() => api.stopManager(live.id))}>
         <Square aria-hidden className="size-3 fill-current" /> Stop
       </button>}
       {!activeAssignment(assignment) && <details className="min-w-0 flex-1">
-        <summary className="flex min-h-11 w-fit cursor-pointer items-center font-medium text-amber hover:underline">Follow up</summary>
+        <summary className="flex min-h-11 w-fit cursor-pointer items-center font-medium text-amber hover:underline">
+          {status === "interrupted" || status === "failed" ? "Review and continue" : "Follow up"}
+        </summary>
         <form className="space-y-2" onSubmit={e => {
           e.preventDefault();
           const disclosure = e.currentTarget.closest("details")!;
@@ -251,6 +258,7 @@ function AssignmentActions({ assignment, messages, offline }: {
             disclosure.open = false;
           });
         }}>
+          {(status === "interrupted" || status === "failed") && <p>Check what already ran. This sends new instructions without replaying the previous request.</p>}
           <textarea className="field text-base" aria-label={`Follow up on ${assignment.title}`} rows={2} readOnly={busy}
             placeholder="New instructions" maxLength={20000} value={draft} onChange={e => setDraft(e.target.value)} />
           <button className="btn btn-pi" disabled={disabled || !draft.trim()}>Send follow-up</button>
@@ -329,9 +337,12 @@ function Conversation({ profileKey }: { profileKey?: string }) {
   const editor = useRef<HTMLTextAreaElement>(null);
   const pin = useRef(true);
   const beforeLoad = useRef<{ top: number; height: number } | null>(null);
-  const live = data?.live;
-  const question = live?.question;
   const assignments = profileKey ? undefined : data?.assignments;
+  // A legacy API client can still have a live turn. Its dialog belongs to
+  // that turn, never to the independent Main Chat composer on this device.
+  const separate = assignments && !data?.live?.review ? data?.live : null;
+  const live = separate ? null : data?.live;
+  const question = live?.question;
   const assign = useAssignmentSender();
   const input = acceptsText(question);
   const replyId = question ? `${live?.id}:${question.id}` : null;
@@ -390,7 +401,7 @@ function Conversation({ profileKey }: { profileKey?: string }) {
 
   // Channel activity can arrive after the transcript. Keep the newest reply in view
   // when the available height changes, unless the reader scrolled up or is reviewing a dialog.
-  const hasConversation = !!messages?.length || !!assignments?.length || !!live && !live.review;
+  const hasConversation = !!messages?.length || !!assignments?.length || !!separate || !!live && !live.review;
   useLayoutEffect(() => {
     const node = scroller.current;
     if (!node || typeof ResizeObserver === "undefined") return;
@@ -517,6 +528,9 @@ function Conversation({ profileKey }: { profileKey?: string }) {
               </section>;
             })}
           </div>
+          {separate && <AssignmentActions key={separate.id} messages={data.messages} offline={offline}
+            assignment={{ id: -1, title: "Earlier conversation", status: separate.question ? "waiting" : "running",
+              createdAt: 0, updatedAt: 0, live: separate }} />}
           {live?.text && <Markdown text={profile ? live.text : live.text.split(/```pi-jobs-(?:flow|outcome)/)[0]} className="max-w-[72ch]" />}
           {question ? <Question key={replyId} question={question} onAnswer={answer} busy={disabled} /> : live && !live.review && <LiveActivity key={live.id} live={live} />}
         </div>

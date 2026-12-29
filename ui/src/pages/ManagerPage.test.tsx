@@ -164,6 +164,16 @@ test.each([[true, false], [false, false], [false, true]])("share exactly one age
   expect(api.answerManager).not.toHaveBeenCalled();
 });
 
+test("a legacy client waiting for approval never takes over the assignment composer", async () => {
+  render(<ManagerPage />);
+  await act(async () => frame({ assignments: [], live: { ...live, question: { id: "old", method: "confirm", title: "Start now?" } } }));
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "yes" } });
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Send" })));
+  expect(api.assignManager).toHaveBeenCalledWith(expect.objectContaining({ message: "yes" }));
+  expect(api.answerManager).not.toHaveBeenCalled();
+  expect(screen.getByText("Start now?")).toBeTruthy();
+});
+
 test("a persistent work decision does not take over the composer or require a live turn", async () => {
   const decide = vi.spyOn(api, "decideAssignment").mockResolvedValue({ ok: true });
   render(<ManagerPage />);
@@ -442,14 +452,15 @@ test("a scoped editor keeps multiline text and uses the current question, withou
   expect(api.assignManager).not.toHaveBeenCalled();
 });
 
-test("a legacy foreground turn retains its controls even on a server with assignments", async () => {
+test("a legacy foreground turn can be stopped without hijacking new messages", async () => {
   render(<ManagerPage />);
   await act(async () => frame({ assignments: [], live }));
   const main = screen.getByRole("textbox");
   fireEvent.change(main, { target: { value: "Change scope" } });
-  await act(async () => fireEvent.click(screen.getByText("Steer")));
-  expect(api.steerManager).toHaveBeenCalledWith(live.id, "Change scope", undefined);
-  expect(api.assignManager).not.toHaveBeenCalled();
+  await act(async () => fireEvent.click(screen.getByText("Send")));
+  expect(api.steerManager).not.toHaveBeenCalled();
+  expect(api.assignManager).toHaveBeenCalledWith(expect.objectContaining({ message: "Change scope" }));
+  expect(screen.getByText("Stop")).toBeTruthy();
 });
 
 test("Enter steers without stopping, pending messages clear on delivery, and stale drafts survive", async () => {

@@ -42,6 +42,8 @@ export interface WorkDecision {
 export interface ManagerAssignment {
   decision?: WorkDecision;
   success?: string;
+  /** Actual dispatch receipts from native Pi tools, never guessed from a reply. */
+  runs?: { id: number; itemId: number; status: string }[];
   /** Current item evidence is independent from the status of the original chat turn. */
   itemId?: number;
   latestRun?: { id: number; mode: string; status: string; check: string | null; pending: boolean };

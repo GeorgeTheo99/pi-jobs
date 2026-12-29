@@ -518,6 +518,11 @@ CREATE TABLE IF NOT EXISTS manager_assignments (
   updated_at INTEGER NOT NULL,
   UNIQUE(owner, request_id)
 );
+CREATE TABLE IF NOT EXISTS manager_assignment_runs (
+  assignment_id INTEGER NOT NULL REFERENCES manager_assignments(id),
+  run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  PRIMARY KEY (assignment_id,run_id)
+);
 CREATE INDEX IF NOT EXISTS assignment_state ON manager_assignments(status, id);
 CREATE TABLE IF NOT EXISTS manager_messages (
   id INTEGER PRIMARY KEY,
@@ -673,6 +678,8 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ["manager_assignments", "decision", "TEXT"],
   ["manager_assignments", "run_id", "INTEGER"],
   ["manager_assignments", "success", "TEXT"],
+  ["manager_assignments", "declined_run", "INTEGER"],
+  ["manager_assignments", "connect_retries", "INTEGER NOT NULL DEFAULT 0"],
   ["agent_messages", "owner_read", "INTEGER NOT NULL DEFAULT 0"],
 ];
 

@@ -13,6 +13,7 @@ import { registry } from "./team.ts";
 import { candidate, decisionPrompt, readDecision, type Plan } from "./manager-work.ts";
 import { applyMail, contacts, currentGrant, followStatus, grantFollowUp, nextMail, type FollowGrant, type MailReview } from "./manager-follow-up.ts";
 import { managerPrompt } from "./manager-prompt.ts";
+import { monitorWork } from "./work-monitor.ts";
 import { syncReports } from "./manager-reports.ts";
 import { Assignments } from "./assignments.ts";
 import { ManagerTurn } from "./manager-rpc.ts";
@@ -51,7 +52,7 @@ interface Saved extends Omit<ManagerState, "defaultAgent" | "live" | "followUp">
 
 interface Options {
   store: Store;
-  runner?: Pick<Runner, "propose" | "followUp" | "approve" | "recover" | "drained" | "fixReleases" | "isActive">;
+  runner?: Pick<Runner, "propose" | "followUp" | "approve" | "recover" | "drained" | "fixReleases" | "isActive" | "liveStatus">;
   repos?: Pick<RepoState, "mergedRuns">;
   stateDir: string;
   serverOrigin: string;
@@ -385,9 +386,12 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
     if (this.#closing) return;
     const { grants, heartbeat, autonomous } = this.#saved;
     if (syncReports(this.#store, this.#now(), heartbeat && autonomous ? grants ?? [] : [], entry => {
-      const link = entry.runId && this.#store.db.prepare("SELECT id FROM manager_assignments WHERE run_id=?").get(entry.runId);
+      const link = entry.runId && this.#store.db.prepare(`SELECT max(id) AS id FROM (
+        SELECT id FROM manager_assignments WHERE run_id=? UNION ALL
+        SELECT assignment_id FROM manager_assignment_runs WHERE run_id=?
+      )`).get(entry.runId, entry.runId);
       this.#store.db.prepare("INSERT INTO manager_messages(assignment_id,role,text,at) VALUES(?,'review',?,?)")
-        .run(link ? Number(link.id) : null, entry.text, this.#now());
+        .run(link && link.id ? Number(link.id) : null, entry.text, this.#now());
     })) this.emit("change");
   }
 
@@ -401,6 +405,11 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
     if (state.lastCheck !== null && now >= state.lastCheck && now - state.lastCheck < CHECK) return;
     state.lastCheck = now;
     try {
+      if (monitorWork(this.#store, now, (kind, id) => {
+        if (kind === "assignment") return this.assignments.lastProgress(id);
+        const last = this.#options.runner?.liveStatus(id)?.updatedAt;
+        return last ? Date.parse(last) : undefined;
+      })) this.emit("change");
       const inbox = await this.#inbox();
       if (!state.heartbeat || this.#closing) return;
       this.#followThrough();

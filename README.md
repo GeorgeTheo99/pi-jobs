@@ -675,10 +675,19 @@ autonomy off. Stop already running work from its run page.
   and unresolved choices stay with you. This is job orchestration, not a sandbox for
   the configured launchers or shell commands.
 
-The server resumes the same private Pi session for owner messages. Its local RPC process
-stays available between turns, including for extension state such as a pending bulk preview.
-Changing launcher or signing in with a different token resumes the transcript in a fresh
-process. An interrupted request is never automatically replayed. The authenticated API
+With check-ins on, a running agent or assignment with no visible progress for 30 minutes
+gets one warning per quiet spell, not a restart. Commands, queued work and pending questions
+are not counted as stalls. An initial connection failure may retry once **before** the
+prompt has been sent. After dispatch use **Review and continue** to check for partial
+effects and send fresh instructions. A pending or declined follow-up blocks autonomous
+repair of that same attempt. No release, confirmation or interrupted prompt is replayed.
+
+The home UI uses `POST /api/manager/assignments` with a unique `requestId` and `message`,
+optionally `followUpOf`. List via GET, or append `/:id` for a single thread. Answer a
+saved decision via `POST /api/manager/assignments/:id/decision` with the exact `revision`
+and boolean `accept`. Native dispatch links come from successful API responses, never
+from run numbers guessed from prose. Legacy single-session clients keep their own controls
+without taking over Main Chat. The authenticated API
 provides `GET /api/manager` (recent messages, `?before=<id>` for earlier ones), `/attention`,
 `/stream` (SSE using the Authorization header), `POST /api/manager/messages`, `/steer`, `/answer`,
 `/cancel` and `PATCH /api/manager` (`heartbeat`, `autonomous`, `agent` or `followUp`). Answers are bound to both the

@@ -56,6 +56,9 @@ export class ManagerTurn {
   #stopped = false;
   #prompt = "";
   #started = false;
+  #sentPrompt = false;
+  /** A new process is safe only when the handshake ended before any dispatch. */
+  get failedBeforeDispatch() { return !this.#sentPrompt && !this.#started && !this.#stopped && this.#error === START_ERROR; }
   readonly #steers = new Map<string, { id: number; message: string; sent: boolean }>();
   #askUser = false;
   #custom: { title: string; value: string } | null = null;
@@ -134,6 +137,7 @@ export class ManagerTurn {
   }
 
   #startPrompt() {
+    this.#sentPrompt = true;
     this.#send({ type: "prompt", id: this.live.id, message: this.#prompt });
     this.#prompt = "";
     this.live.activity = this.live.review ? "Reviewing Inbox" : "Working";

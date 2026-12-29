@@ -18,6 +18,11 @@ export function candidate(store: Store, id: number, generation: number) {
   if (runs.some(r => r.closedAt || r.repliedAt || r.agentOverride || r.mode === "release" || r.mode === "command" ||
       r.status === "queued" || r.status === "running" || r.status === "canceled") ||
       runs.findLast(r => r.mode === "change")?.id !== id) return;
+  // An unanswered or declined owner follow-up is not permission for an
+  // automatic repair. A genuinely new attempt has a different latest ID.
+  if (store.db.prepare(`SELECT 1 FROM manager_assignments WHERE declined_run=?
+    OR (decision IS NOT NULL AND json_extract(decision,'$.runId')=?) LIMIT 1`)
+    .get(runs.at(-1)!.id, runs.at(-1)!.id)) return;
   const waiting = work.status === "awaiting_approval";
   if (!waiting && (work.failureKind === "config" || (work.trigger === "schedule" || work.trigger === "manual") &&
       !work.commits && (store.succeededItems().get(job.id) ?? 0) > work.itemId)) return;

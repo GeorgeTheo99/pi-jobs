@@ -239,7 +239,14 @@ export function createApp(deps: AppDeps) {
       const route = matches.find(([method]) => method === req.method);
       if (!route) throw new HttpError(405, "Method not allowed");
       const params = route[1].exec(url.pathname)!.slice(1);
+      const assignment = req.method === "POST" && sessions.get(req)?.id === 0
+        ? deps.manager?.assignments.authenticate(bearerToken(req) ?? "")?.id : undefined;
       const result = await route[2](req, params, url);
+      if (assignment) {
+        // A failed receipt must not turn a successful launch into an apparent failure.
+        try { deps.manager!.assignments.dispatched(assignment, url.pathname, result); }
+        catch { console.error("Could not link the dispatched run to Main Chat"); }
+      }
       if (result instanceof ManagerStream) return result.open(res);
       if (result instanceof ArtifactResponse) {
         res.writeHead(200, {

@@ -102,7 +102,12 @@ export function WorkPage() {
   const [params, setParams] = useSearchParams();
   const filter = Object.keys(stages).find(key => key === params.get("stage")) ?? "all";
   const now = useNow();
-  const discussions = new Map((assignments.data ?? []).filter(a => a.itemId && !a.decision && !a.live).map(a => [a.itemId, a.id]));
+  const discussions = new Map<number, number>();
+  for (const assignment of assignments.data ?? []) {
+    if (assignment.decision || assignment.live) continue;
+    if (assignment.itemId) discussions.set(assignment.itemId, assignment.id);
+    for (const run of assignment.runs ?? []) discussions.set(run.itemId, assignment.id);
+  }
   const rows: Row[] = (tasks.items ?? []).map(item => ({
     ...itemRow(item, tasks.jobs.get(item.root.jobId)?.name, now), assignmentId: discussions.get(item.id),
   }));
@@ -111,7 +116,7 @@ export function WorkPage() {
     if (linked.has(assignment.id)) continue;
     const [stage, label, color] = assignment.decision || assignment.live?.question
       ? ["attention", "Needs reply", "pill-amber"] as const
-      : assignment.runId && assignment.status === "completed" ? ["waiting", "Check result", "pill-blue"] as const
+      : (assignment.runId || assignment.runs?.length) && assignment.status === "completed" ? ["waiting", "Check result", "pill-blue"] as const
       : assignmentStates[assignment.status];
     rows.push({
       key: `assignment-${assignment.id}`, stage, to: `/?assignment=${assignment.id}`, title: assignment.title,

@@ -371,6 +371,79 @@ async function serverFixture(t: TestContext) {
   return { ...ctx, base, request, token, chats };
 }
 
+test("Main Chat links actual native dispatch receipts, not model prose or unrelated jobs", async t => {
+  const { manager, request, store, jobInput, runner } = await serverFixture(t);
+  const job = store.createJob(jobInput(), null);
+  runner.pump = () => {};
+  manager.reportChanges();
+  await request("/assignments", { message: "[dispatch]", requestId: "dispatch-1" });
+  await until(manager);
+  const run = store.listRuns()[0]!;
+  assert.ok(run);
+  store.createRun(job.id, "manual", "pi", null);
+  assert.deepEqual(manager.assignment(1).assignment.runs, [{ id: run.id, itemId: run.itemId, status: "queued" }]);
+  store.updateRun(run.id, { status: "succeeded", summary: "Done" });
+  manager.reportChanges();
+  assert.equal(manager.assignment(1).assignment.latestRun?.status, "succeeded");
+  assert.equal(manager.assignment(1).messages.at(-1)?.role, "review");
+  assert.match(manager.assignment(1).messages.at(-1)!.text, /runs\/1/);
+});
+
+test("quiet work warns once, never replays and rearms on real progress", async t => {
+  const { manager, options, advance, store, jobInput, request } = await serverFixture(t);
+  const { monitorWork } = await import("../src/work-monitor.ts");
+  const job = store.createJob(jobInput(), null);
+  const start = options.now();
+  const run = store.createRun(job.id, "manual", "pi", null);
+  store.updateRun(run.id, { status: "running", startedAt: new Date(start).toISOString() });
+  const cmd = store.createRun(job.id, "manual", "command", null, "queued", "command");
+  store.updateRun(cmd.id, { status: "running", startedAt: new Date(start).toISOString() });
+  await request("/assignments", { message: "[confirm]", requestId: "prompted" });
+  await until(manager, () => manager.assignments.waiting);
+  const check = (progress?: number) => monitorWork(store, options.now(), () => progress);
+  assert.equal(check(), 0);
+  advance(31);
+  assert.equal(check(), 1, "a pending decision and a quiet command are not stalls");
+  assert.match(manager.history().messages.at(-1)!.text, /no visible progress/);
+  assert.equal(check(), 0);
+  const resumed = options.now();
+  assert.equal(check(resumed), 0);
+  advance(31);
+  assert.equal(check(resumed), 1);
+  assert.equal(store.listRuns().length, 2);
+  assert.equal(store.getRun(run.id)?.status, "running");
+});
+
+test("a lost launcher handshake is retried once, but an interrupted prompt is never replayed", async t => {
+  const { manager, options, request, calls, store } = await serverFixture(t);
+  options.env.FIXTURE_CONNECT_ONCE = path.join(options.stateDir, "missed");
+  await request("/assignments", { requestId: "connect-once", message: "Hello" });
+  await until(manager);
+  assert.equal(manager.assignments.list()[0]?.status, "completed");
+  assert.equal(store.db.prepare("SELECT connect_retries FROM manager_assignments WHERE id=1").get()!.connect_retries, 1);
+  await request("/assignments", { requestId: "already-dispatched", message: "[exit]" });
+  await until(manager);
+  assert.equal(manager.assignments.list()[1]?.status, "failed");
+  assert.equal(calls().length, 2);
+});
+
+test("a pending or declined follow-up blocks autonomous repair of that attempt, not unrelated work", async t => {
+  const { request, store, jobInput, manager } = await serverFixture(t);
+  const job = store.createJob(jobInput(), null);
+  const fail = () => store.updateRun(store.createRun(job.id, "webhook", "pi", null).id, { status: "failed" });
+  const first = fail();
+  const second = fail();
+  await request("/assignments", { requestId: "manual-choice", message: "Review" });
+  await until(manager);
+  assert.equal(candidate(store, first.id, 1)?.kind, "ask");
+  store.db.prepare("UPDATE manager_assignments SET decision=? WHERE id=1")
+    .run(JSON.stringify({ runId: first.id, revision: "test" }));
+  assert.equal(candidate(store, first.id, 1), undefined);
+  assert.equal((await request("/assignments/1/decision", { revision: "test", accept: false })).status, 200);
+  assert.equal(candidate(store, first.id, 1), undefined);
+  assert.equal(candidate(store, second.id, 1)?.kind, "ask");
+});
+
 test("a durable owner decision survives restart, refuses changed tasks and can only launch once", async t => {
   const { manager, options, store, request, jobInput, runner } = await serverFixture(t);
   const job = store.createJob(jobInput(), null);

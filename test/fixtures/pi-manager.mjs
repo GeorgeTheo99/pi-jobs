@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Offline RPC peer. No model, filesystem outside the test session, or real pi-jobs credentials.
 import { execFileSync } from "node:child_process";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -23,13 +23,18 @@ function done(reply) {
 if (arg("--mode") !== "rpc" || args.includes("-p") || args.includes("{prompt}")) process.exit(1);
 if (args.includes("--no-session") !== review || args.includes("--session-id") === review || args.includes("--session-dir") === review) process.exit(1);
 if (review !== args.includes("--no-mcp") || review === !!process.env.PI_JOBS_TOKEN || !!process.env.PI_JOBS_AUTO_APPROVE) process.exit(2);
+if (process.env.FIXTURE_CONNECT_ONCE && !existsSync(process.env.FIXTURE_CONNECT_ONCE)) {
+  appendFileSync(process.env.FIXTURE_CONNECT_ONCE, "missed");
+  process.exit(1);
+}
 if (process.env.FIXTURE_CALLS) appendFileSync(process.env.FIXTURE_CALLS, JSON.stringify(review ? { review } : { id: arg("--session-id"), dir: arg("--session-dir"), review }) + "\n");
 for await (const line of createInterface({ input: process.stdin })) {
   const command = JSON.parse(line);
   if (command.type === "get_state") {
     emit({ type: "response", id: command.id, success: true, data: { sessionId: review ? "temporary" : arg("--session-id") } });
   } else if (command.type === "prompt") {
-    const message = command.message;
+    const message = command.message.includes("This is Main Chat assignment #")
+      ? command.message.split("Owner message:\n").at(-1) : command.message;
     emit({ type: "response", id: command.id, success: true, data: { disposition: "started" } });
     emit({ type: "agent_start" });
     if (review) {
@@ -102,6 +107,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       emit({ type: "tool_execution_start", toolName: "wait_for_jobs", args: { jobs: ["cmd_private"] } });
       emit({ type: "tool_execution_end", toolName: "wait_for_jobs", result: { text: "private" } });
       done("Finished");
+      continue;
+    }
+    if (message === "[dispatch]") {
+      const response = await fetch(`${process.env.PI_JOBS_URL}/api/jobs/1/run`, { method: "POST",
+        headers: { authorization: `Bearer ${process.env.PI_JOBS_TOKEN}`, "content-type": "application/json" }, body: "{}" });
+      done(response.ok ? "Started. A different [run](/runs/987) is not a receipt." : "Failed");
       continue;
     }
     if (message.includes("[auth]")) {

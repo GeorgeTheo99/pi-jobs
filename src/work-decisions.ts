@@ -20,7 +20,7 @@ function preview(store: Store, input: unknown): WorkDecision | null {
       instructions.length > MAX_INSTRUCTIONS || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(instructions)) return null;
   const run = runId !== undefined ? store.getRun(Number(runId)) : null;
   if (runId !== undefined && (!run || run.closedAt || run.mode === "release" || run.mode === "command" ||
-      ACTIVE_STATUSES.includes(run.status) || store.batchFor(run.itemId) ||
+      ACTIVE_STATUSES.includes(run.status) || store.batchFor(run.itemId) || store.itemRuns(run.itemId).some(r => ACTIVE_STATUSES.includes(r.status) || r.mode === "release") ||
       store.itemRuns(run.itemId).at(-1)?.id !== run.id || store.handoffsForItem(run.itemId, 1).some(h => !h.returnedAt))) return null;
   const job = store.getJob(run?.jobId ?? Number(jobId));
   if (!job || !job.enabled || job.kind !== "agent" || job.autoRelease || workspacePolicy(store, job.id).archived) return null;
@@ -59,7 +59,8 @@ export function resolveWork(store: Store, runner: Runner, assignment: number, re
     const fresh = preview(store, { ...(card.runId ? { runId: card.runId } : { jobId: card.jobId }), instructions: card.instructions, ...(card.success && { success: card.success }) });
     if (fresh?.revision !== revision) throw new HttpError(409, "The work changed. Decline this draft and ask for a new review.");
   }
-  const claimed = store.db.prepare("UPDATE manager_assignments SET decision=NULL WHERE id=? AND decision=?").run(assignment, String(row!.decision));
+  const claimed = store.db.prepare("UPDATE manager_assignments SET decision=NULL,declined_run=?,updated_at=? WHERE id=? AND decision=?")
+    .run(!accept ? card.runId ?? null : null, Date.now(), assignment, String(row!.decision));
   if (!claimed.changes) throw new HttpError(409, "This decision has already been handled.");
   const record = store.db.prepare("INSERT INTO manager_messages(assignment_id,role,text,at) VALUES(?,?,?,?)");
   const action = card.runId ? `Follow up on run #${card.runId}` : `Start ${card.jobName} (#${card.jobId})`;
