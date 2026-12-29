@@ -51,7 +51,7 @@ export function ManagerHeader({ data, busy, offline }: {
     };
   }, [open]);
 
-  async function update(change: { heartbeat: boolean } | { autonomous: boolean }) {
+  async function update(change: Parameters<typeof api.changeManager>[0]) {
     if (saving) return;
     setSaving(true);
     setError(null);
@@ -91,6 +91,19 @@ export function ManagerHeader({ data, busy, offline }: {
               ? `Independently reviewed UI fixes can deploy to your local servers for ${data.fixReleaseJobs.join(", ")}. You approve other releases.`
               : "You approve releases."}</p>
           </div>}
+          {data.autonomous && data.followUp?.length ? <fieldset>
+            <legend className="font-semibold">Follow up with agents</legend>
+            <p className="mt-1 text-fog">I’ll review new reports, notifications and unanswered questions, and ask the sender for evidence. I won’t share your messages.</p>
+            {data.followUp.map(contact => <label key={contact.key} className="flex min-h-11 items-center gap-2">
+              <input type="checkbox" checked={contact.enabled} disabled={saving || offline || busy}
+                onChange={e => void update({ followUp: { key: contact.key, enabled: e.target.checked } })} />
+              <span className="min-w-0 wrap-anywhere">{contact.name}</span>
+              {contact.enabled && <span className="ml-auto text-right text-[13px] text-fog">
+                {contact.pending ? contact.pending > 1 ? `${contact.pending} waiting` : contact.read ? "Read, awaiting reply" : "Sent, awaiting reply"
+                  : contact.answered ? "Reply received" : null}
+              </span>}
+            </label>)}
+          </fieldset> : null}
           <button type="button" disabled={offline || busy} aria-disabled={saving} aria-describedby="manager-review-cost"
             className="btn btn-pi aria-disabled:opacity-50" onClick={() => void update({ heartbeat: !heartbeat })}>
             {saving ? "Saving…" : heartbeat ? "Pause check-ins" : "Start check-ins"}

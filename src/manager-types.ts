@@ -38,6 +38,7 @@ export interface ManagerState {
   heartbeat: boolean;
   autonomous?: boolean;
   fixReleaseJobs?: string[];
+  followUp?: { key: string; name: string; enabled: boolean; pending: number; read: number; answered: boolean }[];
   lastCheck: number | null;
   lastReview: number | null;
   reviewError: string | null;

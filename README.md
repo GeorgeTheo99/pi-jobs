@@ -566,7 +566,24 @@ The home conversation and its history stay the same. The stable peer key is `@ma
 questions together. On wide screens, read them beside your conversation or switch to **Work**.
 On smaller screens, switch between **Conversation** and **Agent messages**. **Reply** opens
 the sender’s conversation. **Ask Chief of Staff** attaches just that message to your draft.
-Nothing is shared until you send it. A pending question can only be answered in its own chat.
+By default nothing is shared until you send it. A pending tool question can only be answered
+in its own chat.
+
+**Follow up with agents** is an optional setting under **Autonomous**, off for each agent
+by default. Both sides must allow team messages and the agent must also allow owner messages.
+Select the agents whose new report excerpts, notifications and unanswered questions you want
+the Chief of Staff to review. It doesn't send your messages, another agent’s reports, tool
+dialogs or the general Inbox into these reviews. Turning it on starts with new messages,
+not the chat history. Role or permission changes invalidate the grant.
+
+The server can use an extra tool-free Pi review for one message every ten minutes. It can
+ask **only the sender** for read-only evidence, bring a decision to you, or leave an
+informational update alone. An internal request does not wake the recipient. Their next eligible
+turn can answer. Sent requests, read receipts and substantive replies are tracked separately
+from your unread badge, including across restarts. Unanswered requests remain in the Chief’s
+brief and are flagged after a day. Replies are not proof of completion and cannot authorize
+work or releases. Pausing autonomous work pauses follow-up. Unchecking an agent stops tracking
+it without unsending a message.
 
 The Chief of Staff badge includes agent messages and flags outstanding questions. Read state
 for agent messages is shared across your devices: mark messages read in the feed, or view
@@ -616,7 +633,7 @@ Changing launcher or signing in with a different token resumes the transcript in
 process. An interrupted request is never automatically replayed. The authenticated API
 provides `GET /api/manager` (recent messages, `?before=<id>` for earlier ones), `/attention`,
 `/stream` (SSE using the Authorization header), `POST /api/manager/messages`, `/steer`, `/answer`,
-`/cancel` and `PATCH /api/manager` (`heartbeat`, `autonomous` or `agent`). Answers are bound to both the
+`/cancel` and `PATCH /api/manager` (`heartbeat`, `autonomous`, `agent` or `followUp`). Answers are bound to both the
 turn and the specific question. A second browser can't reuse an old approval.
 For steering, send `{turn, message}` to `/api/manager/steer` or
 `/api/channels/:key/steer` using the personal token that started that turn.
@@ -967,13 +984,14 @@ get no new access on upgrade. The form suggests **Me only** for a new profile.
   Each conversation uses a separate, continuing Pi session with its profile's launcher.
   Assigned agents post a personal note or an excerpt of their final report with a run link.
   Empty conversations can start with the latest matching result from the past day. Automatic
-  report excerpts are for you, not inputs to the general chat or another agent.
+  report excerpts are for you unless you explicitly share them or enable follow-up with that agent.
   Turning off owner messages stops an active turn, not its jobs, and keeps history for later.
   This is in-app messaging, not a new external notification service. **Open in Pi**
   stays available for owner-initiated terminal topics regardless of messaging settings.
 - Both agents must allow peer messages. For the Chief of Staff, use **Edit** in Agents.
   Messages wait in the recipient's mailbox and the next eligible turn sees an unread count.
-  A peer message never starts a job or model turn, answers a dialog, or transfers permission.
+  A peer message never starts a job, answers a dialog, or transfers permission. The optional
+  Chief of Staff follow-up review runs on the regular check-in clock.
   If either side opts out, their messages are unavailable until both opt back in.
   Old notifications and mail are not fed to a replacement role or launcher.
 - **Approve runs** and **Release changes** are independent. Both default off. An agent

@@ -245,6 +245,21 @@ test("opening the page costs no turn; the owner can enable reviews, type or use 
   expect(signal.aborted).toBe(true);
 });
 
+test("agent follow-up is per sender and a read receipt isn't a reply", async () => {
+  render(<ManagerPage />);
+  const contact = { key: "sam", name: "Sam", enabled: true, pending: 1, read: 0, answered: false };
+  const show = (patch = {}) => act(async () => frame({ heartbeat: true, autonomous: true, followUp: [{ ...contact, ...patch }] }));
+  await show();
+  fireEvent.click(screen.getByRole("button", { name: "Check-ins: Autonomous" }));
+  expect(screen.getByText("Sent, awaiting reply")).toBeTruthy();
+  await show({ read: 1 });
+  expect(screen.getByText("Read, awaiting reply")).toBeTruthy();
+  await show({ pending: 0, answered: true });
+  expect(screen.getByText("Reply received")).toBeTruthy();
+  await act(async () => fireEvent.click(screen.getByRole("checkbox", { name: /Sam/ })));
+  expect(api.changeManager).toHaveBeenCalledWith({ followUp: { key: "sam", enabled: false } });
+});
+
 test("a background review leaves chat and the starter questions available", async () => {
   render(<ManagerPage />);
   await act(async () => frame());

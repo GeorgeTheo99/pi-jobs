@@ -115,7 +115,16 @@ export function managerRoutes(ctx: AppContext, manager: JobManager): Route[] {
     ["PATCH", /^\/api\/manager$/, async req => {
       const body = await readJson(req);
       if (Object.keys(body).length !== 1) throw new HttpError(400, "Change one Job Manager setting at a time.");
-      if (typeof body.heartbeat === "boolean") manager.setHeartbeat(body.heartbeat);
+      if ("followUp" in body) {
+        if (!ctx.store.listTokens().some(t => t.id === ctx.sessions.get(req)!.id)) throw new HttpError(403, "Sign in with a personal token.");
+        const f = body.followUp;
+        if (!f || typeof f !== "object" || Object.keys(f).some(k => !["key", "enabled", "track"].includes(k)) ||
+            !("key" in f) || typeof f.key !== "string" || !("enabled" in f) || typeof f.enabled !== "boolean" ||
+            ("track" in f && (!f.enabled || typeof f.track !== "number" || !Number.isSafeInteger(f.track) || f.track < 1))) {
+          throw new HttpError(400, "Select an agent and whether to follow up.");
+        }
+        manager.setFollowUp(f.key, f.enabled, "track" in f ? f.track as number : undefined);
+      } else if (typeof body.heartbeat === "boolean") manager.setHeartbeat(body.heartbeat);
       else if (typeof body.autonomous === "boolean") manager.setAutonomous(body.autonomous);
       else if (body.agent === null || typeof body.agent === "string") {
         const error = body.agent === null ? null : await agentError(body.agent, ctx.store.getSettings(), ctx.runner.piModels);

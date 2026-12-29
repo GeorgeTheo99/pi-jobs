@@ -37,6 +37,9 @@ test("Factory Manager leads with context but only interactive turns offer decisi
   assert.match(heartbeat, /Link the relevant phrase naturally/);
   assert.match(heartbeat, /ask the actual question first/);
   assert.match(interactive, /Take the next permitted step/);
+  assert.match(interactive, /Refresh the queue after changes/);
+  assert.match(interactive, /Distinguish sent, read, answered, blocked and verified/);
+  assert.match(heartbeat, /a substantive agent reply/);
   assert.match(interactive, /direction, not approval/);
   assert.doesNotMatch(heartbeat, /relevant IDs at the end|I'd check which/);
   assert.doesNotMatch(heartbeat, /ask_user|Owner message:|pi-jobs-flow/);

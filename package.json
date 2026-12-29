@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.58.0",
+  "version": "0.59.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Steer the Chief of Staff and named agents while they work. Send a correction without stopping the turn, see when it’s queued, and get a warning if delivery isn’t confirmed."
+    "releaseNotes": "Choose which agents the Chief of Staff follows up with. Track unanswered requests separately from read receipts and keep outstanding work visible after partial progress."
   },
   "private": true,
   "license": "Apache-2.0",

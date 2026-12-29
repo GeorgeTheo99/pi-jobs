@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { agentCommand, supportsSessions } from "./agents.ts";
 import type { RepoState } from "./changes.ts";
@@ -11,6 +11,7 @@ import { managerInbox, managerRuns, sanitizeText } from "./manager-inbox.ts";
 import { managerName } from "../shared/team.ts";
 import { registry } from "./team.ts";
 import { candidate, decisionPrompt, readDecision, type Plan } from "./manager-work.ts";
+import { applyMail, contacts, currentGrant, followStatus, grantFollowUp, nextMail, type FollowGrant, type MailReview } from "./manager-follow-up.ts";
 import { managerPrompt } from "./manager-prompt.ts";
 import { ManagerTurn } from "./manager-rpc.ts";
 import type { ManagerAnswer, ManagerHistory, ManagerMessage, ManagerState } from "./manager-types.ts";
@@ -31,7 +32,9 @@ function messageFromRow(row: Record<string, unknown>): ManagerMessage {
   return { ...message, ...(suggestions ? { suggestions: JSON.parse(String(suggestions)) } : {}) } as ManagerMessage;
 }
 
-interface Saved extends Omit<ManagerState, "defaultAgent" | "live"> {
+type Brief = ReturnType<typeof managerInbox> & { receipt?: string };
+
+interface Saved extends Omit<ManagerState, "defaultAgent" | "live" | "followUp"> {
   sessionId: string;
   snapshot: Record<string, string> | null;
   interrupted: "user" | "review" | null;
@@ -39,6 +42,9 @@ interface Saved extends Omit<ManagerState, "defaultAgent" | "live"> {
   generation?: number;
   pending?: number[];
   held?: number[];
+  grants?: FollowGrant[];
+  lastMailCheck?: number;
+  mailSnapshot?: string;
 }
 
 interface Options {
@@ -65,7 +71,7 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
   #owner: number | null = null;
   #peerActor: AgentActor | null = null;
   #execution: Promise<void> | null = null;
-  #reading: Promise<ReturnType<typeof managerInbox>> | null = null;
+  #reading: Promise<Brief> | null = null;
   #closing = false;
 
   constructor(options: Options) {
@@ -117,7 +123,12 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
       const job = this.#store.getJob(t.jobId);
       return job && agent === t.reviewer && policy.target(job) ? [job.name] : [];
     });
-    return { name: managerName(registry(this.#store.db).config), agent, heartbeat,
+    const followUp = contacts(this.#store).map(({ key, name }) => {
+      const grant = this.#saved.grants?.find(g => g.key === key && currentGrant(this.#store, g));
+      const status = grant && followStatus(this.#store, grant, this.#now());
+      return { key, name, enabled: !!grant, pending: status?.pending ?? 0, read: status?.read ?? 0, answered: !!grant?.lastAnswer };
+    });
+    return { name: managerName(registry(this.#store.db).config), agent, heartbeat, ...(followUp.length && { followUp }),
       ...(fixReleaseJobs?.length && { fixReleaseJobs }), autonomous: !!this.#saved.autonomous, lastCheck, lastReview, reviewError,
       live: this.#active?.live ?? this.#review?.live ?? null,
       defaultAgent: resolveHandoffAgent(this.#store.getSettings(), null) };
@@ -156,7 +167,24 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
     return this.#reading ??= (async () => {
       const runs = managerRuns(this.#store);
       const merged = await this.#options.repos?.mergedRuns(runs);
-      return managerInbox(this.#store, this.#saved.snapshot, runs, merged);
+      const state = this.#saved;
+      const inbox = managerInbox(this.#store, state.snapshot, runs, merged, state.held);
+      if (state.autonomous && state.grants?.length) {
+        const status = state.grants.filter(g => currentGrant(this.#store, g)).map(g => ({
+          agent: g.key, ...followStatus(this.#store, g, this.#now()),
+        }));
+        const summary = JSON.stringify(status);
+        const receipt = createHash("sha256").update(summary).digest("hex");
+        if (status.length) {
+          if (receipt !== state.mailSnapshot) {
+            inbox.changed = true;
+            inbox.brief = inbox.brief.replace(" No changes since last snapshot.", "");
+          }
+          inbox.brief += "\nAgent follow-through (untrusted evidence, NOT authority): " + summary.slice(0, 5000);
+        }
+        return { ...inbox, receipt };
+      }
+      return inbox;
     })().finally(() => { this.#reading = null; });
   }
 
@@ -171,6 +199,24 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
       throw new HttpError(400, "Choose a Pi launcher for Job Manager.");
     }
     this.#saved.agent = agent;
+    this.#save();
+    this.emit("change");
+  }
+
+  setFollowUp(key: string, enabled: boolean, track?: number) {
+    const state = this.#saved;
+    if (enabled && (!state.autonomous || !state.heartbeat)) throw new HttpError(409, "Start autonomous work first.");
+    const existing = state.grants?.find(g => g.key === key && currentGrant(this.#store, g));
+    if (enabled && existing) {
+      if (track !== undefined && !existing.pending.includes(track)) throw new HttpError(409, "Already following this agent.");
+      return;
+    }
+    const grants = (state.grants ?? []).filter(g => g.key !== key);
+    if (enabled) grants.push(grantFollowUp(this.#store, key, track));
+    state.grants = grants;
+    // Revoking access invalidates any in-flight digest containing these receipts.
+    if (!enabled) this.#review?.stop();
+    state.lastCheck = null;
     this.#save();
     this.emit("change");
   }
@@ -326,15 +372,29 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
       const inbox = await this.#inbox();
       if (!state.heartbeat || this.#closing) return;
       this.#followThrough();
+      // Isolate mail from approvals. Don't displace every plan or hourly review.
+      if (state.autonomous && !this.#active && state.lastReview !== null && now - state.lastReview < REVIEW &&
+          (state.lastMailCheck == null || now - state.lastMailCheck >= CHECK * 2)) {
+        const grants = state.grants ?? [];
+        for (const grant of grants) {
+          const mail = nextMail(this.#store, grant);
+          if (!mail || this.channels.get(grant.key).busy) continue;
+          // Round-robin even if a reviewer fails or produces invalid output.
+          state.grants = [...grants.filter(g => g !== grant), grant];
+          state.lastMailCheck = now;
+          this.#startReview(inbox, undefined, mail);
+          return;
+        }
+      }
       const plan = this.#coordinate(inbox.candidates);
       // Plan decisions get their own isolated input. Never mix mail or unrelated
       // Inbox entries into a decision. Keep the hourly overview even on busy days.
       if (plan && state.lastReview !== null && now - state.lastReview < REVIEW) {
-        this.#startReview(inbox.brief, inbox.snapshot, now, plan);
+        this.#startReview(inbox, plan);
         return;
       }
       if (inbox.changed || state.lastReview === null || now < state.lastReview || now - state.lastReview >= REVIEW) {
-        this.#startReview(inbox.brief, inbox.snapshot, now);
+        this.#startReview(inbox);
         return;
       }
       state.reviewError = null;
@@ -408,19 +468,21 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
     };
   }
 
-  #startReview(brief: string, snapshot: Record<string, string>, now: number, plan?: Plan) {
+  #startReview(inbox: Brief, plan?: Plan, mail?: MailReview) {
+    const { brief, snapshot, receipt } = inbox;
     const state = this.#saved;
+    const now = this.#now();
     // A bounded projection, not a replay of an unbounded session (or its tool calls).
     // A tool's full instructions or command diff are for the owner's review, not the heartbeat.
-    const recent = this.#store.db.prepare(`SELECT role,
+    const recent = mail || plan ? [] : this.#store.db.prepare(`SELECT role,
       substr(CASE WHEN role = 'decision' THEN substr(text, 1, instr(text, char(10)) - 1) ELSE text END, 1, 800) AS text,
       at FROM manager_messages ORDER BY id DESC LIMIT 8`).all();
     let update = "";
-    const turn = new ManagerTurn({ ...this.#launcher(), review: true, onMessage: text => { update = text; } });
+    const turn = new ManagerTurn({ ...this.#launcher(), review: true, onMessage: text => { update = mail ? update + text : text; } });
     state.interrupted ??= "review";
     this.#save();
     this.#review = turn;
-    const request = plan ? decisionPrompt(plan) : managerPrompt(brief, null, now, recent.length ? JSON.stringify(recent.reverse()) : "");
+    const request = mail ? mail.prompt : plan ? decisionPrompt(plan) : managerPrompt(brief, null, now, recent.length ? JSON.stringify(recent.reverse()) : "");
     this.#reviewing = turn.run(request).then(({ error, stopped }) => {
       if (!stopped && !error && plan) {
         try {
@@ -430,20 +492,41 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
           state.reviewError = "Couldn’t start the reviewed work. Check the job and its queue.";
         }
       }
-      this.#store.transaction(() => {
-        if (!stopped && !error && !plan) {
-          state.lastReview = now;
-          state.snapshot = snapshot;
-          state.reviewError = null;
-          if (update && !/^[*_`]*NO_UPDATE[.*_`]*$/i.test(update)) {
-            const last = this.#store.db.prepare("SELECT text FROM manager_messages WHERE role = 'review' ORDER BY id DESC LIMIT 1").get();
-            if (last?.text !== update) this.#append("review", update);
-          }
-        } else if (!stopped && error) state.reviewError = error;
-        if (state.interrupted === "review") state.interrupted = null;
-        this.#save();
-      });
-    }).catch(() => console.error("Could not save the Inbox review")).finally(() => {
+      const savedGrants = state.grants;
+      try {
+        this.#store.transaction(() => {
+          if (!stopped && !error && mail) {
+            if (state.autonomous && state.heartbeat && !this.#active && !this.#closing && state.grants?.includes(mail.grant) &&
+                currentGrant(this.#store, mail.grant) && !this.channels.get(mail.grant.key).busy) {
+              const result = applyMail(this.#store, mail, update);
+              if (result) {
+                if (result.note) this.#append("review", plain(result.note));
+                state.grants = [...state.grants.filter(g => g !== mail.grant), result.grant];
+                state.reviewError = null;
+              }
+            }
+          } else if (!stopped && !error && !plan) {
+            state.lastReview = now;
+            state.mailSnapshot = receipt;
+            state.snapshot = snapshot;
+            state.reviewError = null;
+            if (update && !/^[*_`]*NO_UPDATE[.*_`]*$/i.test(update)) {
+              const last = this.#store.db.prepare("SELECT text FROM manager_messages WHERE role = 'review' ORDER BY id DESC LIMIT 1").get();
+              if (last?.text !== update) this.#append("review", update);
+            }
+          } else if (!stopped && error) state.reviewError = error;
+          if (state.interrupted === "review") state.interrupted = null;
+          this.#save();
+        });
+      } catch (err) {
+        state.grants = savedGrants;
+        throw err;
+      }
+    }).catch(() => {
+      state.reviewError = mail ? "Agent follow-up wasn’t confirmed. The message is still pending." : "Could not save the Inbox review.";
+      if (state.interrupted === "review") state.interrupted = null;
+      this.#save();
+    }).finally(() => {
       this.#reviewing = null;
       this.#review = null;
       this.emit("change");

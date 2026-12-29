@@ -39,7 +39,7 @@ export function teamRoutes({ sessions, store, runner, handoffs, manager }: AppCo
       });
       if (manager && result.applied && result.changes.length) {
         manager.channels.reconcile();
-        if (config.managerName !== current.managerName) manager.emit("change");
+        manager.emit("change");
       }
       return result;
     }],
