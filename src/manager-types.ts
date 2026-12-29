@@ -24,6 +24,9 @@ export interface ManagerLive {
   review: boolean;
   text: string;
   activity: string;
+  /** Public checklist title only, never tool arguments or command output. */
+  step?: string;
+  waitingSince?: number;
   /** Transcript IDs accepted for this turn but not yet consumed by Pi. */
   queued?: number[];
   question: ManagerQuestion | null;

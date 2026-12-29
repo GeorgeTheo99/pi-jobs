@@ -19,6 +19,8 @@ export interface OutcomeItem {
   jobId: number | null;
   jobName: string | null;
   headline: string | null;
+  /** This link is a scheduled command, not an unrelated item from the same job. */
+  scheduled?: boolean;
   /** Latest attempt, following a combined item until it is split. Null if removed. */
   runId: number | null;
   batchId: number | null;
@@ -43,14 +45,42 @@ export function linkedProgress(link: OutcomeItem): string | null {
   if (link.mode === "ask" && link.status === "succeeded") return "Question answered";
   return null;
 }
+export interface OutcomeSchedule {
+  jobId: number;
+  jobName: string;
+  /** Newest scheduled occurrences first. Retries belong to one occurrence. */
+  checks: { itemId: number; runId: number; at: string; status: string }[];
+}
+
 export interface Outcome extends OutcomeDraft {
   id: number;
   status: OutcomeStatus;
   items: OutcomeItem[];
   history: OutcomeEvent[];
+  schedules?: OutcomeSchedule[];
+  /** Personal UI only. Commentary is not evidence of verification. */
+  discussion?: { at: string; text: string };
   /** Changes when the outcome or its linked work changes. */
   revision: string;
 }
+/** Never let an older scheduled failure override the current observation. */
+export function outcomeSignal(row: Outcome) {
+  const schedules = row.schedules ?? [];
+  const failed = (status: string | null) => status === "failed" || status === "timed_out";
+  if (row.items?.some(link => !link.scheduled && failed(link.status))) return { label: "Linked run failed", failed: true };
+  if (!schedules.length) return null;
+  const latest = schedules.map(s => s.checks[0]!.status);
+  if (latest.some(failed)) return { label: "Latest scheduled check failed", failed: true };
+  if (latest.includes("running")) return { label: "Scheduled check running", failed: false };
+  if (latest.includes("queued")) return { label: "Scheduled check queued", failed: false };
+  if (!latest.every(s => s === "succeeded")) return { label: "Check interrupted", failed: false };
+  if (schedules.length > 1) return { label: "Latest scheduled checks passed", failed: false };
+  const checks = schedules[0]!.checks;
+  const streak = checks.findIndex(check => check.status !== "succeeded");
+  return { label: streak === 1 || checks.length === 1 ? "Latest scheduled check passed"
+    : `Last ${streak < 0 ? checks.length : streak} scheduled checks passed`, failed: false };
+}
+
 export type OutcomeChange = { revision: string } & (
   | { action: "edit"; draft: OutcomeDraft }
   | { action: "verify" | "stop" | "reopen"; note: string }

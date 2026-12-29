@@ -56,6 +56,25 @@ beforeEach(() => {
 
 afterEach(() => { setChatDraft("job-manager", ""); vi.restoreAllMocks(); });
 
+test("expand a live wait to inspect the step and open a running or queued run", async () => {
+  const runs = vi.spyOn(api, "activeRuns").mockResolvedValue([
+    { id: 71, status: "running", jobName: "Payments" }, { id: 72, status: "queued", jobName: "Reports" },
+  ]);
+  render(<ManagerPage />);
+  await act(async () => frame({ live: { ...live, activity: "wait for jobs", step: "Verify delivery", waitingSince: Date.now() } }));
+  const button = screen.getByRole("button", { name: /Waiting for background work/ });
+  expect(runs).not.toHaveBeenCalled();
+  fireEvent.click(button);
+  expect(screen.getByText("Verify delivery")).toBeTruthy();
+  expect((await screen.findByRole("link", { name: "Payments #71 Running" })).getAttribute("href")).toBe("/runs/71");
+  expect(screen.getByRole("link", { name: "Reports #72 Queued" }).getAttribute("href")).toBe("/runs/72");
+  fireEvent.click(button);
+  expect(screen.queryByText("Verify delivery")).toBeNull();
+  runs.mockResolvedValue([]);
+  fireEvent.click(button);
+  expect(await screen.findByText("No active pi-jobs runs")).toBeTruthy();
+});
+
 test("a held plan drafts an editable reply without authorizing work or replacing another answer", async () => {
   render(<ManagerPage />);
   const messages: ManagerFrame["messages"] = [{ id: 10, at: 100, role: "review", text: "**Split the routing fix?**",

@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { interactivePiArgv, withSession } from "./agents.ts";
 import { HttpError, newToken, safeEqual } from "./http.ts";
+import { sanitizeText } from "./manager-inbox.ts";
 import type { ManagerAnswer, ManagerLive, ManagerQuestion } from "./manager-types.ts";
 import { runInGroup, terminate, withoutSessionEnv, type ProcessHandle } from "./process.ts";
 
@@ -423,10 +424,18 @@ export class ManagerTurn {
       case "tool_execution_start":
         if (review) return this.#fail("A review tried to use a tool. Check the configured Pi launcher.");
         if (event.toolName === "ask_user") this.#askUser = record(event.args).allow_custom !== false;
+        if (event.toolName === "wait_for_jobs") this.live.waitingSince = Date.now();
         this.live.activity = typeof event.toolName === "string" ? event.toolName.slice(0, 90).replaceAll("_", " ") : "Working";
         onChange();
         break;
       case "tool_execution_end":
+        if (event.toolName === "wait_for_jobs") delete this.live.waitingSince;
+        if (event.toolName === "update_steps" && !event.isError) {
+          const steps = record(record(record(event.result).details).state).steps;
+          const title = Array.isArray(steps) && record(steps.find(s => record(s).status === "in_progress")).title;
+          if (typeof title === "string") this.live.step = sanitizeText(title, 120);
+          else delete this.live.step;
+        }
         if (event.toolName === "ask_user") { this.#askUser = false; this.#custom = null; }
         this.live.activity = "Working";
         onChange();

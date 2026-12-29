@@ -1,7 +1,7 @@
-import { ArrowDown, ArrowRight, ArrowUp, CircleHelp, FileCheck, LoaderCircle, Square, X } from "lucide-react";
+import { ArrowDown, ArrowRight, ArrowUp, ChevronDown, CircleHelp, FileCheck, LoaderCircle, Square, X } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useLocation, useOutletContext, useParams, useSearchParams } from "react-router-dom";
-import type { ManagerAnswer, ManagerMessage, ManagerQuestion } from "../../../src/manager-types";
+import type { ManagerAnswer, ManagerLive, ManagerMessage, ManagerQuestion } from "../../../src/manager-types";
 import { DEFAULT_MANAGER_NAME, type AgentMail } from "../../../shared/team";
 import { AgentSelect } from "@/components/AgentSelect";
 import { ManagerHeader } from "@/components/ManagerHeader";
@@ -19,6 +19,7 @@ import { ErrorNote, Skeleton } from "@/components/ui";
 import { agentLabel, api } from "@/lib/api";
 import { getChatDraft, setChatDraft } from "@/lib/chatState";
 import { dateTime } from "@/lib/format";
+import { usePoll } from "@/lib/usePoll";
 import { useManager } from "@/lib/useManager";
 
 const Message = memo(function Message({ message, name, profile, queued, onDraft }: {
@@ -97,6 +98,49 @@ function typedConfirmation(value: string) {
   if (/^(?:yes|confirm|proceed)[.!]?$/i.test(value.trim())) return true;
   if (/^(?:no|decline)[.!]?$/i.test(value.trim())) return false;
   return null;
+}
+
+function ActiveRuns() {
+  const { data, error, refresh } = usePoll(api.activeRuns, 5000);
+  if (error) return <div><ErrorNote error={error} /><button className="btn btn-ghost" onClick={() => void refresh()}>Retry</button></div>;
+  if (!data) return <Skeleton rows={1} />;
+  if (!data.length) return <p>No active pi-jobs runs</p>;
+  return <section aria-label="Active runs" className="max-h-56 overflow-y-auto">
+    <h3 className="font-medium">Active pi-jobs runs</h3>
+    {data.map(run => <Link key={run.id} to={`/runs/${run.id}`} className="flex min-h-11 items-center justify-between gap-3 hover:text-bone">
+      <span className="text-amber underline underline-offset-2 wrap-anywhere">{`${run.jobName} #${run.id}`}</span>{" "}
+      <span>{run.status === "running" ? "Running" : "Queued"}</span>
+    </Link>)}
+  </section>;
+}
+
+function LiveActivity({ live }: { live: ManagerLive }) {
+  const [open, setOpen] = useState(false);
+  const panel = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const node = panel.current;
+    if (!open || !node) return;
+    const reveal = () => node.scrollIntoView?.({ block: "nearest" });
+    reveal();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [open]);
+  const label = live.waitingSince ? "Waiting for background work" : live.activity;
+  return <div ref={panel} className="max-w-prose text-sm text-fog">
+    <button type="button" aria-label={label} aria-expanded={open} onClick={() => setOpen(!open)}
+      className="group flex min-h-11 items-center gap-2 text-left hover:text-bone">
+      <LoaderCircle aria-hidden className="size-4 animate-spin text-amber motion-reduce:animate-none" />
+      <span role="status" className="first-letter:uppercase">{label}</span>
+      <ChevronDown aria-hidden className="size-4 group-aria-expanded:rotate-180" />
+    </button>
+    {open && <div className="space-y-2 pl-6">
+      {live.step && <p className="text-bone wrap-anywhere">{live.step}</p>}
+      {live.waitingSince && <p>Pi has been waiting since {dateTime(new Date(live.waitingSince).toISOString())}.</p>}
+      <ActiveRuns />
+    </div>}
+  </div>;
 }
 
 const suggestions = ["What needs my attention?", "What’s ready to release?", "Find related failures"];
@@ -307,12 +351,7 @@ function Conversation({ profileKey }: { profileKey?: string }) {
                 ? value => { updateDraft(value); editor.current?.focus(); } : undefined} />)}
           </div>
           {live?.text && <Markdown text={profile ? live.text : live.text.split(/```pi-jobs-(?:flow|outcome)/)[0]} className="max-w-[72ch]" />}
-          {question ? <Question key={replyId} question={question} onAnswer={answer} busy={disabled} /> : live && !live.review && (
-            <p role="status" className="flex items-center gap-2 text-sm text-fog">
-              <LoaderCircle aria-hidden className="size-4 animate-spin text-amber motion-reduce:animate-none" />
-              <span className="first-letter:uppercase">{live.activity}</span>
-            </p>
-          )}
+          {question ? <Question key={replyId} question={question} onAnswer={answer} busy={disabled} /> : live && !live.review && <LiveActivity key={live.id} live={live} />}
         </div>
       </div>}
       <div className={empty

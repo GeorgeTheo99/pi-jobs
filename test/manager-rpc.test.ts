@@ -43,6 +43,16 @@ test("manager streams only visible text and tool names; reviews cannot change th
   assert.equal(calls[1].id, undefined);
 });
 
+test("a live wait exposes the public checklist step and time, not IDs, notes or tool output", async t => {
+  const { make, events } = fixture(t);
+  const turn = make();
+  await turn.run("[wait]");
+  const waiting = events.map(text => JSON.parse(text)).find(e => e.waitingSince);
+  assert.equal(waiting.step, "Verify delivery");
+  assert.doesNotMatch(events.join(""), /private|Earlier/);
+  assert.equal(turn.live.waitingSince, undefined);
+});
+
 test("Pi questions take a single matching answer and preserve typed replies", async t => {
   const { make, replies } = fixture(t);
   const answered: string[] = [];

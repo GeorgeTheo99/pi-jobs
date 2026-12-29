@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.59.0",
+  "version": "0.60.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Choose which agents the Chief of Staff follows up with. Track unanswered requests separately from read receipts and keep outstanding work visible after partial progress."
+    "releaseNotes": "Expand live activity to inspect ongoing work and open runs. Outcomes now follows scheduled command checks, shows the next check and surfaces recent Chief of Staff updates."
   },
   "private": true,
   "license": "Apache-2.0",

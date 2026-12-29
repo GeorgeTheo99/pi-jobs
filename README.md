@@ -260,6 +260,14 @@ proposal opens an editable draft. Only **Start tracking** saves it.
 - Set a goal and observable success criteria. Link up to 50 items, even from different
   jobs. A batch links its originals, so the outcome follows them through splits, new
   batches and follow-ups. Missing work stays visible if its job is deleted.
+- For scheduled command items, open outcomes also show the three most recent scheduled
+  checks from the first linked occurrence onward, with links to their runs and the next
+  due time. Automatic retries count once; manual runs and their retries don't count. Changes update the review brief
+  and invalidate stale decisions. Original links stay intact. Checks are observations,
+  not proof that the command, environment or success criteria stayed the same.
+- The personal Outcomes view quotes the latest short line explicitly mentioning
+  “Outcome #N” from the last 100 Chief of Staff replies and reviews since the last
+  tracking decision. This is discussion, not verification or an assignment.
 - The Chief of Staff sees open outcomes in its bounded brief. The existing optional heartbeat
   can flag changes; it cannot start work. Linked agents receive open goals and criteria
   on future turns, as do related **Open in Pi** briefings. Use non-sensitive text suitable
@@ -543,7 +551,10 @@ call. Steering doesn't interrupt a running command, answer a confirmation or res
 session. If Pi can't confirm delivery, check the conversation before resending. Pending
 updates aren't replayed on a later turn.
 
-Pi streams its reply and current activity. Choose an option or type your own answer.
+Pi streams its reply and current activity. Expand the activity to see the current
+checklist step when available and open any running or queued pi-jobs run. A wait
+can also be for Pi's own background work, separate from those runs. Choose an
+option or type your own answer.
 For example, **Start combined run** covers all the items listed in one decision.
 Read the branch and release consequences before acting; **View instructions** shows
 the exact brief. A combined run always needs a separate release review. The named action

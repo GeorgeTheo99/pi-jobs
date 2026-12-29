@@ -1,12 +1,13 @@
 import { ArrowLeft, ArrowUpRight, ChevronRight, CircleCheck, MessageCircle, Plus, RotateCcw } from "lucide-react";
 import { useContext, useLayoutEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { linkedProgress, type Outcome, type OutcomeChange, type OutcomeDraft, type OutcomeItem } from "../../../../shared/outcomes";
+import { linkedProgress, outcomeSignal, type Outcome, type OutcomeChange, type OutcomeDraft, type OutcomeItem } from "../../../../shared/outcomes";
 import { api, type Job } from "@/lib/api";
 import { dateTime } from "@/lib/format";
 import { itemTitle, type Item } from "@/lib/items";
 import { ManagerName } from "@/lib/useManager";
 import { usePoll, useRefreshOnChange } from "@/lib/usePoll";
+import { Markdown } from "../Markdown";
 import { OpenInPi } from "../OpenInPi";
 import { ErrorNote, PageHeader, Skeleton } from "../ui";
 
@@ -112,14 +113,14 @@ function OutcomeList({ rows, selected, choose }: { rows: Outcome[]; selected?: O
   const closed = rows.filter(row => row.status !== "open");
   function entry(row: Outcome) {
     const count = row.items.length;
-    const failed = row.items.some(link => link.status === "failed" || link.status === "timed_out");
+    const signal = outcomeSignal(row);
     return <li key={row.id}>
       <button type="button" data-outcome={row.id} aria-current={row.id === selected?.id || undefined} onClick={() => choose(row.id)}
         className="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-3 text-left hover:bg-inkwell @3xl:aria-current:bg-inkwell">
         <span className="min-w-0">
           <span className="line-clamp-3 font-semibold wrap-anywhere @3xl:group-aria-current:text-amber">{row.goal}</span>
-          <span className="mt-1 block text-[13px] text-fog">#{row.id} · {row.status !== "open" ? statuses[row.status] : count ? `${count} linked ${count === 1 ? "item" : "items"}` : "No linked work"}
-            {row.status === "open" && failed && <span className="text-coral"> · Failed run</span>}
+          <span className="mt-1 block text-[13px] text-fog">#{row.id} · {row.status !== "open" ? statuses[row.status] : signal ?
+              <span className={signal.failed ? "text-coral" : undefined}>{signal.label}</span> : count ? `${count} linked ${count === 1 ? "item" : "items"}` : "No linked work"}
           </span>
         </span>
         <ChevronRight aria-hidden className="size-4 shrink-0 text-fog @3xl:invisible @3xl:group-aria-current:visible @3xl:group-aria-current:text-amber" />
@@ -205,12 +206,36 @@ function Overview({ outcome, start, editing }: {
   </>;
 }
 
-function WorkSection({ outcome, onAsk, editing }: { outcome: Outcome; onAsk: Props["onAsk"]; editing: boolean }) {
+function ScheduledChecks({ outcome, jobs, editing }: { outcome: Outcome; jobs: Work["jobs"]; editing: boolean }) {
+  return outcome.schedules?.map(({ jobId, jobName, checks }) => {
+    const next = jobs.get(jobId)?.nextRunAt;
+    return <section key={jobId} className="mb-4 text-sm">
+      <Link className="inline-flex min-h-10 items-center gap-1 font-medium hover:text-amber" to={`/jobs/${jobId}`} target={editing ? "_blank" : undefined}>
+        {jobName}<ArrowUpRight aria-hidden className="size-4 shrink-0" />
+      </Link>
+      {checks.map(({ runId, at, status }) => <Link key={runId} to={`/runs/${runId}`} target={editing ? "_blank" : undefined}
+        className="group flex min-h-11 flex-wrap items-center justify-between gap-x-4 border-t border-steel/35 py-2">
+        <span className="group-hover:text-amber"><time dateTime={at}>{dateTime(at)}</time> <span className="text-amber underline underline-offset-2">#{runId}</span></span>
+        <span className={status === "failed" || status === "timed_out" ? "text-coral" : "text-fog"}>{status.replaceAll("_", " ")}</span>
+      </Link>)}
+      <p className="py-2 text-fog">{next ? <>Next check: <time dateTime={next}>{dateTime(next)}</time></> : "No next check scheduled"}</p>
+    </section>;
+  });
+}
+
+function WorkSection({ outcome, jobs, onAsk, editing }: { outcome: Outcome; jobs: Work["jobs"]; onAsk: Props["onAsk"]; editing: boolean }) {
   const manager = useContext(ManagerName);
-  const runIds = [...new Set(outcome.items.flatMap(link => link.runId === null ? [] : [link.runId]))];
+  const originals = outcome.items.filter(i => i.scheduled);
+  const work = outcome.items.filter(i => !i.scheduled);
+  const runIds = [...new Set([...outcome.items.flatMap(i => i.runId === null ? [] : [i.runId]),
+    ...(outcome.schedules ?? []).flatMap(s => s.checks.map(c => c.runId))])];
   return <div className="pt-2">
+    {outcome.discussion && <div className="mb-4 max-w-prose space-y-1">
+      <h3 className="text-sm text-fog">{manager} · {dateTime(outcome.discussion.at)}</h3>
+      <Markdown text={outcome.discussion.text} />
+    </div>}
     <div className={`flex flex-wrap items-center justify-between gap-3 pb-2 ${outcome.items.length ? "border-b border-steel/45" : ""}`}>
-      {outcome.items.length ? <h3 className="font-semibold">Linked work <span className="ml-1 font-normal text-fog tabular-nums">{outcome.items.length}</span></h3>
+      {originals.length ? <h3 className="font-semibold">Scheduled checks</h3> : outcome.items.length ? <h3 className="font-semibold">Linked work <span className="ml-1 font-normal text-fog tabular-nums">{outcome.items.length}</span></h3>
         : <p className="text-fog">No linked work</p>}
       {!editing && <div className="flex flex-wrap gap-2">
         {onAsk && <button type="button" className="btn btn-ghost whitespace-normal wrap-anywhere" onClick={() => onAsk(`Review outcome #${outcome.id} against its success criteria. What remains? Recommend only.`)}>
@@ -219,7 +244,13 @@ function WorkSection({ outcome, onAsk, editing }: { outcome: Outcome; onAsk: Pro
         {!!runIds.length && <OpenInPi scope="inbox" runIds={runIds} title={outcome.goal} />}
       </div>}
     </div>
-    <LinkedWork links={outcome.items} editing={editing} />
+    <ScheduledChecks outcome={outcome} jobs={jobs} editing={editing} />
+    {!!originals.length && !!work.length && <h3 className="font-semibold">Other linked work</h3>}
+    <LinkedWork links={work} editing={editing} />
+    {!!originals.length && <details className="border-t border-steel/45">
+      <summary className="cursor-pointer py-3 font-medium text-fog hover:text-bone">Originally linked checks</summary>
+      <LinkedWork links={originals} editing={editing} />
+    </details>}
     <History outcome={outcome} editing={editing} />
   </div>;
 }
@@ -231,7 +262,7 @@ export function FactoryOutcomes({ items, jobs, onAsk, initialDraft, repo }: Prop
   const [hidden, setHidden] = useState<string | null>(null);
   const matches = (outcome: Outcome) => repo === null || outcome.items.some(link => link.jobId !== null && jobs.get(link.jobId)?.repoPath === repo);
   const [preferred, setPreferred] = useState<number | undefined>(Number(id));
-  const { data, error, refresh, setData } = usePoll<Outcome[]>(api.outcomes, 15_000, [], {
+  const { data, error, refresh, setData } = usePoll<Outcome[]>(() => api.outcomes(true), 15_000, [], {
     onData: rows => setPreferred(previous => rows.find(row => row.id === previous && matches(row))?.id ?? rows.find(matches)?.id),
   });
   useRefreshOnChange(refresh);
@@ -302,7 +333,7 @@ export function FactoryOutcomes({ items, jobs, onAsk, initialDraft, repo }: Prop
           <Overview key={selected.id} outcome={selected} editing={!!edit} start={action => setEdit({ action, original: selected })} /> :
           <p role="status" className="text-fog">This outcome isn’t available{repo ? " in this repository" : ""}.</p>}
         {edit && <Editor items={items} jobs={jobs} edit={edit} latest={selected} cancel={() => setEdit(null)} saved={saved} refresh={refresh} />}
-        {selected && !editingGoal && <WorkSection key={`work-${selected.id}`} outcome={selected} onAsk={onAsk} editing={!!edit} />}
+        {selected && !editingGoal && <WorkSection key={`work-${selected.id}`} jobs={jobs} outcome={selected} onAsk={onAsk} editing={!!edit} />}
         {!edit && selected?.status === "open" && <button type="button" className="btn btn-ghost"
           onClick={() => setEdit({ action: "verify", original: selected })}><CircleCheck aria-hidden className="size-4" />Verify</button>}
       </article>

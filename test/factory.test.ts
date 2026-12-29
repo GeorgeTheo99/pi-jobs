@@ -66,6 +66,60 @@ async function fixture(t: TestContext) {
 }
 
 
+test("scheduled outcome evidence follows new occurrences, not manual runs or repeated attempts", async t => {
+  const { store, request, from } = await fixture(t);
+  const scheduled = () => store.createRun(from, "schedule", "command", null, "queued", "command");
+  const get = async () => await (await request("/outcomes/1")).json() as Outcome;
+  const root = scheduled();
+  store.updateRun(root.id, { status: "failed" });
+  await request("/outcomes", { goal: "Reliable checks", success: "Two scheduled passes", itemIds: [root.id] });
+  const first = await get();
+  const manual = store.createRun(from, "manual", "command", null, "queued", "command");
+  store.updateRun(manual.id, { status: "succeeded" });
+  assert.equal((await get()).revision, first.revision);
+  const rerun = store.createRetry(root, new Date());
+  store.updateRun(rerun.id, { requestedBy: "owner", status: "failed" });
+  const subsequent = store.createRetry(rerun, new Date());
+  store.updateRun(subsequent.id, { status: "succeeded" });
+  assert.deepEqual((await get()).schedules, first.schedules);
+  const next = scheduled();
+  store.updateRun(next.id, { status: "failed" });
+  const retry = store.createRetry(next, new Date());
+  const before = managerInbox(store, null);
+  store.updateRun(retry.id, { status: "succeeded" });
+  const after = managerInbox(store, before.snapshot);
+  assert.notEqual(before.snapshot["outcome:1"], after.snapshot["outcome:1"]);
+  assert.match(after.brief, new RegExp(`scheduled checks .*run #${retry.id} succeeded`));
+  const recovered = await get();
+  assert.deepEqual(recovered.schedules?.[0]?.checks.map(c => c.runId), [retry.id, root.id]);
+  assert.deepEqual(recovered.itemIds, [root.id]);
+  assert.equal(recovered.status, "open");
+  const verify = (revision: string) => request("/outcomes/1", { action: "verify", note: "Owner checked", revision });
+  assert.equal((await verify(first.revision)).status, 409);
+  const last = scheduled();
+  store.updateRun(last.id, { status: "succeeded" });
+  const verified = await (await verify((await get()).revision)).json() as Outcome;
+  // Preserve the linked item's latest attempt as well as the separate scheduled evidence.
+  assert.deepEqual(verified.history.at(-1)?.runIds, [subsequent.id, last.id, retry.id, root.id]);
+  scheduled();
+  assert.equal((await get()).schedules, undefined);
+});
+
+test("only personal requests may opt into recent, explicit Chief of Staff mentions", async t => {
+  const { store, request } = await fixture(t);
+  await request("/outcomes", { goal: "Invoices", success: "PDF opens", itemIds: [] });
+  const add = store.db.prepare("INSERT INTO manager_messages(role, text, at) VALUES (?,?,?)");
+  add.run("assistant", "Unrelated news\nOutcome #1: Waiting for the next check.", Date.now());
+  add.run("review", "Outcome #10: A different goal.", Date.now());
+  add.run("user", "Outcome #1: Private", Date.now());
+  const path = "/outcomes/1?discussion=1";
+  const get = async (url: string, key?: string) => await (await request(url, undefined, key)).json() as Outcome;
+  assert.equal((await get(path)).discussion?.text, "Outcome #1: Waiting for the next check.");
+  assert.equal((await get("/outcomes/1")).discussion, undefined);
+  assert.equal((await get(path, "manager")).discussion, undefined);
+  assert.doesNotMatch(managerInbox(store, null).brief, /Waiting for the next check|Unrelated|Private/);
+});
+
 test("a successful proposal cannot stand in for work awaiting approval or the subsequent attempt", async t => {
   const { store, request, to } = await fixture(t);
   const work = store.createRun(to, "manual", "pi", null, "awaiting_approval");

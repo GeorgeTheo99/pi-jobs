@@ -17,6 +17,13 @@ export function runRoutes(ctx: AppContext): Route[] {
   return [
     [
       "GET",
+      /^\/api\/runs\/active$/,
+      async () => store.db.prepare(`SELECT r.id, r.status, j.name AS jobName
+        FROM runs r JOIN jobs j ON j.id=r.job_id WHERE r.status IN ('running','queued')
+        ORDER BY r.status='running' DESC, r.id`).all(),
+    ],
+    [
+      "GET",
       /^\/api\/runs$/,
       async (_req, _params, url) => {
         const runs = store.listRuns({ jobId: intParam(url, "jobId"), limit: intParam(url, "limit") });

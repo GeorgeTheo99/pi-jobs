@@ -245,8 +245,11 @@ export function managerInbox(store: Store, previous: Snapshot | null, runs = man
 
   const outcomes = listOutcomes(store, true);
   for (const outcome of outcomes) {
-    const work = outcome.items.map(i => i.runId ? `#${i.itemId} → run #${i.runId} ${linkedProgress(i) ?? i.status}` : `#${i.itemId} unavailable`);
-    const links = work.slice(0, 8).join(", ") + (work.length > 8 ? ` (+${work.length - 8} more)` : "");
+    const checks = (outcome.schedules ?? []).map(s => `Job #${s.jobId} scheduled checks (newest first): ` +
+      s.checks.map(c => `${c.at.slice(0, 16)}Z run #${c.runId} ${c.status}`).join(", "));
+    const work = outcome.items.filter(i => !i.scheduled).map(i => i.runId ? `#${i.itemId} → run #${i.runId} ${linkedProgress(i) ?? i.status}` : `#${i.itemId} unavailable`);
+    const evidence = [...checks, ...work];
+    const links = evidence.slice(0, 8).join("; ") + (evidence.length > 8 ? ` (+${evidence.length - 8} more)` : "");
     add(`outcome:${outcome.id}`, outcome.revision,
       `Open outcome #${outcome.id}: ${sanitizeText(outcome.goal, 180)}. Success: ${sanitizeText(outcome.success, 300)}. ${links || "No linked work."}`, 1);
   }

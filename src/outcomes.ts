@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { Outcome, OutcomeDraft, OutcomeEvent, OutcomeItem, OutcomeStatus } from "../shared/outcomes.ts";
+import type { Outcome, OutcomeDraft, OutcomeEvent, OutcomeItem, OutcomeSchedule, OutcomeStatus } from "../shared/outcomes.ts";
 import { HttpError, readJson } from "./http.ts";
 import { summaryHeadline } from "./report.ts";
 import type { AppContext, Route } from "./routes/context.ts";
@@ -35,6 +35,29 @@ function draft(store: Store, input: unknown, existing: number[] = []): OutcomeDr
   return { goal: text(goal, "the desired outcome", 240), success: text(success, "how to verify it", 1500), itemIds: [...roots] };
 }
 
+/** Observe only scheduled command roots, not other work for the job or manual reruns. */
+function recentSchedules(store: Store, items: OutcomeItem[]): OutcomeSchedule[] {
+  const roots = items.filter(i => i.scheduled);
+  if (!roots.length) return [];
+  const query = store.db.prepare(`SELECT root.id AS itemId, coalesce(root.scheduled_for, root.created_at) AS at,
+      attempt.id AS runId, attempt.status
+    FROM runs root JOIN runs attempt ON attempt.id=(
+      SELECT candidate.id FROM runs candidate
+      WHERE candidate.item_id=root.id AND candidate.trigger='schedule' AND candidate.mode='command'
+        -- An explicit rerun inherits the original trigger. Its own automatic retries
+        -- also belong to the manual rerun, not the original scheduler fire.
+        AND NOT EXISTS (SELECT 1 FROM runs manual WHERE manual.item_id=root.id
+          AND manual.retry_of IS NOT NULL AND manual.requested_by IS NOT NULL AND manual.id<=candidate.id)
+      ORDER BY candidate.id DESC LIMIT 1
+    )
+    WHERE root.job_id=? AND root.id>=? AND root.id=root.item_id AND root.trigger='schedule' AND root.mode='command'
+    ORDER BY root.id DESC LIMIT 3`);
+  return [...Map.groupBy(roots, i => i.jobId!)].map(([jobId, links]) => ({
+    jobId, jobName: links[0]!.jobName!,
+    checks: query.all(jobId, Math.min(...links.map(i => i.itemId))) as OutcomeSchedule["checks"],
+  }));
+}
+
 function describe(store: Store, row: Row, includeHistory: boolean): Outcome {
   const itemIds: number[] = JSON.parse(row.item_ids);
   // A proposal has a higher ID than the work it precedes. Once that work starts,
@@ -48,6 +71,7 @@ function describe(store: Store, row: Row, includeHistory: boolean): Outcome {
     WHERE r.item_id=? AND (r.mode <> 'propose' OR EXISTS (
       SELECT 1 FROM runs target WHERE target.id=r.follow_up_of AND target.status='awaiting_approval'
     )) ORDER BY r.id DESC LIMIT 1`);
+  const scheduled = store.db.prepare("SELECT 1 FROM runs WHERE id=? AND trigger='schedule' AND mode='command'");
   const observations: unknown[] = [row.id, row.version];
   const items = itemIds.map((itemId): OutcomeItem => {
     const batch = store.batchFor(itemId);
@@ -60,17 +84,21 @@ function describe(store: Store, row: Row, includeHistory: boolean): Outcome {
       headline: summaryHeadline(typeof original?.title === "string" && original.title.trim() ? original.title : original?.summary as string | null),
       runId: current ? Number(current.id) : null,
       status: current ? String(current.status) : null,
+      ...(row.status === "open" && original?.mode === "command" && scheduled.get(itemId) && { scheduled: true }),
       ...(current && {
         mode: String(current.mode), needsApproval: !!current.needs_approval, heldByPi: !!current.held,
         partial: current.mode === "release" && current.status === "succeeded" && !!current.still_to_ship,
       }),
     };
   });
+  const schedules = recentSchedules(store, items);
+  if (schedules.length) observations.push(schedules);
   const history: OutcomeEvent[] = includeHistory ? store.db.prepare(`SELECT status,note,at,snapshot FROM factory_outcome_events
     WHERE outcome_id=? ORDER BY id`).all(row.id).map(({ status, note, at, snapshot }) => ({
       status: status as OutcomeStatus, note: String(note), at: String(at), ...JSON.parse(String(snapshot)),
     })) : [];
   return { id: row.id, goal: row.goal, success: row.success, status: row.status, itemIds, items, history,
+    ...(schedules.length && { schedules }),
     revision: createHash("sha256").update(JSON.stringify(observations)).digest("hex") };
 }
 
@@ -102,10 +130,10 @@ function get(store: Store, id: number) {
   return describe(store, row, true);
 }
 
-function record(store: Store, id: number, note: string) {
+function record(store: Store, id: number, note: string, observed: number[] = []) {
   const result = get(store, id);
   const { goal, success, items, status } = result;
-  const runIds = [...new Set(items.flatMap(i => i.runId ? [i.runId] : []))];
+  const runIds = [...new Set([...items.flatMap(i => i.runId ? [i.runId] : []), ...observed])];
   const at = new Date().toISOString();
   store.db.prepare(`INSERT INTO factory_outcome_events(outcome_id,status,note,at,snapshot) VALUES(?,?,?,?,?)`)
     .run(id, status, note, at, JSON.stringify({ goal, success, runIds }));
@@ -131,14 +159,40 @@ function change(store: Store, id: number, body: Record<string, unknown>) {
   const note = text(body.note, action === "verify" ? "the evidence" : "a reason", 1500);
   const status = action === "verify" ? "verified" : action === "stop" ? "stopped" : "open";
   store.db.prepare("UPDATE factory_outcomes SET status=?, version=version+1 WHERE id=?").run(status, id);
-  return record(store, id, note);
+  return record(store, id, note, current.schedules?.flatMap(s => s.checks.map(c => c.runId)));
+}
+
+/** Quote only a recent, explicit mention, never owner messages or a whole unrelated roundup.
+ * This is a view of chat, not a write, a decision, or input to any agent prompt. */
+function addDiscussion(store: Store, outcomes: Outcome[]) {
+  const open = new Map(outcomes.filter(o => o.status === "open").map(o => [o.id, o]));
+  if (!open.size) return;
+  const messages = store.db.prepare(`SELECT at, substr(text,1,8000) AS text FROM manager_messages
+    WHERE role IN ('assistant','review') ORDER BY id DESC LIMIT 100`).all();
+  for (const message of messages) {
+    for (const line of String(message.text).split("\n")) {
+      const mentions = [...line.matchAll(/\boutcome #(\d+)\b/gi)];
+      if (mentions.length !== 1 || line.length > 600) continue;
+      const outcome = open.get(Number(mentions[0]![1]));
+      if (!outcome || Number(message.at) < Date.parse(outcome.history.at(-1)!.at)) continue;
+      const excerpt = line.trim();
+      const row = /^\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|$/.exec(excerpt);
+      outcome.discussion = { at: new Date(Number(message.at)).toISOString(), text: row ? `${row[1]}: ${row[2]}` : excerpt };
+      open.delete(outcome.id);
+      if (!open.size) return;
+    }
+  }
 }
 
 export function outcomeRoutes({ store, sessions, chatSessions }: AppContext): Route[] {
   return [
-    ["GET", /^\/api\/outcomes(?:\/(\d+))?$/, async (req, [id]) => {
+    ["GET", /^\/api\/outcomes(?:\/(\d+))?$/, async (req, [id], url) => {
       if (chatSessions.has(req)) throw new HttpError(403, "Open Factory to review outcomes.");
-      return store.transaction(() => id ? get(store, Number(id)) : listOutcomes(store));
+      return store.transaction(() => {
+        const rows = id ? [get(store, Number(id))] : listOutcomes(store);
+        if (url.searchParams.get("discussion") === "1" && (sessions.get(req)?.id ?? 0) > 0) addDiscussion(store, rows);
+        return id ? rows[0] : rows;
+      });
     }],
     ["POST", /^\/api\/outcomes(?:\/(\d+))?$/, async (req, [id]) => {
       if ((sessions.get(req)?.id ?? 0) <= 0) throw new HttpError(403, "Only the owner can record an outcome decision.");

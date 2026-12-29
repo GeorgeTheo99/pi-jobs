@@ -14,6 +14,20 @@ import { Scheduler } from "../src/scheduler.ts";
 import type { Run } from "../src/store.ts";
 import { FAKE_AGENT, fakePiLauncher, git, setup, waitForFinish } from "./helpers.ts";
 
+test("the live activity list only returns public run links, including older work", async t => {
+  const { store, jobInput, call } = await startApp(t);
+  const job = store.createJob(jobInput(), null);
+  const running = store.createRun(job.id, "manual", "pi", "private");
+  store.updateRun(running.id, { status: "running" });
+  const done = store.createRun(job.id, "manual", "pi", null);
+  store.updateRun(done.id, { status: "succeeded" });
+  const queued = store.createRun(job.id, "manual", "pi", null);
+  assert.deepEqual((await call("GET", "/api/runs/active")).json, [
+    { id: running.id, jobName: job.name, status: "running" },
+    { id: queued.id, jobName: job.name, status: "queued" },
+  ]);
+});
+
 test("the Inbox keeps old partial releases outside the recent window, not as owner approvals", async (t) => {
   const app = await startApp(t);
   const job = app.store.createJob(app.jobInput(), null);

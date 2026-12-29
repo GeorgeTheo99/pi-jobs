@@ -897,6 +897,10 @@ async function runApiCommand(argv: string[]): Promise<number> {
       if (!rows.length) console.log("No outcomes tracked.");
       for (const row of rows) {
         console.log(`#${row.id} [${row.status}] ${row.goal}\n  Success: ${row.success}`);
+        for (const schedule of row.schedules ?? []) {
+          console.log(`  ${schedule.jobName} scheduled checks (newest first):`);
+          for (const check of schedule.checks) console.log(`    ${check.at} run #${check.runId} ${check.status}`);
+        }
         for (const item of row.items) console.log(`  Item #${item.itemId}: ${item.runId ? "run #" + item.runId + " " + item.status : "unavailable"}`);
         if (sub) for (const event of row.history) console.log(`  ${event.at} [${event.status}] ${event.note}`);
       }

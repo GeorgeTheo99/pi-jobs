@@ -1,4 +1,5 @@
 import { ArrowUpRight, CircleAlert, CircleDashed, CircleDot, GitPullRequest, Target } from "lucide-react";
+import { outcomeSignal } from "../../../shared/outcomes";
 import { Link } from "react-router-dom";
 import type { InboxContext } from "./Layout";
 import { api } from "@/lib/api";
@@ -54,13 +55,15 @@ export function ManagerBrief({ inbox }: { inbox: InboxContext }) {
       {outcomes.error ? <ErrorNote error={outcomes.error} /> : !goals ? <Skeleton rows={1} /> : !goals.length
         ? <Link to="/outcomes" state={{ outcomeDraft: { goal: "", success: "", itemIds: [] } }} className="brief-more">Track an outcome</Link>
         : <>
-          {goals.slice(0, 4).map(o => <Link key={o.id} to={`/outcomes?id=${o.id}`} className="brief-row">
-            <Target aria-hidden className="mt-0.5 size-4 text-fog" />
-            <span className="min-w-0"><span className="line-clamp-2">{o.goal}</span>
-              {o.items?.some(i => i.status === "failed" || i.status === "timed_out") &&
-                <span className="mt-1 block text-xs text-coral">Linked run failed</span>}
-            </span>
-          </Link>)}
+          {goals.slice(0, 4).map(o => {
+            const signal = outcomeSignal(o);
+            return <Link key={o.id} to={`/outcomes?id=${o.id}`} className="brief-row">
+              <Target aria-hidden className="mt-0.5 size-4 text-fog" />
+              <span className="min-w-0"><span className="line-clamp-2">{o.goal}</span>
+                {signal && <span className={`mt-1 block text-xs ${signal.failed ? "text-coral" : "text-fog"}`}>{signal.label}</span>}
+              </span>
+            </Link>;
+          })}
           {goals.length > 4 && <Link className="brief-more" to="/outcomes">View all {goals.length} open outcomes</Link>}
         </>}
     </section>

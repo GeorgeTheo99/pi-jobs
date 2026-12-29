@@ -837,7 +837,7 @@ export const api = {
   feedback: (report: { message: string; page: string; route: "triage" | "pi" }) =>
     request<{ runId: number }>("POST", "/api/feedback", report),
   jobs: () => request<Job[]>("GET", "/api/jobs"),
-  outcomes: () => request<Outcome[]>("GET", "/api/outcomes"),
+  outcomes: (discussion = false) => request<Outcome[]>("GET", `/api/outcomes${discussion ? "?discussion=1" : ""}`),
   createOutcome: (draft: OutcomeDraft) => request<Outcome>("POST", "/api/outcomes", draft),
   changeOutcome: (id: number, change: OutcomeChange) => request<Outcome>("POST", `/api/outcomes/${id}`, change),
   factory: () => request<FactoryMap>("GET", "/api/factory"),
@@ -886,6 +886,7 @@ export const api = {
   preflightDraft: (draft: JobDraft, options: { checkWatch?: boolean; runCheck?: boolean } = {}) =>
     request<JobPreflightResult>("POST", "/api/jobs/preflight", { job: draft, ...options }),
   rotateToken: (id: number) => request<Job>("POST", `/api/jobs/${id}/webhook-token`),
+  activeRuns: () => request<{ id: number; jobName: string; status: "running" | "queued" }[]>("GET", "/api/runs/active"),
   runs: (jobId?: number, limit = 100) =>
     request<Run[]>("GET", `/api/runs?limit=${limit}${jobId === undefined ? "" : `&jobId=${jobId}`}`),
   run: (id: number) => request<Run>("GET", `/api/runs/${id}`),

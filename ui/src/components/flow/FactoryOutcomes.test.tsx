@@ -37,6 +37,23 @@ const click = (name: string) => fireEvent.click(button(name));
 const fill = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.resetAllMocks(); });
 
+test("recent scheduled checks take precedence over historical failures without verifying the outcome", async () => {
+  vi.mocked(api.outcomes).mockResolvedValue([{ ...outcome, itemIds: [1], items: [
+    { ...outcome.items[0]!, scheduled: true, runId: 1, batchId: null, status: "failed" },
+  ], schedules: [{ jobId: 1, jobName: "Watch", checks: [
+    { itemId: 23, runId: 23, status: "succeeded", at: "2026-01-03T01:00:00Z" },
+    { itemId: 22, runId: 22, status: "succeeded", at: "2026-01-02T01:00:00Z" },
+    { itemId: 1, runId: 1, status: "failed", at: "2026-01-01T01:00:00Z" },
+  ] }], discussion: { at: "2026-01-02T02:00:00Z", text: "Outcome #4: Check the PDF." } }]);
+  render(view());
+  expect(await screen.findByText("Last 2 scheduled checks passed")).toBeTruthy();
+  expect(screen.getByText("Outcome #4: Check the PDF.")).toBeTruthy();
+  expect(screen.getByText("#23").closest("a")?.getAttribute("href")).toBe("/runs/23");
+  expect(screen.queryByText("Failed run")).toBeNull();
+  expect(screen.getByText("Originally linked checks").closest("details")?.open).toBe(false);
+  expect(button("Verify")).toBeTruthy();
+});
+
 test("approval and ownership are explicit before verifying linked work", async () => {
   vi.mocked(api.outcomes).mockResolvedValue([{ ...outcome, items: [
     { ...outcome.items[0]!, mode: "propose", needsApproval: true, status: "succeeded" },

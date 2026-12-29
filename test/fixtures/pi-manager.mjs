@@ -91,6 +91,15 @@ for await (const line of createInterface({ input: process.stdin })) {
       emit({ type: "message_end", message: { role: "assistant", stopReason: "error", errorMessage: "sensitive provider error" } });
       emit({ type: "agent_settled" }); continue;
     }
+    if (message.includes("[wait]")) {
+      emit({ type: "tool_execution_end", toolName: "update_steps", result: { details: { state: { steps: [
+        { title: "Earlier", status: "done" }, { title: "Verify delivery", status: "in_progress", note: "private" },
+      ] } } } });
+      emit({ type: "tool_execution_start", toolName: "wait_for_jobs", args: { jobs: ["cmd_private"] } });
+      emit({ type: "tool_execution_end", toolName: "wait_for_jobs", result: { text: "private" } });
+      done("Finished");
+      continue;
+    }
     if (message.includes("[auth]")) {
       const get = async route => (await fetch(`${process.env.PI_JOBS_URL}/api/${route}`, { headers: { authorization: `Bearer ${process.env.PI_JOBS_TOKEN}` } })).status;
       const result = await fetch(`${process.env.PI_JOBS_URL}/api/jobs/bulk`, {
