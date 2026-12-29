@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { ownerChannel, type AgentChannel, type AgentMail, type AgentMailPage, type Profile } from "../shared/team.ts";
-import { actorFor, agentBrief, appendChannel, epoch, mailboxScope, type AgentActor } from "./agent-access.ts";
+import path from "node:path";
+import { ownerChannel, peerChannel, type AgentChannel, type AgentMail, type AgentMailPage, type Profile } from "../shared/team.ts";
+import { actorFor, agentBrief, appendChannel, epoch, mailboxScope, MANAGER, type AgentActor } from "./agent-access.ts";
 import { agentCommand, supportsSessions } from "./agents.ts";
 import { HttpError } from "./http.ts";
 import { ManagerTurn } from "./manager-rpc.ts";
@@ -15,6 +16,7 @@ export const MESSAGE_PAGE = 30;
 const INCOMING = "role IN ('assistant', 'notification', 'report', 'notice')";
 interface Options { store: Store; stateDir: string; serverOrigin: string; env?: NodeJS.ProcessEnv }
 interface Binding { sessionId: string; scope: string; interrupted: boolean; lastNote: number }
+interface PeerBinding { sessionId: string; scope: string; lastWokenId: number }
 
 /** A channel is an owner conversation, not a job, a product topic or a second Inbox. It has a
  * separate transcript and at most one active Pi process. Idle channels use no model or process. */
@@ -174,6 +176,8 @@ export class Channel extends EventEmitter<{ change: []; close: [] }> {
 export class AgentChannels {
   readonly #options: Options;
   readonly #sessions = new Map<string, Channel>();
+  readonly #peerTurns = new Map<string, { turn: ManagerTurn; actor: AgentActor; valid: () => boolean; done: Promise<void> }>();
+  #closing = false;
   constructor(options: Options) {
     this.#options = options;
     const { store } = options;
@@ -278,17 +282,101 @@ export class AgentChannels {
     });
   }
   notify(key: string) { this.#sessions.get(key)?.emit("change"); }
+
+  /**
+   * Wakes at most one dormant peer agent at a time when `@manager` has unread peer question(s) waiting for it.
+   * Uses an isolated, messages-only background session so it cannot approve/release runs or pollute the owner's channel.
+   */
+  wakeNextPeer(valid: () => boolean, onSettled?: () => void): boolean {
+    if (this.#closing || this.#peerTurns.size > 0 || !valid()) return false;
+    const { store, stateDir } = this.#options;
+    const team = registry(store.db);
+    if (!team.config.managerPeers) return false;
+    const settings = store.getSettings();
+    for (const profile of team.config.profiles) {
+      if (!peerChannel(profile.permissions?.messages ?? "none")) continue;
+      if (this.#sessions.get(profile.key)?.busy) continue;
+      const mScope = mailboxScope(store, profile.key);
+      const maxUnread = Number(store.db.prepare(`SELECT coalesce(max(id), 0) AS id FROM peer_messages
+        WHERE recipient = ? AND recipient_scope = ? AND sender = ? AND read_at IS NULL`)
+        .get(profile.key, mScope, MANAGER)?.id ?? 0);
+      if (maxUnread <= 0) continue;
+      const settingKey = `peerSession:${profile.key}`;
+      const savedRow = store.db.prepare("SELECT value FROM settings WHERE key = ?").get(settingKey);
+      const prev: PeerBinding | null = savedRow ? JSON.parse(String(savedRow.value)) : null;
+      if (prev?.scope === mScope && prev.lastWokenId >= maxUnread) continue;
+      const command = agentCommand(settings.agents, profile.launcher);
+      if (!command || !supportsSessions(command)) continue;
+      const ref = profileRef(team, { profile: profile.key, product: null });
+      const actor: AgentActor = { ...actorFor(store, ref, "run"), messagesOnly: true };
+      const binding: PeerBinding = prev?.scope === mScope
+        ? { ...prev, lastWokenId: maxUnread }
+        : { sessionId: randomUUID(), scope: mScope, lastWokenId: maxUnread };
+      store.db.prepare("INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)").run(settingKey, JSON.stringify(binding));
+      const assignedRepos = team.config.jobs
+        .filter(j => j.profile === profile.key)
+        .map(j => store.getJob(j.jobId))
+        .filter((j): j is NonNullable<typeof j> => Boolean(j))
+        .map(j => ({ jobId: j.id, name: sanitizeText(j.name, 80), repoPath: j.repoPath, baseRef: j.baseRef, product: j.profile?.product ?? null }));
+      const prompt = [
+        profileBrief(store.db, ref),
+        agentBrief(store, actor),
+        ...(assignedRepos.length ? [`Assigned jobs & repositories (read-only reference only; never modify files, branches or services): ${JSON.stringify(assignedRepos)}`] : []),
+        "This is an unattended background check-in because Main Chat (@manager) sent you unread peer message(s). There is no interactive user: never call ask_user, and never modify repository files, git branches, deployments or external systems.",
+        "1. Run `pi-jobs agent inbox` to read unread message(s) from @manager.\n2. Inspect relevant assigned repositories or evidence strictly read-only to verify the requested facts.\n3. Reply concisely with verified evidence or a concrete blocker via `pi-jobs agent send @manager '<reply>'` (and if you uncover a separate actionable code or reliability issue within your scope, you may also file it into the Inbox via `pi-jobs agent file <jobId> '<title>' '<details>'`).\n4. Mark each handled message read via `pi-jobs agent read <id>`.",
+      ].join("\n\n");
+      const turn = new ManagerTurn({
+        ...this.#options,
+        command,
+        sessionId: binding.sessionId,
+        sessionDir: path.join(stateDir, "channels", profile.key, "peer-sessions"),
+        review: false,
+        unattended: true,
+        profile: { key: profile.key, name: profile.name },
+        env: this.#options.env ?? process.env,
+        onChange: () => {},
+        onMessage: () => {},
+      });
+      const done = turn.run(prompt).then(() => {}, () => console.error(`Could not finish peer check-in for ${profile.key}`)).finally(() => {
+        this.#peerTurns.delete(profile.key);
+        onSettled?.();
+      });
+      this.#peerTurns.set(profile.key, { turn, actor, valid, done });
+      return true;
+    }
+    return false;
+  }
+
   reconcile() {
     const enabled = new Set(this.list().map(p => p.key));
     for (const [key, session] of this.#sessions) session.changed(enabled.has(key));
+    const team = registry(this.#options.store.db).config;
+    for (const [key, peer] of this.#peerTurns) {
+      const profile = team.profiles.find(p => p.key === key);
+      if (!team.managerPeers || !peerChannel(profile?.permissions?.messages ?? "none") || peer.actor.epoch !== epoch(this.#options.store, key) || !peer.valid()) {
+        peer.turn.stop();
+      }
+    }
   }
   authenticate(secret: string) {
     for (const session of this.#sessions.values()) {
       const actor = session.authenticate(secret);
       if (actor) return actor;
     }
+    for (const peer of this.#peerTurns.values()) {
+      if (peer.turn.authenticates(secret) && peer.valid() && peer.actor.epoch === epoch(this.#options.store, peer.actor.profile)) {
+        return peer.actor;
+      }
+    }
     return null;
   }
-  busy() { return [...this.#sessions.values()].some(session => session.busy); }
-  async shutdown() { await Promise.all([...this.#sessions.values()].map(session => session.shutdown())); }
+  busy() { return [...this.#sessions.values()].some(session => session.busy) || this.#peerTurns.size > 0; }
+  async shutdown() {
+    this.#closing = true;
+    for (const peer of this.#peerTurns.values()) peer.turn.stop();
+    await Promise.all([
+      ...[...this.#sessions.values()].map(session => session.shutdown()),
+      ...[...this.#peerTurns.values()].map(peer => peer.done),
+    ]);
+  }
 }

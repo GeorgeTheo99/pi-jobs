@@ -703,3 +703,232 @@ test("autonomous mode passes PI_JOBS_AUTONOMOUS only to Main Chat turns and rota
   await until(manager);
   assert.equal(calls().at(-1)?.autonomous, undefined);
 });
+
+test("fullAuto unattended triage dispatches worktree tasks for findings, closes superseded items, enforces write boundaries, auto-declines dialogs and rests quietly when unchanged", async t => {
+  const { manager, store, jobInput, options, runner, advance, calls } = await serverFixture(t);
+  const { publishReport, listFindings } = await import("../src/workspace-reports.ts");
+  const { mkdirSync, writeFileSync } = await import("node:fs");
+  runner.pump = () => {};
+
+  const reviewJob = store.createJob(jobInput({ name: "Nightly improvement review" }), null);
+  const reviewRun = store.updateRun(store.createRun(reviewJob.id, "schedule", "pi", null).id, { status: "succeeded" });
+  const outDir = path.join(options.stateDir, "report-src");
+  mkdirSync(outDir, { recursive: true });
+  writeFileSync(path.join(outDir, "report.md"), "# Review\nFound disconnect leak.\n");
+  writeFileSync(path.join(outDir, "manifest.json"), JSON.stringify({
+    schemaVersion: 1,
+    title: "Nightly review",
+    outcome: "issues",
+    report: "report.md",
+    artifacts: [],
+    coverage: [],
+    findings: [{ key: "ktima/disconnect", title: "Collect receipts after disconnect", detail: "Stream aborts early", evidence: [] }],
+    verified: [],
+  }));
+  publishReport(store, options.stateDir, reviewRun, outDir, false);
+  const finding = listFindings(store)[0]!;
+  assert.ok(finding);
+
+  const coderJob = store.createJob(jobInput({ name: "Coder (Ktima)", approveRuns: false, autoRelease: false }), null);
+  const investigatorJob = store.createJob(jobInput({ name: "Failure investigator" }), null);
+  const staleDiag = store.updateRun(store.createRun(investigatorJob.id, "manual", "pi", null).id, {
+    status: "succeeded",
+    structuredResult: { verdict: "needs_decision", headline: "Raise timeout to 60m (already applied)" },
+    summary: "Verdict: needs_decision",
+  });
+  const cmdJob = store.createJob(jobInput({ name: "Prod command", kind: "command", command: "true", prompt: "" }), null);
+  const reviewCandidate = store.updateRun(store.createRun(coderJob.id, "manual", "pi", null).id, {
+    status: "succeeded", commits: 1, headCommit: "1234567", summary: "Verdict: implemented",
+  });
+
+  manager.setHeartbeat(true);
+  await until(manager);
+  manager.setAutonomous(true);
+
+  // First ensure an unexpected confirm dialog in unattended triage is auto-declined without parking a question.
+  options.env.FIXTURE_TRIAGE_SCRIPT = JSON.stringify({ testDialogDecline: true });
+  manager.setFullAuto(true);
+  await until(manager);
+  assert.equal(manager.attention().waiting, false, "unattended triage never parks an interactive confirmation");
+
+  // Now run the full triage script verifying write boundaries, finding dispatch + link, and stale diagnostic closure.
+  options.env.FIXTURE_TRIAGE_SCRIPT = JSON.stringify({
+    checkForbidden: { cmdJobId: cmdJob.id, releaseRunId: reviewCandidate.id },
+    finding: { jobId: reviewJob.id, id: finding.id, lastRunId: finding.lastRunId, coderJobId: coderJob.id },
+    closeRunIds: [staleDiag.id],
+    reply: "Queued a worktree fix for Scout receipts and closed the superseded timeout note.",
+  });
+  // Trigger a fresh change so triage runs with the action script.
+  const extraDiag = store.updateRun(store.createRun(investigatorJob.id, "manual", "pi", null).id, {
+    status: "succeeded",
+    structuredResult: { verdict: "needs_decision", headline: "Another superseded note" },
+    summary: "Verdict: needs_decision",
+  });
+  options.env.FIXTURE_TRIAGE_SCRIPT = JSON.stringify({
+    checkForbidden: { cmdJobId: cmdJob.id, releaseRunId: reviewCandidate.id },
+    finding: { jobId: reviewJob.id, id: finding.id, lastRunId: finding.lastRunId, coderJobId: coderJob.id },
+    closeRunIds: [staleDiag.id, extraDiag.id],
+    reply: "Queued a worktree fix for Scout receipts and closed the superseded timeout notes.",
+  });
+  advance(6);
+  await manager.check();
+  await until(manager);
+  delete options.env.FIXTURE_TRIAGE_SCRIPT;
+
+  const latestMsg = manager.history().messages.at(-1)!;
+  assert.equal(latestMsg.role, "review");
+  assert.match(latestMsg.text, /"putSettings":403/);
+  assert.match(latestMsg.text, /"runCommand":403/);
+  assert.match(latestMsg.text, /"releaseRun":403/);
+  assert.equal(listFindings(store).length, 0, "finding linked to newly dispatched Coder worktree item");
+  assert.ok(store.getRun(staleDiag.id)?.closedAt, "superseded diagnostic item closed");
+  assert.ok(store.getRun(extraDiag.id)?.closedAt, "second diagnostic item closed");
+
+  // Once the post-action snapshot settles, steady-state 5-minute ticks make zero redundant triage calls!
+  advance(6);
+  await manager.check();
+  await until(manager);
+  const settledCalls = calls().length;
+  advance(6);
+  await manager.check();
+  await until(manager);
+  assert.equal(calls().length, settledCalls, "steady-state unchanged queue makes zero redundant triage turns");
+});
+
+test("fullAuto releases verified candidates, auto-rebases behind branches, withholds missing-verify or hook-touching runs, and revokes on toggle", async t => {
+  const { execFileSync } = await import("node:child_process");
+  const { chmodSync, mkdirSync, writeFileSync } = await import("node:fs");
+  const { git } = await import("./helpers.ts");
+  const { manager, store, jobInput, runner, repo, root } = fixture(t);
+
+  const remote = path.join(root, "origin.git");
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
+  git(repo, "remote", "add", "origin", remote);
+  git(repo, "push", "-q", "origin", "main");
+
+  const agentScript = path.join(root, "pi-ship");
+  writeFileSync(agentScript, [
+    "#!/bin/sh",
+    "set -eu",
+    "if test -n \"${PI_JOBS_RELEASE_COMMIT:-}\"; then",
+    "  git push -q origin HEAD:main",
+    "  echo Released",
+    "else",
+    "  git fetch -q origin main",
+    "  git rebase -q origin/main",
+    "  echo rebased-$(date +%s%N) >> rebased.txt",
+    "  echo 'Verdict: implemented'",
+    "fi",
+    "",
+  ].join("\n"));
+  chmodSync(agentScript, 0o755);
+  const settings = store.getSettings();
+  settings.agents.claude!.command = `'${agentScript}' {prompt}`;
+  store.saveSettings(settings);
+
+  const verifiedJob = store.createJob(jobInput({
+    name: "Support triage (Myai)",
+    agent: "claude",
+    autoRelease: false,
+    checkCommand: "true",
+    verifyCommand: "test -n \"$PI_JOBS_RELEASE_COMMIT\"",
+    releaseInstructions: "Push HEAD to origin/main",
+  }), null);
+  const unverifiedJob = store.createJob(jobInput({
+    name: "Coder (Myai)",
+    agent: "claude",
+    autoRelease: false,
+    checkCommand: "true",
+    verifyCommand: null,
+    releaseInstructions: "Push HEAD to origin/main",
+  }), null);
+
+  function makeBranchCommit(branchName: string, relFile: string, content: string): { base: string; head: string } {
+    const base = git(remote, "rev-parse", "main");
+    const wt = path.join(root, branchName);
+    git(repo, "fetch", "-q", "origin", "main");
+    git(repo, "worktree", "add", "-q", "-b", branchName, wt, base);
+    const full = path.join(wt, relFile);
+    mkdirSync(path.dirname(full), { recursive: true });
+    writeFileSync(full, content);
+    git(wt, "add", "-A");
+    git(wt, "-c", "user.name=Test", "-c", "user.email=t@example.test", "commit", "-qm", `Add ${relFile}`);
+    const head = git(wt, "rev-parse", "HEAD");
+    git(repo, "worktree", "remove", "--force", wt);
+    return { base, head };
+  }
+
+  // Create two sibling verified candidates at the same base commit, one unverified candidate, and one hook-touching candidate.
+  const c1 = makeBranchCommit("cand-1", "feature-one.txt", "one\n");
+  const c2 = makeBranchCommit("cand-2", "feature-two.txt", "two\n");
+  const cNoVerify = makeBranchCommit("cand-noverify", "coder.txt", "three\n");
+  const cHook = makeBranchCommit("cand-hook", ".github/workflows/ci.yml", "name: ci\n");
+
+  const run1 = store.updateRun(store.createRun(verifiedJob.id, "manual", "claude", null).id, {
+    status: "succeeded", branch: "cand-1", baseCommit: c1.base, headCommit: c1.head, commits: 1,
+    checkStatus: "passed", structuredResult: { verdict: "implemented", headline: "Feature one" }, summary: "Verdict: implemented",
+  });
+  const run2 = store.updateRun(store.createRun(verifiedJob.id, "manual", "claude", null).id, {
+    status: "succeeded", branch: "cand-2", baseCommit: c2.base, headCommit: c2.head, commits: 1,
+    checkStatus: "passed", structuredResult: { verdict: "fixed", headline: "Feature two" }, summary: "Verdict: fixed",
+  });
+  const runNoVerify = store.updateRun(store.createRun(unverifiedJob.id, "manual", "claude", null).id, {
+    status: "succeeded", branch: "cand-noverify", baseCommit: cNoVerify.base, headCommit: cNoVerify.head, commits: 1,
+    checkStatus: "passed", structuredResult: { verdict: "implemented", headline: "Coder branch" }, summary: "Verdict: implemented",
+  });
+  const runHook = store.updateRun(store.createRun(verifiedJob.id, "manual", "claude", null).id, {
+    status: "succeeded", branch: "cand-hook", baseCommit: cHook.base, headCommit: cHook.head, commits: 1,
+    checkStatus: "passed", structuredResult: { verdict: "fixed", headline: "Workflow tweak" }, summary: "Verdict: fixed",
+  });
+
+  manager.setHeartbeat(true);
+  await until(manager);
+  manager.setAutonomous(true);
+
+  // Set state to fullAuto directly before testing `runner.tryFullAutoRelease` step-by-step without racing background check().
+  store.db.prepare("INSERT OR REPLACE INTO settings(key, value) VALUES ('jobManager', ?)")
+    .run(JSON.stringify({ heartbeat: true, autonomous: true, fullAuto: true, generation: 9 }));
+
+  // 1. Unverified job (no verifyCommand) and workflow-touching candidate are withheld!
+  assert.equal(await runner.tryFullAutoRelease(runNoVerify), null);
+  assert.equal(await runner.tryFullAutoRelease(runHook), null);
+  assert.match(store.getRun(runHook.id)?.autoReleaseNote ?? "", /checks, hooks or workflows/);
+
+  // 2. First clean verified candidate ships directly to origin/main!
+  const firstOutcome = await runner.tryFullAutoRelease(run1);
+  assert.equal(firstOutcome?.action, "released");
+  const rel1 = await waitForFinish(runner, firstOutcome!.run.id);
+  assert.equal(rel1.status, "succeeded", rel1.error ?? undefined);
+  assert.equal(git(remote, "rev-parse", "main"), c1.head);
+
+  // 3. Second sibling candidate is now behind origin/main by 1 commit: it auto-rebases in a worktree, passes checkCommand, and then auto-releases!
+  const release2Done = new Promise<import("../src/store.ts").Run>(resolve => {
+    runner.on("finished", r => {
+      if (r.itemId === run2.itemId && r.mode === "release") resolve(r);
+    });
+  });
+  const secondOutcome = await runner.tryFullAutoRelease(run2);
+  assert.equal(secondOutcome?.action, "rebasing");
+  const shipped2 = await release2Done;
+  assert.equal(shipped2.status, "succeeded", shipped2.error ?? undefined);
+  assert.notEqual(git(remote, "rev-parse", "main"), c1.head, "origin/main advanced to the rebased & rechecked second feature");
+
+  // 4. Revoking fullAuto (bumping generation) immediately invalidates any queued fullAuto release decision before execution!
+  const c3 = makeBranchCommit("cand-3", "feature-three.txt", "three\n");
+  const run3 = store.updateRun(store.createRun(verifiedJob.id, "manual", "claude", null).id, {
+    status: "succeeded", branch: "cand-3", baseCommit: c3.base, headCommit: c3.head, commits: 1,
+    checkStatus: "passed", structuredResult: { verdict: "fixed", headline: "Feature three" }, summary: "Verdict: fixed",
+  });
+  const realPump = runner.pump.bind(runner);
+  runner.pump = () => {};
+  const thirdOutcome = await runner.tryFullAutoRelease(run3);
+  assert.equal(thirdOutcome?.action, "released", store.getRun(run3.id)?.autoReleaseNote ?? "no note");
+  store.db.prepare("INSERT OR REPLACE INTO settings(key, value) VALUES ('jobManager', ?)")
+    .run(JSON.stringify({ heartbeat: true, autonomous: true, fullAuto: false, generation: 10 }));
+  const revokedFinish = waitForFinish(runner, thirdOutcome!.run.id);
+  runner.pump = realPump;
+  realPump();
+  const failedRel = await revokedFinish;
+  assert.equal(failedRel.status, "failed");
+  assert.match(failedRel.error ?? "", /no longer authorized/);
+});

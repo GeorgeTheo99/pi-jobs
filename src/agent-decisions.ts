@@ -45,17 +45,31 @@ export function managerDecision(store: Store, job: Job, work: Run, runs: Run[], 
   };
 }
 
+/** Verified autonomous release decision bound to the exact checked commit, remote base commit, and fullAuto generation. */
+export function managerReleaseDecision(store: Store, job: Job, work: Run, runs: Run[], generation: number, baseCommit: string): AgentDecision {
+  return {
+    profile: MANAGER, product: job.profile?.product ?? null, epoch: generation, action: "release", workId: work.id,
+    jobUpdatedAt: job.updatedAt, runtime: runtime(store, job), head: work.headCommit, discussion: discussion(store, runs).revision,
+    base: baseCommit, autoRelease: false,
+  };
+}
+
 /** Reused after asynchronous Git checks and at dispatch, including after restart and on retries. */
 export function validateDecision(store: Store, decision: AgentDecision, run: Run, head?: string) {
   const job = store.getJob(run.jobId);
   const coordinator = decision.profile === MANAGER;
   if (!job || job.kind !== "agent") throw new HttpError(403, "Agent job no longer available.");
+  let fullAuto = false;
   if (coordinator) {
-    const grant = store.db.prepare(`SELECT 1 FROM settings WHERE key='jobManager'
+    const grant = store.db.prepare(`SELECT json_extract(value,'$.fullAuto') AS fullAuto FROM settings WHERE key='jobManager'
       AND json_extract(value,'$.heartbeat')=1 AND json_extract(value,'$.autonomous')=1
       AND json_extract(value,'$.generation')=?`).get(decision.epoch);
+    fullAuto = Boolean(grant?.fullAuto);
     const allowed = decision.action === "approve" ? run.mode === "change" && !decision.fixDigest
-      : decision.action === "release" && !!decision.fixDigest && ["change", "propose", "release"].includes(run.mode);
+      : decision.action === "release" && (
+        (!!decision.fixDigest && ["change", "propose", "release"].includes(run.mode)) ||
+        (fullAuto && !decision.fixDigest && ["change", "release"].includes(run.mode))
+      );
     if (!grant || !allowed || decision.autoRelease) {
       throw new HttpError(403, "Autonomous implementation is no longer authorized.");
     }
@@ -71,7 +85,7 @@ export function validateDecision(store: Store, decision: AgentDecision, run: Run
   }
   store.assertIndependent(run.itemId, false);
   store.assertCanStart(run.itemId);
-  if (store.db.prepare("SELECT 1 FROM workspace_findings WHERE item_id = ?").get(run.itemId)) {
+  if (!(coordinator && fullAuto) && store.db.prepare("SELECT 1 FROM workspace_findings WHERE item_id = ?").get(run.itemId)) {
     throw new HttpError(409, "Findings require owner review.");
   }
   // A queued release isn't its own candidate. Never overlook a new follow-up or handoff while it waited.
@@ -79,15 +93,19 @@ export function validateDecision(store: Store, decision: AgentDecision, run: Run
   if (latest?.id !== (decision.action === "approve" ? run.id : work.id) || discussion(store, runs).revision !== decision.discussion) {
     throw new HttpError(409, "Work or discussion changed. Review the latest item.");
   }
-  if (coordinator && (runs.some(r => r.repliedAt || r.closedAt) || store.handoffsForItem(run.itemId, 1).length)) {
+  if (coordinator && !fullAuto && (runs.some(r => r.repliedAt || r.closedAt) || store.handoffsForItem(run.itemId, 1).length)) {
     throw new HttpError(409, "This item needs the owner's review.");
   }
   if (decision.action === "release") {
     if (coordinator) {
-      if (work.decision?.profile !== MANAGER || work.decision.action !== "approve" || work.decision.epoch !== decision.epoch ||
-          work.id !== work.itemId || work.baseCommit !== decision.base || work.structuredResult?.verdict !== "fixed" ||
-          runs.some(r => r.id !== work.id && r.mode !== "propose" && !(run.mode === "release" && r.id === run.id))) {
-        throw new HttpError(409, "This is not the original checked fix.");
+      if (decision.fixDigest) {
+        if (work.decision?.profile !== MANAGER || work.decision.action !== "approve" || work.decision.epoch !== decision.epoch ||
+            work.id !== work.itemId || work.baseCommit !== decision.base || work.structuredResult?.verdict !== "fixed" ||
+            runs.some(r => r.id !== work.id && r.mode !== "propose" && !(run.mode === "release" && r.id === run.id))) {
+          throw new HttpError(409, "This is not the original checked fix.");
+        }
+      } else if (!fullAuto || !decision.base || !job.checkCommand || !job.verifyCommand || !job.releaseInstructions) {
+        throw new HttpError(409, "Verified autonomous release requires checkCommand, verifyCommand and releaseInstructions.");
       }
     } else if (decision.fixDigest || runs.some(r => r.decision?.profile === MANAGER)) {
       throw new HttpError(409, "Only the owner can release this item.");

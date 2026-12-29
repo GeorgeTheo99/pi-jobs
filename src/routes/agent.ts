@@ -1,5 +1,5 @@
 import type { IncomingMessage } from "node:http";
-import { authorized, deliver, OWNER, peerInbox, peers, readPeerMessage, type AgentActor } from "../agent-access.ts";
+import { authorized, deliver, eligibleInboxTargets, fileAgentItem, OWNER, peerInbox, peers, readPeerMessage, type AgentActor } from "../agent-access.ts";
 import { assigned, checkReceipt, reviewDecision } from "../agent-decisions.ts";
 import { bearerToken, HttpError, intParam, readJson } from "../http.ts";
 import { BatchRefusedError, ItemHandedOffError } from "../store.ts";
@@ -44,7 +44,10 @@ export function agentRoutes({ manager, runner, store }: AppContext): Route[] {
           throw error;
         }
       });
-      return { profile: identity.profile, permissions: rights, peers: peers(config, identity.profile), jobs, work,
+      const targets = eligibleInboxTargets(store, identity).map(j => ({
+        jobId: j.id, name: j.name, product: j.profile?.product ?? null,
+      }));
+      return { profile: identity.profile, permissions: rights, peers: peers(config, identity.profile), jobs, targets, work,
         nextBefore: candidates.length > 50 ? candidates[49]!.runId : null };
     }],
     ["GET", /^\/api\/agent\/inbox$/, async (req, _, url) => {
@@ -58,7 +61,15 @@ export function agentRoutes({ manager, runner, store }: AppContext): Route[] {
       const sender = actor(req);
       const result = deliver(store, sender, body.to, body.message);
       if (result.to === OWNER) manager?.channels.notify(sender.profile);
+      else manager?.onPeerMessage?.(sender.profile, String(result.to), result.id);
       return result;
+    }],
+    ["POST", /^\/api\/agent\/items$/, async req => {
+      const body = await readJson(req);
+      exact(body, "jobId", "title", "details");
+      const filed = fileAgentItem(store, actor(req), body);
+      manager?.onAgentItemFiled?.(filed.runId);
+      return filed;
     }],
     ["POST", /^\/api\/agent\/read$/, async req => {
       const body = await readJson(req);

@@ -28,7 +28,7 @@ export function ManagerHeader({ data, busy, offline }: {
   const reviews = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const now = Math.max(useNow(), lastCheck ?? 0, lastReview ?? 0);
-  const mode = !heartbeat ? "On demand" : live?.review ? "In progress" : data.autonomous ? "Autonomous" : "Automatic";
+  const mode = !heartbeat ? "On demand" : live?.review ? "In progress" : data.fullAuto ? "Full auto" : data.autonomous ? "Autonomous" : "Automatic";
   const warning = offline ? "Disconnected. Reconnecting…" : error ?? (heartbeat ? data.reviewError : null);
 
   useEffect(() => {
@@ -81,15 +81,27 @@ export function ManagerHeader({ data, busy, offline }: {
           </dl>
           <p id="manager-review-cost">Reviews use model tokens: about 24 calls on a quiet day.</p>
           {open && <ErrorNote error={warning} />}
-          {heartbeat && <div className="space-y-1 border-y border-steel/40 py-3">
-            <label className="flex min-h-9 items-center gap-2 font-semibold">
-              <input type="checkbox" checked={!!data.autonomous} disabled={saving || offline || busy}
-                aria-describedby="autonomy-cost" onChange={e => void update({ autonomous: e.target.checked })} />
-              Start work and recover failures
-            </label>
-            <p id="autonomy-cost" className="text-fog">I can request plans, approve implementation and retry failed work on enabled agent jobs, including work already waiting. Jobs may push review branches. There’s no daily cap on model calls. {data.fixReleaseJobs?.length
-              ? `Independently reviewed UI fixes can deploy to your local servers for ${data.fixReleaseJobs.join(", ")}. You approve other releases.`
-              : "You approve releases."}</p>
+          {heartbeat && <div className="space-y-2.5 border-y border-steel/40 py-3">
+            <div className="space-y-1">
+              <label className="flex min-h-9 items-center gap-2 font-semibold">
+                <input type="checkbox" checked={!!data.autonomous} disabled={saving || offline || busy}
+                  aria-describedby="autonomy-cost" onChange={e => void update({ autonomous: e.target.checked })} />
+                Start work and recover failures
+              </label>
+              <p id="autonomy-cost" className="text-fog">I can request plans, approve implementation and retry failed work on enabled agent jobs, including work already waiting. Jobs may push review branches. There’s no daily cap on model calls. {data.fullAuto
+                ? "Verified changes release automatically."
+                : data.fixReleaseJobs?.length
+                  ? `Independently reviewed UI fixes can deploy to your local servers for ${data.fixReleaseJobs.join(", ")}. You approve other releases.`
+                  : "You approve releases."}</p>
+            </div>
+            {data.autonomous && <div className="space-y-1 border-t border-steel/30 pt-2.5">
+              <label className="flex min-h-9 items-center gap-2 font-semibold">
+                <input type="checkbox" checked={!!data.fullAuto} disabled={saving || offline || busy}
+                  aria-describedby="full-auto-note" onChange={e => void update({ fullAuto: e.target.checked })} />
+                Triage Inbox to zero and auto-release
+              </label>
+              <p id="full-auto-note" className="text-fog">Dispatches worktree tasks from findings and agent reports, wakes dormant agents for follow-ups, marks routine reports read, and releases changes whose checks and verify command pass.</p>
+            </div>}
           </div>}
           {data.autonomous && data.followUp?.length ? <fieldset>
             <legend className="font-semibold">Follow up with agents</legend>

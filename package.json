@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.67.0",
+  "version": "0.68.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Unify navigation into four pillars (Main Chat, Inbox, Jobs, Agents) with persistent sub-tabs, separate Main Chat assignment cards from automated check-ins with a responsive Factory Pulse bar, surface direct bulk actions beside Open in Pi in Inbox, refactor run pages into PR-style review tabs without duplicate file lists, and polish schedules, modals and OKLCH tokens."
+    "releaseNotes": "Add Main Chat full-auto Inbox-zero triage and verified autonomous releases (including automatic worktree rebasing before release when baseRef moves), allow specialist and review agents to file scoped awaiting-approval Inbox items via pi-jobs agent file, wake dormant agents automatically to answer @manager peer verification questions, and auto-mark routine triaged agent run reports read while preserving direct @owner notifications."
   },
   "private": true,
   "license": "Apache-2.0",

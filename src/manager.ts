@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
+import path from "node:path";
 import { agentCommand, supportsSessions } from "./agents.ts";
 import type { RepoState } from "./changes.ts";
-import { agentBrief, epoch, MANAGER, type AgentActor } from "./agent-access.ts";
+import { agentBrief, epoch, mailboxScope, MANAGER, type AgentActor } from "./agent-access.ts";
 import { AgentChannels, MESSAGE_PAGE } from "./channels.ts";
 import { resolveHandoffAgent } from "./handoff.ts";
 import { HttpError } from "./http.ts";
@@ -12,16 +13,18 @@ import { managerName } from "../shared/team.ts";
 import { registry } from "./team.ts";
 import { candidate, decisionPrompt, readDecision, type Plan } from "./manager-work.ts";
 import { applyMail, contacts, currentGrant, followStatus, grantFollowUp, nextMail, type FollowGrant, type MailReview } from "./manager-follow-up.ts";
-import { managerPrompt } from "./manager-prompt.ts";
+import { managerPrompt, triagePrompt } from "./manager-prompt.ts";
 import { monitorWork } from "./work-monitor.ts";
 import { cleanReportDetail, humanJobSubject, syncReports } from "./manager-reports.ts";
 import { Assignments } from "./assignments.ts";
 import { ManagerTurn } from "./manager-rpc.ts";
 import type { ManagerAnswer, ManagerHistory, ManagerMessage, ManagerState } from "./manager-types.ts";
 import type { Store } from "./store.ts";
+import { workspacePolicy } from "./workspace.ts";
 
 const CHECK = 5 * 60_000;
 const REVIEW = 60 * 60_000;
+const TRIAGE_COOLDOWN = 30_000;
 export const MANAGER_PAGE = MESSAGE_PAGE;
 const INTERRUPTED = "Pi was interrupted by a server restart. Check the result before continuing.";
 
@@ -48,11 +51,16 @@ interface Saved extends Omit<ManagerState, "defaultAgent" | "live" | "followUp">
   grants?: FollowGrant[];
   lastMailCheck?: number;
   mailSnapshot?: string;
+  triageSessionId?: string;
+  lastTriageAt?: number;
+  lastTriageSnapshot?: string;
+  triageDirty?: boolean;
 }
 
 interface Options {
   store: Store;
-  runner?: Pick<Runner, "propose" | "followUp" | "approve" | "recover" | "drained" | "fixReleases" | "isActive" | "liveStatus">;
+  runner?: Pick<Runner, "propose" | "followUp" | "approve" | "recover" | "drained" | "fixReleases" | "isActive" | "liveStatus"> &
+    Partial<Pick<Runner, "tryFullAutoRelease">>;
   repos?: Pick<RepoState, "mergedRuns">;
   stateDir: string;
   serverOrigin: string;
@@ -71,6 +79,10 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
   #active: ManagerTurn | null = null;
   #review: ManagerTurn | null = null;
   #reviewing: Promise<void> | null = null;
+  #triage: ManagerTurn | null = null;
+  #triaging: Promise<void> | null = null;
+  #triagePeerActor: AgentActor | null = null;
+  #checking: Promise<void> | null = null;
   #interactive: ManagerTurn | null = null;
   #owner: number | null = null;
   #peerActor: AgentActor | null = null;
@@ -138,10 +150,14 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
       const status = grant && followStatus(this.#store, grant, this.#now());
       return { key, name, enabled: !!grant, pending: status?.pending ?? 0, read: status?.read ?? 0, answered: !!grant?.lastAnswer };
     });
+    const triageLive = this.#triage?.live
+      ? { ...this.#triage.live, review: true, activity: "Triaging Inbox", text: "", question: null }
+      : null;
     return { name: managerName(registry(this.#store.db).config), agent, heartbeat, ...(followUp.length && { followUp }),
-      ...(fixReleaseJobs?.length && { fixReleaseJobs }), autonomous: !!this.#saved.autonomous, lastCheck, lastReview, reviewError,
+      ...(fixReleaseJobs?.length && { fixReleaseJobs }), autonomous: !!this.#saved.autonomous,
+      ...(this.#saved.fullAuto && { fullAuto: true }), lastCheck, lastReview, reviewError,
       assignments: this.assignments.list(),
-      live: this.#active?.live ?? this.#review?.live ?? null,
+      live: this.#active?.live ?? triageLive ?? this.#review?.live ?? null,
       defaultAgent: resolveHandoffAgent(this.#store.getSettings(), null) };
   }
 
@@ -164,26 +180,69 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
 
   attention() {
     const row = this.#store.db.prepare("SELECT max(id) AS latest FROM manager_messages").get();
-    const { name, heartbeat, autonomous, lastCheck, fixReleaseJobs } = this.state();
+    const { name, heartbeat, autonomous, fullAuto, lastCheck, fixReleaseJobs } = this.state();
     const decisions = this.assignments.list(0).filter(a => a.decision || a.live?.question).map(({ id, title }) => ({ id, title }));
-    return { name, heartbeat, autonomous, lastCheck, decisions, ...(fixReleaseJobs && { fixReleaseJobs }), busy: !!this.#active || !!this.#review || this.assignments.busy,
+    return { name, heartbeat, autonomous, ...(fullAuto && { fullAuto }), lastCheck, decisions, ...(fixReleaseJobs && { fixReleaseJobs }),
+      busy: !!this.#active || !!this.#review || !!this.#triage || this.assignments.busy,
       latest: Number(row?.latest ?? 0), waiting: !!this.#active?.live.question || this.assignments.waiting };
+  }
+
+  #fullAutoActive() {
+    return !this.#closing && !!this.#saved.heartbeat && !!this.#saved.autonomous && !!this.#saved.fullAuto;
   }
 
   /** Native jobs_* calls act for the token that started this interactive turn. Check revocation
    * on each call. The browser token itself is never given to Pi. */
-  authenticate(secret: string) {
-    if (!this.#active?.authenticates(secret)) return this.assignments.authenticate(secret)?.token ?? null;
-    return this.#store.listTokens().find(t => t.id === this.#owner) ?? null;
+  authenticate(secret: string): ReturnType<Store["listTokens"]>[number] | null {
+    if (this.#active?.authenticates(secret)) {
+      return this.#store.listTokens().find(t => t.id === this.#owner) ?? null;
+    }
+    const assigned = this.assignments.authenticate(secret)?.token;
+    if (assigned) return assigned;
+    if (this.#triage?.authenticates(secret) && this.#fullAutoActive()) {
+      return { id: 0, name: "Job Manager", createdAt: "", lastUsedAt: null };
+    }
+    return null;
+  }
+  isUnattended(secret: string): boolean {
+    return Boolean(this.#triage?.authenticates(secret));
   }
   peerActor(secret: string) {
+    if (this.#triage?.authenticates(secret) && this.#fullAutoActive()) return this.#triagePeerActor;
     return this.assignments.authenticate(secret)?.actor ?? (this.authenticate(secret) ? this.#peerActor : null);
   }
 
-  #busy() { return !!this.#execution || !!this.#reviewing || !!this.#reading; }
+  #wakeCheck() {
+    if (this.#closing || !this.#saved.heartbeat) return;
+    setImmediate(() => {
+      if (!this.#closing) void this.check().catch(() => console.error("Job Manager check failed"));
+    });
+  }
+
+  onPeerMessage(sender: string, recipient: string, _id: number) {
+    if (!this.#fullAutoActive()) return;
+    if (sender === MANAGER && recipient !== MANAGER) {
+      this.channels.wakeNextPeer(() => this.#fullAutoActive(), () => this.#wakeCheck());
+    } else if (recipient === MANAGER) {
+      this.#saved.triageDirty = true;
+      this.#saved.lastCheck = null;
+      this.#save();
+      this.#wakeCheck();
+    }
+  }
+
+  onAgentItemFiled(_runId: number) {
+    if (!this.#fullAutoActive()) return;
+    this.#saved.triageDirty = true;
+    this.#saved.lastCheck = null;
+    this.#save();
+    this.#wakeCheck();
+  }
+
+  #busy() { return !!this.#execution || !!this.#checking || !!this.#reviewing || !!this.#triaging || !!this.#reading; }
   busyForUpdate() { return this.#busy() || this.channels.busy() || this.assignments.busy; }
 
-  #inbox() {
+  #inbox(): Promise<Brief> {
     // Use the same local, cached merge check as the Inbox. A manual merge can retire a review
     // without changing a database row. Concurrent readers share the scan, never a Pi turn.
     return this.#reading ??= (async () => {
@@ -249,9 +308,35 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
     this.#saved.generation = (this.#saved.generation ?? 0) + 1;
     this.#saved.autonomous = enabled;
     if (enabled) this.#saved.lastCheck = null;
-    else this.#review?.stop();
+    else {
+      this.#saved.fullAuto = false;
+      this.#review?.stop();
+      this.#triage?.stop();
+      this.channels.reconcile();
+    }
     this.#save();
     this.emit("change");
+  }
+
+  setFullAuto(enabled: boolean) {
+    if (enabled && (!this.#saved.heartbeat || !this.#saved.autonomous)) {
+      throw new HttpError(409, "Start autonomous work first.");
+    }
+    if (!!this.#saved.fullAuto === enabled) return;
+    this.#saved.generation = (this.#saved.generation ?? 0) + 1;
+    this.#saved.fullAuto = enabled;
+    if (enabled) {
+      this.#saved.lastCheck = null;
+      this.#saved.lastTriageSnapshot = undefined;
+      this.#saved.triageDirty = true;
+      this.#markTriagedReportsRead();
+    } else {
+      this.#triage?.stop();
+      this.channels.reconcile();
+    }
+    this.#save();
+    this.emit("change");
+    if (enabled) void this.check().catch(() => console.error("Job Manager could not start full-auto triage"));
   }
 
   setHeartbeat(enabled: boolean) {
@@ -259,7 +344,10 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
     this.#saved.heartbeat = enabled;
     if (!enabled) {
       this.#saved.autonomous = false;
+      this.#saved.fullAuto = false;
       this.#review?.stop();
+      this.#triage?.stop();
+      this.channels.reconcile();
     }
     this.#save();
     this.emit("change");
@@ -275,11 +363,13 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
       let result = first;
       for (const run of this.#store.itemRuns(first.itemId)) if (run.retryOf === result.id) result = run;
       if (["queued", "running"].includes(result.status) || this.#options.runner?.isActive(result.id)) return true;
-      const deployment = this.#store.itemRuns(first.itemId).find(r => r.decision?.fixDigest && r.decision.workId === result.id);
+      const deployment = this.#store.itemRuns(first.itemId).find(r =>
+        r.mode === "release" && r.decision?.profile === MANAGER && (r.id === first.id || r.decision.workId === result.id));
       if (deployment && ["queued", "running"].includes(deployment.status)) return true;
       const title = humanJobSubject(this.#store.getJob(result.jobId)?.name);
       if (deployment) {
-        const fix = cleanReportDetail(result.structuredResult?.headline || result.summary, 140);
+        const workRun = deployment.decision?.workId ? (this.#store.getRun(deployment.decision.workId) ?? result) : result;
+        const fix = cleanReportDetail(workRun.structuredResult?.headline || workRun.summary, 140);
         const link = `[${plain(fix || title)}](/runs/${deployment.id})`;
         const deployed = deployment.status === "succeeded";
         const detail = deployed
@@ -379,70 +469,154 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
     this.#queued(next.id, plan.job.name, `${plain(reason)} ${action}`);
   }
 
+  /** Auto-marks routine `role = 'report'` run entries read once Main Chat ingests them in fullAuto mode, preserving direct `@owner` notifications. */
+  #markTriagedReportsRead(): boolean {
+    if (!this.#fullAutoActive()) return false;
+    const grants = (this.#saved.grants ?? []).filter(g => currentGrant(this.#store, g));
+    if (!grants.length) return false;
+    const saved = this.#store.db.prepare("SELECT value FROM settings WHERE key='managerReports:v1'").get();
+    const cursor: { mail?: Record<string, number> } | undefined = saved ? JSON.parse(String(saved.value)) : undefined;
+    const mark = this.#store.db.prepare(
+      "UPDATE agent_messages SET owner_read = 1 WHERE profile = ? AND role = 'report' AND owner_read = 0 AND id <= ?",
+    );
+    let updated = false;
+    for (const grant of grants) {
+      const edge = Math.max(grant.mail, cursor?.mail?.[grant.key] ?? 0);
+      if (edge > 0 && mark.run(grant.key, edge).changes > 0) {
+        this.channels.notify(grant.key);
+        updated = true;
+      }
+    }
+    return updated;
+  }
+
   /** Called from the server, including when all browsers are closed. No process or model for a quiet tick.
    * Compare with the last successful review, not the last poll, so a failure never swallows a change. */
   reportChanges() {
     if (this.#closing) return;
     const { grants, heartbeat, autonomous } = this.#saved;
-    if (syncReports(this.#store, this.#now(), heartbeat && autonomous ? grants ?? [] : [], entry => {
+    const posted = syncReports(this.#store, this.#now(), heartbeat && autonomous ? grants ?? [] : [], entry => {
       const link = entry.runId && this.#store.db.prepare(`SELECT max(id) AS id FROM (
         SELECT id FROM manager_assignments WHERE run_id=? UNION ALL
         SELECT assignment_id FROM manager_assignment_runs WHERE run_id=?
       )`).get(entry.runId, entry.runId);
       this.#store.db.prepare("INSERT INTO manager_messages(assignment_id,role,text,at) VALUES(?,'review',?,?)")
         .run(link && link.id ? Number(link.id) : null, entry.text, this.#now());
-    })) this.emit("change");
+    });
+    const cleared = this.#markTriagedReportsRead();
+    if (posted || cleared) this.emit("change");
+  }
+
+  async #sweepVerifiedReleases() {
+    const runner = this.#options.runner;
+    const state = this.#saved;
+    if (!this.#fullAutoActive() || !runner?.tryFullAutoRelease || runner.drained || this.#active) return false;
+    const runs = managerRuns(this.#store);
+    const latestByItem = new Map<number, (typeof runs)[number]>();
+    for (const run of runs) {
+      if (run.mode === "change") latestByItem.set(run.itemId, run);
+    }
+    let acted = false;
+    for (const work of latestByItem.values()) {
+      if (!this.#fullAutoActive() || runner.drained) break;
+      if (work.status !== "succeeded" || !(work.commits && work.commits > 0) || work.closedAt !== null) continue;
+      if (state.pending?.includes(work.id)) continue;
+      const outcome = await runner.tryFullAutoRelease(work, state.generation!);
+      if (outcome) {
+        (state.pending ??= []).push(outcome.run.id);
+        this.#save();
+        acted = true;
+      }
+    }
+    return acted;
+  }
+
+  #unreadManagerPeers(): number {
+    const { config } = registry(this.#store.db);
+    if (!config.managerPeers) return 0;
+    return Number(this.#store.db.prepare(
+      "SELECT count(*) AS n FROM peer_messages WHERE recipient = ? AND recipient_scope = ? AND read_at IS NULL",
+    ).get(MANAGER, mailboxScope(this.#store, MANAGER))?.n ?? 0);
   }
 
   async check() {
+    if (this.#closing) return;
     this.reportChanges();
     const state = this.#saved;
     // The private, tool-free review can run even if the owner left an interactive question
     // open overnight. It never writes the interactive transcript or supplies dialog responses.
-    if (!state.heartbeat || this.#closing || this.#reviewing || this.#reading) return;
+    if (!state.heartbeat || this.#closing || this.#checking || this.#reviewing || this.#triaging || this.#reading) return;
+    if (this.#fullAutoActive()) {
+      this.channels.wakeNextPeer(() => this.#fullAutoActive(), () => this.#wakeCheck());
+    }
     const now = this.#now();
-    if (state.lastCheck !== null && now >= state.lastCheck && now - state.lastCheck < CHECK) return;
+    const bypassCooldown = this.#fullAutoActive() && state.triageDirty &&
+      (state.lastTriageAt == null || now - state.lastTriageAt >= TRIAGE_COOLDOWN);
+    if (!bypassCooldown && state.lastCheck !== null && now >= state.lastCheck && now - state.lastCheck < CHECK) return;
     state.lastCheck = now;
-    try {
-      if (monitorWork(this.#store, now, (kind, id) => {
-        if (kind === "assignment") return this.assignments.lastProgress(id);
-        const last = this.#options.runner?.liveStatus(id)?.updatedAt;
-        return last ? Date.parse(last) : undefined;
-      })) this.emit("change");
-      const inbox = await this.#inbox();
-      if (!state.heartbeat || this.#closing) return;
-      this.#followThrough();
-      // Isolate mail from approvals. Don't displace every plan or hourly review.
-      if (state.autonomous && !this.#active && state.lastReview !== null && now - state.lastReview < REVIEW &&
-          (state.lastMailCheck == null || now - state.lastMailCheck >= CHECK * 2)) {
-        const grants = state.grants ?? [];
-        for (const grant of grants) {
-          const mail = nextMail(this.#store, grant);
-          if (!mail || this.channels.get(grant.key).busy) continue;
-          // Round-robin even if a reviewer fails or produces invalid output.
-          state.grants = [...grants.filter(g => g !== grant), grant];
-          state.lastMailCheck = now;
-          this.#startReview(inbox, undefined, mail);
+    const task = (async () => {
+      try {
+        if (monitorWork(this.#store, now, (kind, id) => {
+          if (kind === "assignment") return this.assignments.lastProgress(id);
+          const last = this.#options.runner?.liveStatus(id)?.updatedAt;
+          return last ? Date.parse(last) : undefined;
+        })) this.emit("change");
+        if (this.#fullAutoActive()) await this.#sweepVerifiedReleases();
+        if (!state.heartbeat || this.#closing) return;
+        const inbox = await this.#inbox();
+        if (!state.heartbeat || this.#closing) return;
+        this.#followThrough();
+        // Isolate mail from approvals. Don't displace every plan or hourly review.
+        if (state.autonomous && !this.#active && state.lastReview !== null && now - state.lastReview < REVIEW &&
+            (state.lastMailCheck == null || now - state.lastMailCheck >= CHECK * 2)) {
+          const grants = state.grants ?? [];
+          for (const grant of grants) {
+            const mail = nextMail(this.#store, grant);
+            if (!mail || this.channels.get(grant.key).busy) continue;
+            // Round-robin even if a reviewer fails or produces invalid output.
+            state.grants = [...grants.filter(g => g !== grant), grant];
+            state.lastMailCheck = now;
+            this.#startReview(inbox, undefined, mail);
+            return;
+          }
+        }
+        const plan = this.#coordinate(inbox.candidates);
+        // Plan decisions get their own isolated input. Never mix mail or unrelated
+        // Inbox entries into a decision. Keep the hourly overview even on busy days.
+        if (plan && state.lastReview !== null && now - state.lastReview < REVIEW) {
+          this.#startReview(inbox, plan);
           return;
         }
+        if (this.#fullAutoActive() && !this.#active && !this.assignments.busy &&
+            (state.lastTriageAt == null || now < state.lastTriageAt || now - state.lastTriageAt >= TRIAGE_COOLDOWN)) {
+          const unreadPeers = this.#unreadManagerPeers();
+          const actionableKeys = Object.keys(inbox.snapshot).filter(k => !k.startsWith("outcome:"));
+          const triageReceipt = createHash("sha256")
+            .update(JSON.stringify([inbox.snapshot, inbox.receipt, unreadPeers]))
+            .digest("hex");
+          if ((unreadPeers > 0 || actionableKeys.length > 0) &&
+              (state.triageDirty || triageReceipt !== state.lastTriageSnapshot)) {
+            this.#startTriage(inbox, triageReceipt);
+            return;
+          }
+        }
+        if (inbox.changed || state.lastReview === null || now < state.lastReview || now - state.lastReview >= REVIEW) {
+          this.#startReview(inbox);
+          return;
+        }
+        state.reviewError = null;
+      } catch {
+        state.reviewError = "Job Manager couldn't check the Inbox. Check the Pi launcher and the server.";
       }
-      const plan = this.#coordinate(inbox.candidates);
-      // Plan decisions get their own isolated input. Never mix mail or unrelated
-      // Inbox entries into a decision. Keep the hourly overview even on busy days.
-      if (plan && state.lastReview !== null && now - state.lastReview < REVIEW) {
-        this.#startReview(inbox, plan);
-        return;
+      if (!this.#closing) {
+        this.#save();
+        this.emit("change");
       }
-      if (inbox.changed || state.lastReview === null || now < state.lastReview || now - state.lastReview >= REVIEW) {
-        this.#startReview(inbox);
-        return;
-      }
-      state.reviewError = null;
-    } catch {
-      state.reviewError = "Job Manager couldn't check the Inbox. Check the Pi launcher and the server.";
-    }
-    this.#save();
-    this.emit("change");
+    })().finally(() => {
+      this.#checking = null;
+    });
+    this.#checking = task;
+    await task;
   }
 
   #question(turn: unknown, id: unknown) {
@@ -477,6 +651,10 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
       this.#review.stop();
       await this.#reviewing;
     }
+    if (this.#triage) {
+      this.#triage.stop();
+      await this.#triaging;
+    }
     this.#idle();
     if (from && (!owner || !this.#store.listTokens().some(t => t.id === owner))) throw new HttpError(403, "Sign in again.");
     this.#startInteractive(message, brief, owner, from && this.channels.sharedMessage(from.key, from.id));
@@ -506,8 +684,79 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
     if (!command || !supportsSessions(command)) throw new HttpError(409, "Select an available Pi launcher in Job Manager.");
     return {
       ...this.#options, command, env: this.#options.env ?? process.env, sessionId: this.#saved.sessionId,
-      autonomous: !!this.#saved.autonomous, onChange: () => this.emit("change"),
+      autonomous: !!this.#saved.autonomous, fullAuto: !!this.#saved.fullAuto, onChange: () => this.emit("change"),
     };
+  }
+
+  #startTriage(inbox: Brief, triageReceipt: string) {
+    const state = this.#saved;
+    const now = this.#now();
+    const launcher = this.#launcher();
+    state.triageSessionId ??= randomUUID();
+    state.interrupted ??= "review";
+    this.#save();
+    const peerEpoch = epoch(this.#store, MANAGER);
+    this.#triagePeerActor = { source: "manager", profile: MANAGER, product: null, session: randomUUID(), epoch: peerEpoch };
+    const peerBrief = agentBrief(this.#store, this.#triagePeerActor);
+    const feedbackId = this.#store.feedbackJobId();
+    const worktreeJobs = this.#store.listJobs()
+      .filter(j => j.kind === "agent" && j.enabled && !j.autoRelease && j.id !== feedbackId && !workspacePolicy(this.#store, j.id).archived)
+      .map(j => ({
+        jobId: j.id,
+        name: sanitizeText(j.name, 80),
+        repoPath: j.repoPath,
+        approveRuns: Boolean(j.approveRuns),
+        ...(j.profile && { profile: j.profile.profile, ...(j.profile.product && { project: j.profile.product }) }),
+      }))
+      .slice(0, 80);
+    const recent = this.#store.db.prepare(`SELECT role, substr(text, 1, 800) AS text, at
+      FROM manager_messages WHERE role IN ('review','assistant') ORDER BY id DESC LIMIT 6`).all();
+    let update = "";
+    const turn = new ManagerTurn({
+      ...launcher,
+      sessionId: state.triageSessionId,
+      sessionDir: path.join(this.#options.stateDir, "manager", "triage-sessions"),
+      review: false,
+      unattended: true,
+      onMessage: text => { update = text; },
+    });
+    this.#triage = turn;
+    const prompt = this.#role() + peerBrief + triagePrompt(inbox.brief, now, recent.length ? JSON.stringify(recent.reverse()) : "", worktreeJobs);
+    this.#triaging = turn.run(prompt).then(({ error, stopped }) => {
+      this.#store.transaction(() => {
+        if (!stopped && !error && this.#fullAutoActive()) {
+          state.lastTriageAt = this.#now();
+          state.lastTriageSnapshot = triageReceipt;
+          state.triageDirty = false;
+          state.lastReview = this.#now();
+          state.snapshot = inbox.snapshot;
+          state.mailSnapshot = inbox.receipt;
+          state.reviewError = null;
+          if (update && !/^[*_`]*NO_UPDATE[.*_`]*$/i.test(update.trim())) {
+            const last = this.#store.db.prepare("SELECT text FROM manager_messages WHERE role = 'review' ORDER BY id DESC LIMIT 1").get();
+            if (last?.text !== update) this.#append("review", update);
+          }
+        } else if (!stopped && error) {
+          state.reviewError = error;
+        }
+        if (state.interrupted === "review") state.interrupted = null;
+        this.#save();
+      });
+      if (!stopped && !error && this.#fullAutoActive()) {
+        this.#markTriagedReportsRead();
+        this.channels.wakeNextPeer(() => this.#fullAutoActive(), () => this.#wakeCheck());
+      }
+    }).catch(() => {
+      state.reviewError = "Could not complete the Inbox triage sweep.";
+      if (state.interrupted === "review") state.interrupted = null;
+      this.#save();
+    }).finally(() => {
+      this.#triaging = null;
+      this.#triage = null;
+      this.#triagePeerActor = null;
+      this.emit("change");
+    });
+    this.emit("change");
   }
 
   #startReview(inbox: Brief, plan?: Plan, mail?: MailReview) {
@@ -545,6 +794,9 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
                 if (result.note) this.#append("review", plain(result.note));
                 state.grants = [...state.grants.filter(g => g !== mail.grant), result.grant];
                 state.reviewError = null;
+                if (result.grant.pending.length > mail.grant.pending.length && this.#fullAutoActive()) {
+                  setImmediate(() => this.channels.wakeNextPeer(() => this.#fullAutoActive(), () => this.#wakeCheck()));
+                }
               }
             }
           } else if (!stopped && !error && !plan) {
@@ -579,9 +831,11 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
   #role() {
     const state = this.#saved;
     const local = this.state().fixReleaseJobs;
-    const rule = state.autonomous && local?.length
-      ? `Only the server's independent gate may deploy narrow checked UI bug fixes for these jobs: ${JSON.stringify(local)}. Never deploy them yourself or assume they shipped. Other releases need the owner.`
-      : "Releases require the owner.";
+    const rule = state.autonomous && state.fullAuto
+      ? "Full Inbox-zero & verified release mode is on: checked work on jobs with checkCommand, verifyCommand and releaseInstructions (and no touched checks, hooks or workflows) can release automatically; jobs lacking verifyCommand or touching checks/hooks require the owner."
+      : state.autonomous && local?.length
+        ? `Only the server's independent gate may deploy narrow checked UI bug fixes for these jobs: ${JSON.stringify(local)}. Never deploy them yourself or assume they shipped. Other releases need the owner.`
+        : "Releases require the owner.";
     return `Your display name is ${JSON.stringify(this.state().name)}. Autonomous implementation is ${state.autonomous ? "on" : "off"}. ${rule}\n\n`;
   }
 
@@ -590,7 +844,7 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
     const launcher = this.#launcher();
     const peerEpoch = epoch(this.#store, MANAGER);
     const resume = owner === this.#owner && this.#peerActor?.epoch === peerEpoch &&
-      this.#interactive?.canContinue(launcher.command, !!state.autonomous);
+      this.#interactive?.canContinue(launcher.command, !!state.autonomous, !!state.fullAuto);
     const turn = resume ? this.#interactive! : new ManagerTurn({
       ...launcher, review: false, keepAlive: true, onMessage: text => this.#append("assistant", text),
       onNotice: text => this.#append("notice", text),
@@ -636,6 +890,7 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
     this.emit("close");
     this.#active?.stop();
     this.#review?.stop();
-    await Promise.allSettled([this.#reading, this.#execution, this.#reviewing, this.#interactive?.shutdown(), this.channels.shutdown(), this.assignments.shutdown()]);
+    this.#triage?.stop();
+    await Promise.allSettled([this.#checking, this.#reading, this.#execution, this.#reviewing, this.#triaging, this.#interactive?.shutdown(), this.channels.shutdown(), this.assignments.shutdown()]);
   }
 }

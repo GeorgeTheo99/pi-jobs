@@ -25,11 +25,16 @@ export interface TurnOptions {
   stateDir: string;
   serverOrigin: string;
   sessionId: string;
+  /** Optional override for background sessions (e.g. peer wakeups or unattended triage) to avoid touching owner sessions. */
+  sessionDir?: string;
   profile?: { key: string; name: string };
   command: string;
   env: NodeJS.ProcessEnv;
   review: boolean;
+  /** Background turn with tools enabled: declines/cancels interactive UI prompts instead of parking questions. */
+  unattended?: boolean;
   autonomous?: boolean;
+  fullAuto?: boolean;
   /** Keep Pi's in-memory extension state (e.g. the pending jobs_bulk preview) across owner turns. */
   keepAlive?: boolean;
   onChange: () => void;
@@ -75,9 +80,10 @@ export class ManagerTurn {
 
   get stopped() { return this.#stopped; }
 
-  canContinue(command: string, autonomous = false) {
+  canContinue(command: string, autonomous = false, fullAuto = false) {
     return this.#settled && !this.#closed && !!this.#handle.child?.stdin?.writable &&
-      this.#options.command === command && Boolean(this.#options.autonomous) === autonomous;
+      this.#options.command === command && Boolean(this.#options.autonomous) === autonomous &&
+      Boolean(this.#options.fullAuto) === fullAuto;
   }
 
   async shutdown() {
@@ -157,7 +163,7 @@ export class ManagerTurn {
     const { stateDir, command, sessionId, serverOrigin, review } = this.#options;
     const { profile } = this.#options;
     const cwd = profile ? path.join(stateDir, "channels", profile.key) : path.join(stateDir, "manager");
-    const sessions = path.join(cwd, "sessions");
+    const sessions = this.#options.sessionDir ?? path.join(cwd, "sessions");
     const token = randomUUID();
     try {
       mkdirSync(sessions, { recursive: true, mode: 0o700 });
@@ -175,7 +181,10 @@ export class ManagerTurn {
         PATH: [BIN, env.PATH].filter(Boolean).join(path.delimiter),
         PI_JOBS_STATE_DIR: stateDir, PI_JOBS_RUN_TOKEN: token, PI_JOBS_WEB_UI: "1",
         ...(profile ? { PI_JOBS_PROFILE: "1", PI_JOBS_RUN_ID: "agent-channel" }
-          : { PI_JOBS_MANAGER: "1", ...(!review && this.#options.autonomous && { PI_JOBS_AUTONOMOUS: "1" }) }),
+          : { PI_JOBS_MANAGER: "1", ...(!review && this.#options.autonomous && {
+            PI_JOBS_AUTONOMOUS: "1",
+            ...(this.#options.fullAuto && { PI_JOBS_FULL_AUTO: "1" }),
+          }) }),
         PI_JOBS_URL: serverOrigin,
         ...(review ? { PI_JOBS_RUN_ID: "manager-review" } : { PI_JOBS_TOKEN: this.#credential }),
       });
@@ -318,6 +327,14 @@ export class ManagerTurn {
     if (method !== "select" && method !== "input" && method !== "confirm" && method !== "editor") return;
     if (typeof id !== "string" || !id || this.#questions.has(id)) return this.#fail("Pi sent an invalid question.");
     // Don't turn a background check into an open-ended interactive request, or shorten an approval.
+    if (this.#options.unattended) {
+      this.#send({
+        type: "extension_ui_response",
+        id,
+        ...(method === "confirm" ? { confirmed: false } : { cancelled: true }),
+      });
+      return;
+    }
     if (this.live.review || typeof title !== "string" || this.#questions.size >= 10 || JSON.stringify(event).length > 96_000 ||
         (method === "select" && (!Array.isArray(options) || !options.length || !options.every(v => typeof v === "string")))) {
       this.#send({ type: "extension_ui_response", id, cancelled: true });
@@ -388,7 +405,7 @@ export class ManagerTurn {
       case "agent_start":
         if (!this.#ready) return this.#fail(START_ERROR);
         clearTimeout(this.#deadline);
-        if (review) this.#timer(REVIEW_TIMEOUT, () => this.#fail("The Inbox review timed out."));
+        if (review || this.#options.unattended) this.#timer(REVIEW_TIMEOUT, () => this.#fail("The Inbox review timed out."));
         this.#started = true;
         this.#flushSteers();
         break;

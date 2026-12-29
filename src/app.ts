@@ -11,7 +11,7 @@ import type { Notifier } from "./notify.ts";
 import { HttpError, bearerToken, proxyPrefix, sendJson } from "./http.ts";
 import { BatchRefusedError, FollowUpRefusedError, JobPausedError, QueueFullError, ReleaseRefusedError, type Runner } from "./runner.ts";
 import type { Scheduler } from "./scheduler.ts";
-import { ItemHandedOffError, type Store } from "./store.ts";
+import { ItemHandedOffError, RELEASE_MODES, type Store } from "./store.ts";
 import { adminRoutes } from "./routes/admin.ts";
 import { agentRoutes } from "./routes/agent.ts";
 import { chatRoutes } from "./routes/chats.ts";
@@ -148,8 +148,42 @@ export function createApp(deps: AppDeps) {
         // issue credentials or restart the server that owns the turn.
         if (/^\/api\/(?:manager|tokens|update|chats)(?:\/|$)/.test(pathname) ||
             /^\/api\/jobs\/\d+\/(?:webhook-token|workspace\/export)$/.test(pathname) ||
-            (req.method !== "GET" && /^\/api\/jobs\/\d+\/workspace(?:\/|$)/.test(pathname))) {
+            (req.method !== "GET" && /^\/api\/jobs\/\d+\/workspace(?:\/|$)/.test(pathname) &&
+             !(req.method === "POST" && /^\/api\/jobs\/\d+\/workspace\/findings\/\d+$/.test(pathname)))) {
           throw new HttpError(403, "This operation requires a personal API token.");
+        }
+        if (deps.manager.isUnattended?.(secret) && req.method !== "GET" && req.method !== "HEAD") {
+          const runJobMatch = req.method === "POST" && /^\/api\/jobs\/(\d+)\/run$/.exec(pathname);
+          const runActMatch = req.method === "POST" && /^\/api\/runs\/(\d+)\/(approve|cancel|propose|follow-up|message|fix-job|reverify|closed)$/.exec(pathname);
+          const safeStatic = req.method === "POST" && (
+            pathname === "/api/agent/messages" ||
+            pathname === "/api/agent/read" ||
+            pathname === "/api/items/closed" ||
+            pathname === "/api/items/batch" ||
+            /^\/api\/items\/\d+\/batch\/split$/.test(pathname) ||
+            /^\/api\/jobs\/\d+\/workspace\/findings\/\d+$/.test(pathname)
+          );
+          if (runJobMatch) {
+            const job = store.getJob(Number(runJobMatch[1]));
+            if (!job || job.kind !== "agent" || !job.enabled || job.autoRelease) {
+              throw new HttpError(403, "Unattended triage can only start enabled worktree agent jobs without automatic release.");
+            }
+          } else if (runActMatch) {
+            const targetRun = store.getRun(Number(runActMatch[1]));
+            const act = runActMatch[2]!;
+            const job = targetRun && store.getJob(targetRun.jobId);
+            if (act === "cancel") {
+              if (!targetRun || RELEASE_MODES.includes(targetRun.mode) || targetRun.mode === "command") {
+                throw new HttpError(403, "Unattended triage cannot cancel release or command runs.");
+              }
+            } else if (act !== "closed" && act !== "reverify") {
+              if (!job || job.kind !== "agent" || !job.enabled || job.autoRelease) {
+                throw new HttpError(403, "Unattended triage can only run isolated worktree agent tasks.");
+              }
+            }
+          } else if (!safeStatic) {
+            throw new HttpError(403, "This action requires interactive owner confirmation.");
+          }
         }
         sessions.set(req, { id: 0, name: "Job Manager", createdAt: "", lastUsedAt: null });
       } else {

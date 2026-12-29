@@ -66,7 +66,7 @@ const USAGE = `Usage:
   pi-jobs workspace update <jobId> --file <patch.json> --revision <revision>
   pi-jobs workspace clone <jobId> --name <name> --revision <revision>
   pi-jobs workspace pin|unpin <jobId> <runId>
-  pi-jobs workspace finding <jobId> <findingId> --file <decision.json>  Include action, reason and lastRunId
+  pi-jobs workspace finding <jobId> <findingId> (--file <decision.json> | --action <action> --reason '<text>' --last-run <runId> [--target <id>])
   pi-jobs workspace report <jobId> <runId>        Inspect a published report and coverage
   pi-jobs workspace run <jobId> --without-memory   One manual run without job memory
 
@@ -96,8 +96,9 @@ const USAGE = `Usage:
   pi-jobs run reverify <id> [--manual] [--json]
 
   Agent sessions only (authority comes from the active session, never a name):
-  pi-jobs agent status [--before <runId>]         Permissions, recipients and assigned work
+  pi-jobs agent status [--before <runId>]         Permissions, recipients, targets and assigned work
   pi-jobs agent send <@owner|@manager|key> '<message>'
+  pi-jobs agent file <jobId> '<title>' ['<details>']
   pi-jobs agent inbox [--before <messageId>]
   pi-jobs agent read <messageId>                  Mark one peer message read
   pi-jobs agent review <runId>                    Review an eligible run before acting
@@ -602,7 +603,26 @@ async function runApiCommand(argv: string[]): Promise<number> {
       }
     } else if (sub === "finding") {
       const id = parseId(rest.shift(), "findingId");
-      const decision = filePatch(["action", "reason", "targetId", "targetRevision", "lastRunId"]);
+      let decision: Record<string, unknown>;
+      if (rest.includes("--file")) {
+        decision = filePatch(["action", "reason", "targetId", "targetRevision", "lastRunId"]);
+      } else {
+        const action = takeOption(rest, "--action");
+        const reason = takeOption(rest, "--reason");
+        const lastRun = takeOption(rest, "--last-run");
+        const target = takeOption(rest, "--target");
+        const targetRevision = takeOption(rest, "--target-revision");
+        if (!action || !reason || !lastRun || rest.length) {
+          throw new Error("Supply --file <decision.json> or --action <action> --reason '<text>' --last-run <runId> [--target <id>]");
+        }
+        decision = {
+          action,
+          reason,
+          lastRunId: parseId(lastRun, "lastRunId"),
+          ...(target !== undefined ? { targetId: parseId(target, "targetId") } : {}),
+          ...(targetRevision !== undefined ? { targetRevision } : {}),
+        };
+      }
       if (!Number.isSafeInteger(decision.lastRunId)) throw new Error("Include the finding’s latest reviewed lastRunId");
       result = await client.request("POST", `${route}/findings/${id}`, decision);
     } else if ((sub === "pin" || sub === "unpin" || sub === "report") && rest.length === 1) {
@@ -1357,11 +1377,18 @@ async function agentCommand([sub, ...args]: string[]) {
   }
   if (sub === "read" && args.length === 1) return client.request("POST", path + "/read", { id: parseId(args[0], "messageId") });
   if (sub === "send" && args.length === 2) return client.request("POST", path + "/messages", { to: args[0], message: args[1] });
+  if (sub === "file" && (args.length === 2 || args.length === 3)) {
+    return client.request("POST", path + "/items", {
+      jobId: parseId(args[0], "jobId"),
+      title: args[1],
+      ...(args[2] !== undefined ? { details: args[2] } : {}),
+    });
+  }
   if (sub === "review" && args.length === 1) return client.request("GET", path + `/review/${parseId(args[0], "runId")}`);
   if ((sub === "approve" || sub === "release") && args.length === 2) {
     return client.request("POST", path + `/${sub}/${parseId(args[0], "runId")}`, { revision: args[1] });
   }
-  throw new Error("Usage: pi-jobs agent status [--before <id>] | inbox [--before <id>] | read <id> | send <recipient> '<message>' | review <runId> | approve|release <runId> <revision>");
+  throw new Error("Usage: pi-jobs agent status [--before <id>] | inbox [--before <id>] | read <id> | send <recipient> '<message>' | file <jobId> '<title>' ['<details>'] | review <runId> | approve|release <runId> <revision>");
 }
 
 async function main(argv: string[]): Promise<number> {

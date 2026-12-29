@@ -930,3 +930,122 @@ test("grants together permit an eligible automatic release; Manager is an opt-in
   assert.equal(reply.unread, true);
   assert.equal(reply.result.to, "sam");
 });
+
+test("specialist agents can file scoped awaiting_approval Inbox items without executing code", async t => {
+  const { store, jobInput, team, save, issue, runner } = await fixture(t);
+  team.products.push({ key: "other", name: "Other Product", brief: "Separate scope" });
+  team.profiles.push({ key: "analyst", name: "Analyst", launcher: "pi", remit: "Cross-repo reliability", products: [], permissions: { messages: "both", approve: false, release: false } });
+  const studioInput = jobInput({ name: "Coder (Studio)", enabled: false, approveRuns: false, autoRelease: false });
+  const otherInput = jobInput({ name: "Coder (Other)", enabled: false, approveRuns: false, autoRelease: false });
+  const studioCoder = store.createJob(studioInput, null);
+  const otherCoder = store.createJob(otherInput, null);
+  const autoShipJob = store.createJob(jobInput({ name: "Auto-ship", autoRelease: true, checkCommand: "true", verifyCommand: "true", releaseInstructions: "ship" }), null);
+  const cmdJob = store.createJob(jobInput({ name: "Daily check", kind: "command", command: "true", prompt: "" }), null);
+  team.profiles.find(p => p.key === "sam")!.products.push("other");
+  team.jobs.push(
+    { jobId: studioCoder.id, profile: "ellis", product: "studio" },
+    { jobId: otherCoder.id, profile: "sam", product: "other" },
+  );
+  save();
+  store.updateJob(studioCoder.id, { ...studioInput, enabled: true }, null);
+  store.updateJob(otherCoder.id, { ...otherInput, enabled: true }, null);
+
+  const ellis = issue("ellis", "topic", "studio");
+  const analyst = issue("analyst");
+  const none = issue("older");
+
+  // Locked-down profile (`messages: "none"`, `approve: false`) cannot list targets or file items.
+  assert.deepEqual((await none.cli("status")).targets, []);
+  assert.equal((await none.api("agent/items", { jobId: studioCoder.id, title: "Nope" })).status, 403);
+
+  // Scoped topic (`studio`) sees only `studio` worktree jobs, never `other`, `autoRelease`, or `command`.
+  const ellisStatus = await ellis.cli("status");
+  assert.deepEqual(ellisStatus.targets.map((x: { jobId: number }) => x.jobId), [studioCoder.id]);
+  assert.equal((await ellis.api("agent/items", { jobId: otherCoder.id, title: "Cross-product" })).status, 403);
+  assert.equal((await ellis.api("agent/items", { jobId: autoShipJob.id, title: "Auto-release" })).status, 403);
+  assert.equal((await ellis.api("agent/items", { jobId: cmdJob.id, title: "Command" })).status, 403);
+
+  // General cross-repo profile (`products: []`) sees both worktree agent jobs, still excluding autoRelease & command.
+  const analystStatus = await analyst.cli("status");
+  assert.deepEqual(
+    analystStatus.targets.map((x: { jobId: number }) => x.jobId).sort((a: number, b: number) => a - b),
+    [studioCoder.id, otherCoder.id].sort((a, b) => a - b),
+  );
+
+  // Filing via `pi-jobs agent file` queues `awaiting_approval` even when `approveRuns` is false, never running automatically.
+  runner.pump();
+  const filed = await analyst.cli("file", String(otherCoder.id), "Fix retry storm on disconnect", "Observed 4 leaked streams");
+  assert.equal(filed.jobId, otherCoder.id);
+  assert.equal(filed.status, "awaiting_approval");
+  assert.equal(filed.requestedBy, "agent:analyst");
+  const run = store.getRun(filed.runId)!;
+  assert.equal(run.status, "awaiting_approval");
+  assert.deepEqual(JSON.parse(run.payload!), {
+    title: "Fix retry storm on disconnect",
+    filedBy: "analyst",
+    details: "Observed 4 leaked streams",
+  });
+});
+
+test("fullAuto wakes dormant agents for @manager peer questions and auto-marks routine reports read while keeping @owner notifications unread", async t => {
+  const { store, jobInput, manager, team, save, call, options, owner } = await fixture(t);
+  const coderInput = jobInput({ name: "Coder (Studio)", enabled: false, approveRuns: true, autoRelease: false });
+  const coder = store.createJob(coderInput, null);
+  team.managerPeers = true;
+  // Grant ellis approve/release on profile to verify peer wakeup strips them (`messagesOnly: true`).
+  team.profiles[0]!.permissions = { messages: "both", approve: true, release: true };
+  team.jobs.push({ jobId: coder.id, profile: "ellis", product: "studio" });
+  save();
+  store.updateJob(coder.id, { ...coderInput, enabled: true }, null);
+
+  const patchManager = (body: unknown) => fetch(`${options.serverOrigin}/api/manager`, {
+    method: "PATCH",
+    headers: { authorization: `Bearer ${owner.secret}`, "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  assert.equal((await patchManager({ fullAuto: true })).status, 409, "requires heartbeat and autonomous first");
+  manager.setHeartbeat(true);
+  while (manager.busyForUpdate()) await once(manager, "change");
+  manager.setAutonomous(true);
+  assert.equal((await patchManager({ followUp: { key: "ellis", enabled: true } })).status, 200);
+
+  // Post both a routine `report` and a direct `@owner` `notification` on ellis's channel.
+  const job = store.getJob(coder.id)!;
+  const finishedRun = store.updateRun(store.createRun(coder.id, "manual", "pi", null).id, {
+    status: "succeeded",
+    summary: "Completed routine check",
+    finishedAt: new Date().toISOString(),
+    profileSnapshot: { ...job.profile!, runtime: "test", jobUpdatedAt: job.updatedAt },
+  });
+  manager.channels.report(finishedRun);
+  appendChannel(store, "ellis", "notification", "Direct @owner question requiring your eyes?", Date.now());
+  assert.equal(manager.channels.list().find(c => c.key === "ellis")?.unread, 2);
+
+  // Enable fullAuto: routine `report` is marked read once synced, while `@owner` `notification` stays unread!
+  const env: NodeJS.ProcessEnv = options.env;
+  env.FIXTURE_PEER_FILE_JOB = String(coder.id);
+  const managerActor: AgentActor = { profile: "@manager", source: "manager", product: null, epoch: epoch(store, "@manager"), session: "test" };
+  const sent = deliver(store, managerActor, "ellis", "Can you verify read-only whether Studio drops retries?");
+  assert.equal((await patchManager({ fullAuto: true })).status, 200);
+  while (manager.busyForUpdate()) await once(manager, "change");
+  delete env.FIXTURE_PEER_FILE_JOB;
+
+  const mailPage = await (await call("manager/mail")).json() as AgentMailPage;
+  const reportMsg = mailPage.messages.find(m => m.role === "report")!;
+  const directMsg = mailPage.messages.find(m => m.role === "notification")!;
+  assert.equal(reportMsg.read, true, "routine run report auto-marked read in fullAuto mode");
+  assert.equal(directMsg.read, false, "direct @owner notification preserved as unread");
+  assert.equal(manager.channels.list().find(c => c.key === "ellis")?.unread, 1);
+
+  // Dormant peer `ellis` automatically woke up, answered @manager, marked the peer message read,
+  // filed a structured Inbox item, and never polluted the owner's `ellis` web channel transcript!
+  const peerRow = store.db.prepare("SELECT read_at FROM peer_messages WHERE id = ?").get(sent.id)!;
+  assert.ok(peerRow.read_at, "peer message from @manager was read during wakeup");
+  const replyRow = store.db.prepare("SELECT text FROM peer_messages WHERE sender = 'ellis' AND recipient = '@manager' ORDER BY id DESC LIMIT 1").get();
+  assert.match(String(replyRow?.text ?? ""), new RegExp(`Verified read-only evidence for #${sent.id}`));
+  const channelRoles = manager.channels.get("ellis").history().messages.map(m => m.role);
+  assert.deepEqual(channelRoles, ["report", "notification"], "background peer wakeup never pollutes owner chat transcript");
+  const filedRuns = store.listRuns({ jobId: coder.id }).filter(r => r.requestedBy === "agent:ellis");
+  assert.equal(filedRuns.length, 1);
+  assert.equal(filedRuns[0]!.status, "awaiting_approval");
+});

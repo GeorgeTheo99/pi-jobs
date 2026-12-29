@@ -8,7 +8,7 @@ import { readFile, readdir, rm, rmdir, stat } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { access, actorFor, agentBrief, AgentSessions, epoch, MANAGER } from "./agent-access.ts";
 import { FixReleases, deployFix, fixReview } from "./fix-releases.ts";
-import { validateDecision } from "./agent-decisions.ts";
+import { managerReleaseDecision, validateDecision } from "./agent-decisions.ts";
 import { HttpError } from "./http.ts";
 import { agentCommand, buildArgv, commandProgram, piModelOf, resolveExecutable, supportsSessions, withLiveStream, withSession, type StreamProtocol } from "./agents.ts";
 import { RepoState, nothingToMerge } from "./changes.ts";
@@ -525,7 +525,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     const changedFiles = stats.flatMap(f => f.oldPath ? [f.oldPath, f.path] : [f.path]);
     const hookText = [job.setupCommand, job.checkCommand, job.verifyCommand, job.watchCommand].filter(Boolean).join("\n");
     const touchedHooks = changedFiles.filter(
-      (file) => file.startsWith(".githooks/") || (hookText.length > 0 && hookText.includes(file)),
+      (file) => /^(?:\.githooks|\.github\/workflows|\.husky)\//.test(file) || (hookText.length > 0 && hookText.includes(file)),
     );
     const work = runs.filter((run) => !NON_WORK_MODES.includes(run.mode) && !RELEASE_MODES.includes(run.mode)).at(-1);
     return {
@@ -1275,7 +1275,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       let structuredResult: StructuredRunResult | null = null;
       let agentPhase: RunPhase | null = null;
       const flowSnapshot = job.kind === "agent" && run.mode === "change" ? (run.flowSnapshot ?? null) : null;
-      const localFix = release && run.decision?.profile === MANAGER;
+      const localFix = release && run.decision?.profile === MANAGER && Boolean(run.decision.fixDigest);
       if (localFix && !active.stopReason) {
         // No coding agent, job instructions or model-generated command runs with release authority.
         const decision = run.decision!;
@@ -2127,6 +2127,130 @@ export class Runner extends EventEmitter<RunnerEvents> {
     return actor;
   }
 
+  private fullAutoGeneration(): number | null {
+    const row = this.store.db.prepare(`SELECT json_extract(value,'$.generation') AS generation FROM settings
+      WHERE key='jobManager' AND json_extract(value,'$.heartbeat')=1
+      AND json_extract(value,'$.autonomous')=1 AND json_extract(value,'$.fullAuto')=1`).get();
+    const gen = Number(row?.generation);
+    return Number.isSafeInteger(gen) && gen > 0 ? gen : null;
+  }
+
+  /**
+   * When Main Chat full-auto mode is active, releases a checked candidate whose `checkCommand`,
+   * `verifyCommand` and `releaseInstructions` are all configured and clean (no touched hooks/workflows).
+   * If `origin/<baseRef>` moved ahead of the checked commit, queues an isolated worktree rebase + check
+   * follow-up first so every released commit was verified at the exact base tip.
+   */
+  async tryFullAutoRelease(work: Run, generation?: number): Promise<{ action: "released" | "rebasing"; run: Run } | null> {
+    const epoch = generation ?? this.fullAutoGeneration();
+    if (!epoch || this.stopping || this.drained) return null;
+    const currentWork = this.store.getRun(work.id);
+    if (!currentWork || currentWork.closedAt || currentWork.status !== "succeeded" || !(currentWork.commits && currentWork.commits > 0) || !currentWork.headCommit) {
+      return null;
+    }
+    if (currentWork.autoReleaseNote?.startsWith("Needs your release decision:") || currentWork.autoReleaseNote?.startsWith("Could not release automatically:")) {
+      return null;
+    }
+    const job = this.store.getJob(currentWork.jobId);
+    if (!job || job.kind !== "agent" || !job.enabled || !job.releaseInstructions || !job.checkCommand || !job.verifyCommand || workspacePolicy(this.store, job.id).archived) {
+      return null;
+    }
+    if (this.store.batchFor(currentWork.itemId)) return null;
+    if (this.store.handoffsForItem(currentWork.itemId, 1).some(h => !h.returnedAt)) return null;
+    const runs = this.store.itemRuns(currentWork.itemId);
+    if (runs.some(r => ACTIVE_STATUSES.includes(r.status))) return null;
+    if (runs.findLast(r => !NON_WORK_MODES.includes(r.mode))?.id !== currentWork.id) return null;
+    if (runs.some(r => RELEASE_MODES.includes(r.mode) && r.headCommit === currentWork.headCommit)) return null;
+    if (alreadyReleased(runs)) return null;
+    if (autoReleaseBlocker(job, currentWork) !== null) return null;
+
+    // Serialize autonomous releases per repository checkout so sibling items never race origin/<baseRef>.
+    const repoKey = directoryKey(job.repoPath);
+    const activeReleases = this.store.db.prepare(
+      "SELECT job_id FROM runs WHERE status IN ('queued','running') AND mode IN ('release','ship')",
+    ).all();
+    if (activeReleases.some(r => {
+      const other = this.store.getJob(Number(r.job_id));
+      return other && directoryKey(other.repoPath) === repoKey;
+    })) {
+      return null;
+    }
+
+    const preview = await this.releasePreview(currentWork, true).catch(() => undefined);
+    if (!preview || !preview.files || preview.head !== currentWork.headCommit) return null;
+    if (preview.touchedHooks?.length) {
+      this.store.updateRun(currentWork.id, {
+        autoReleaseNote: "Needs your release decision: Changes touch checks, hooks or workflows.",
+      });
+      this.note(currentWork.id, "Automatic release withheld because changes touch checks, hooks or workflows.");
+      return null;
+    }
+    const rebaseAttempts = runs.filter(
+      r => r.id > currentWork.itemId && r.mode === "change" && r.requestedBy === "Main Chat" && r.instructions?.startsWith("[auto-rebase]"),
+    ).length;
+    if (preview.conflicts) {
+      if (rebaseAttempts < 1) {
+        try {
+          const rebased = this.followUp(
+            currentWork,
+            "[auto-rebase] The base branch moved and conflicts with this branch. Rebase onto the latest base branch, resolve conflicts carefully without changing scope, and run all checks. If resolving requires a product decision, stop with verdict needs_decision.",
+            "change",
+          );
+          if (rebased) {
+            const updated = this.store.updateRun(rebased.id, { requestedBy: "Main Chat" });
+            this.note(currentWork.id, `Base branch conflicted; queued automatic worktree rebase and check as run #${updated.id}`);
+            return { action: "rebasing", run: updated };
+          }
+        } catch { /* Fall through to hold note below if follow-up refused. */ }
+      }
+      this.store.updateRun(currentWork.id, {
+        autoReleaseNote: "Needs your release decision: Branch conflicts with the latest base branch.",
+      });
+      return null;
+    }
+    if (preview.behind > 0) {
+      if (rebaseAttempts < 2) {
+        try {
+          const rebased = this.followUp(
+            currentWork,
+            "[auto-rebase] Base branch moved ahead. Rebase cleanly onto the latest base branch and run all checks so this verified change is at the tip of baseRef for release. Do not broaden scope.",
+            "change",
+          );
+          if (rebased) {
+            const updated = this.store.updateRun(rebased.id, { requestedBy: "Main Chat" });
+            this.note(currentWork.id, `Base branch moved ahead (${preview.behind} commit(s)); queued automatic worktree rebase and check as run #${updated.id}`);
+            return { action: "rebasing", run: updated };
+          }
+        } catch { /* Fall through to hold note below. */ }
+      }
+      this.store.updateRun(currentWork.id, {
+        autoReleaseNote: "Needs your release decision: Base branch moved ahead and could not be automatically rebased.",
+      });
+      return null;
+    }
+    try {
+      const freshRuns = this.store.itemRuns(currentWork.itemId);
+      const decision = managerReleaseDecision(this.store, job, currentWork, freshRuns, epoch, preview.baseCommit);
+      const shipped = await this.release(currentWork, {
+        requestedBy: "Main Chat",
+        expectedHead: preview.head,
+        decision,
+        reauthorize: () => {
+          if (this.stopping || this.drained || this.fullAutoGeneration() !== epoch) {
+            throw new Error("Verified autonomous release is no longer active.");
+          }
+        },
+      });
+      this.note(currentWork.id, `Verified change queued for automatic release: run #${shipped.id}`);
+      return { action: "released", run: shipped };
+    } catch (error) {
+      if (error instanceof NothingToRelease) return null;
+      const reason = (error as Error).message.split("\n")[0];
+      this.store.updateRun(currentWork.id, { autoReleaseNote: `Needs your release decision: ${reason}` });
+      return null;
+    }
+  }
+
   private canAutoRelease(job: Job, itemId: number): boolean {
     const current = this.store.getJob(job.id);
     return Boolean(current?.enabled && current.autoRelease && current.updatedAt === job.updatedAt &&
@@ -2163,6 +2287,11 @@ export class Runner extends EventEmitter<RunnerEvents> {
         this.note(run.id, "Automatic fix deployment withheld. Review the checked result.");
       }
       return;
+    }
+    const fullAutoEpoch = this.fullAutoGeneration();
+    if (fullAutoEpoch !== null && job.enabled && job.releaseInstructions && job.checkCommand && job.verifyCommand) {
+      const outcome = await this.tryFullAutoRelease(run, fullAutoEpoch);
+      if (outcome || !job.autoRelease) return;
     }
     if (!job.autoRelease || !job.enabled || !job.releaseInstructions || !this.canAutoRelease(job, run.itemId)) return;
     const blocker = this.store.itemRuns(run.itemId).some(r => r.decision?.profile === MANAGER)

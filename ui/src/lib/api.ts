@@ -17,6 +17,7 @@ export interface ManagerAttention {
   busy: boolean;
   heartbeat: boolean;
   autonomous: boolean;
+  fullAuto?: boolean;
   fixReleaseJobs?: string[];
   lastCheck: number | null;
 }
@@ -835,7 +836,7 @@ export const api = {
   channels: () => request<AgentChannel[]>("GET", "/api/channels"),
   channel: (key: string) => conversation(`/api/channels/${encodeURIComponent(key)}`),
   managerAttention: () => request<ManagerAttention>("GET", "/api/manager/attention"),
-  changeManager: (change: { heartbeat: boolean } | { autonomous: boolean } | { agent: string | null } | { followUp: { key: string; enabled: boolean } }) => request("PATCH", "/api/manager", change),
+  changeManager: (change: { heartbeat: boolean } | { autonomous: boolean } | { fullAuto: boolean } | { agent: string | null } | { followUp: { key: string; enabled: boolean } }) => request("PATCH", "/api/manager", change),
   tokens: () => request<ApiToken[]>("GET", "/api/tokens"),
   /** `token` is optional: an owner-chosen token instead of a generated one. */
   createToken: (name: string, token?: string) =>

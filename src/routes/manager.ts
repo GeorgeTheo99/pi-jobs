@@ -152,6 +152,7 @@ export function managerRoutes(ctx: AppContext, manager: JobManager): Route[] {
         manager.setFollowUp(f.key, f.enabled, "track" in f ? f.track as number : undefined);
       } else if (typeof body.heartbeat === "boolean") manager.setHeartbeat(body.heartbeat);
       else if (typeof body.autonomous === "boolean") manager.setAutonomous(body.autonomous);
+      else if (typeof body.fullAuto === "boolean") manager.setFullAuto(body.fullAuto);
       else if (body.agent === null || typeof body.agent === "string") {
         const error = body.agent === null ? null : await agentError(body.agent, ctx.store.getSettings(), ctx.runner.piModels);
         if (error) throw new HttpError(400, error);

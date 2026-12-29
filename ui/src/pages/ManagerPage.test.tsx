@@ -678,3 +678,17 @@ test("narrow viewports show a Factory Pulse bar that expands folded per-job fail
     vi.unstubAllGlobals();
   }
 });
+
+test("ManagerHeader exposes the full-auto Inbox-zero & verified release toggle under autonomous mode", async () => {
+  render(<ManagerPage />);
+  await act(async () => frame({ heartbeat: true, autonomous: true }));
+  const trigger = screen.getByRole("button", { name: "Check-ins: Autonomous" });
+  fireEvent.click(trigger);
+  const toggle = screen.getByRole("checkbox", { name: /Triage Inbox to zero and auto-release/ });
+  expect((toggle as HTMLInputElement).checked).toBe(false);
+  await act(async () => fireEvent.click(toggle));
+  expect(api.changeManager).toHaveBeenCalledWith({ fullAuto: true });
+  await act(async () => frame({ heartbeat: true, autonomous: true, fullAuto: true }));
+  expect(screen.getByRole("button", { name: "Check-ins: Full auto" })).toBe(trigger);
+  expect(screen.getByText(/Verified changes release automatically/)).toBeTruthy();
+});

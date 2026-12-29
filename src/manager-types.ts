@@ -65,6 +65,7 @@ export interface ManagerState {
   defaultAgent: string;
   heartbeat: boolean;
   autonomous?: boolean;
+  fullAuto?: boolean;
   fixReleaseJobs?: string[];
   followUp?: { key: string; name: string; enabled: boolean; pending: number; read: number; answered: boolean }[];
   lastCheck: number | null;

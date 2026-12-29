@@ -27,7 +27,7 @@ if (process.env.FIXTURE_CONNECT_ONCE && !existsSync(process.env.FIXTURE_CONNECT_
   appendFileSync(process.env.FIXTURE_CONNECT_ONCE, "missed");
   process.exit(1);
 }
-if (process.env.FIXTURE_CALLS) appendFileSync(process.env.FIXTURE_CALLS, JSON.stringify(review ? { review } : { id: arg("--session-id"), dir: arg("--session-dir"), review, ...(process.env.PI_JOBS_AUTONOMOUS === "1" && { autonomous: true }) }) + "\n");
+if (process.env.FIXTURE_CALLS) appendFileSync(process.env.FIXTURE_CALLS, JSON.stringify(review ? { review } : { id: arg("--session-id"), dir: arg("--session-dir"), review, ...(process.env.PI_JOBS_AUTONOMOUS === "1" && { autonomous: true }), ...(process.env.PI_JOBS_FULL_AUTO === "1" && { fullAuto: true }) }) + "\n");
 for await (const line of createInterface({ input: process.stdin })) {
   const command = JSON.parse(line);
   if (command.type === "get_state") {
@@ -47,6 +47,59 @@ for await (const line of createInterface({ input: process.stdin })) {
     const chunk = JSON.stringify({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "Reviewing…\u2028" } });
     process.stdout.write(chunk.slice(0, 15));
     process.stdout.write(chunk.slice(15) + "\n");
+    if (command.message.includes("unattended background check-in because Main Chat (@manager) sent you unread peer message(s)")) {
+      const agent = (...a) => JSON.parse(execFileSync("pi-jobs", ["agent", ...a], { encoding: "utf8", timeout: 10_000 }));
+      const status = agent("status");
+      if (status.permissions.approve || status.permissions.release) process.exit(4);
+      const inbox = agent("inbox");
+      for (const msg of inbox) {
+        if (msg.sender === "@manager" && !msg.readAt) {
+          agent("send", "@manager", `Verified read-only evidence for #${msg.id}`);
+          agent("read", String(msg.id));
+        }
+      }
+      if (process.env.FIXTURE_PEER_FILE_JOB) {
+        agent("file", process.env.FIXTURE_PEER_FILE_JOB, "Peer audit finding", "Verified read-only regression details");
+      }
+      done("Checked peer inbox.");
+      continue;
+    }
+    if (command.message.includes("unattended Main Chat Inbox-zero triage sweep")) {
+      if (process.env.FIXTURE_TRIAGE_SCRIPT) {
+        const spec = JSON.parse(process.env.FIXTURE_TRIAGE_SCRIPT);
+        const call = (route, method = "GET", payload) => fetch(`${process.env.PI_JOBS_URL}/api/${route}`, {
+          method, headers: { authorization: `Bearer ${process.env.PI_JOBS_TOKEN}`, "content-type": "application/json" },
+          body: payload === undefined ? undefined : JSON.stringify(payload),
+        });
+        const checks = {};
+        if (spec.checkForbidden) {
+          const settings = await (await call("settings")).json();
+          checks.putSettings = (await call("settings", "PUT", { ...settings, maxConcurrent: 9 })).status;
+          checks.runCommand = (await call(`jobs/${spec.checkForbidden.cmdJobId}/run`, "POST", {})).status;
+          checks.releaseRun = (await call(`runs/${spec.checkForbidden.releaseRunId}/release`, "POST", {})).status;
+        }
+        if (spec.finding) {
+          const started = await (await call(`jobs/${spec.finding.coderJobId}/run`, "POST", { payload: "Fix workspace finding" })).json();
+          execFileSync("pi-jobs", [
+            "workspace", "finding", String(spec.finding.jobId), String(spec.finding.id),
+            "--action", "link", "--target", String(started.itemId ?? started.id),
+            "--last-run", String(spec.finding.lastRunId), "--reason", "Tracked in worktree run",
+          ], { encoding: "utf8", timeout: 10_000 });
+          checks.linkedItemId = started.itemId ?? started.id;
+        }
+        if (spec.closeRunIds?.length) {
+          checks.closed = await (await call("items/closed", "POST", { runIds: spec.closeRunIds, value: true })).json();
+        }
+        if (spec.testDialogDecline) {
+          ask("confirm", "Unexpected unattended confirmation?", { message: "Must auto-decline without parking" });
+          continue;
+        }
+        done(spec.reply ? `${spec.reply} ${JSON.stringify(checks)}` : "NO_UPDATE");
+        continue;
+      }
+      done(process.env.FIXTURE_TRIAGE_REPLY ?? "NO_UPDATE");
+      continue;
+    }
     if (message.includes("[agent-mail]")) {
       const agent = (...args) => JSON.parse(execFileSync("pi-jobs", ["agent", ...args], { encoding: "utf8", timeout: 10_000 }));
       const { profile, peers } = agent("status");
