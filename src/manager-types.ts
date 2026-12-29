@@ -1,6 +1,7 @@
 /** Wire types shared with the browser. No Pi protocol records or tool arguments leave the server. */
 export interface ManagerMessage {
   id: number;
+  assignmentId?: number;
   role: "user" | "assistant" | "review" | "notice" | "notification" | "report" | "decision";
   text: string;
   at: number;
@@ -32,7 +33,17 @@ export interface ManagerLive {
   question: ManagerQuestion | null;
 }
 
+export interface ManagerAssignment {
+  id: number;
+  title: string;
+  status: "queued" | "running" | "waiting" | "interrupted" | "failed" | "completed" | "stopped";
+  createdAt: number;
+  updatedAt: number;
+  live?: ManagerLive;
+}
+
 export interface ManagerState {
+  assignments?: ManagerAssignment[];
   name?: string;
   /** Present only on a named agent's owner channel. */
   channel?: { key: string; name: string };

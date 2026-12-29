@@ -13,6 +13,7 @@ import { registry } from "./team.ts";
 import { candidate, decisionPrompt, readDecision, type Plan } from "./manager-work.ts";
 import { applyMail, contacts, currentGrant, followStatus, grantFollowUp, nextMail, type FollowGrant, type MailReview } from "./manager-follow-up.ts";
 import { managerPrompt } from "./manager-prompt.ts";
+import { Assignments } from "./assignments.ts";
 import { ManagerTurn } from "./manager-rpc.ts";
 import type { ManagerAnswer, ManagerHistory, ManagerMessage, ManagerState } from "./manager-types.ts";
 import type { Store } from "./store.ts";
@@ -28,8 +29,8 @@ function plain(text: string) {
 }
 
 function messageFromRow(row: Record<string, unknown>): ManagerMessage {
-  const { suggestions, ...message } = row;
-  return { ...message, ...(suggestions ? { suggestions: JSON.parse(String(suggestions)) } : {}) } as ManagerMessage;
+  const { suggestions, assignment_id, ...message } = row;
+  return { ...message, ...(assignment_id != null && { assignmentId: Number(assignment_id) }), ...(suggestions ? { suggestions: JSON.parse(String(suggestions)) } : {}) } as ManagerMessage;
 }
 
 type Brief = ReturnType<typeof managerInbox> & { receipt?: string };
@@ -60,6 +61,7 @@ interface Options {
 /** One server-owned conversation, not one chat per browser or an item in its own Inbox. */
 export class JobManager extends EventEmitter<{ change: []; close: [] }> {
   readonly channels: AgentChannels;
+  readonly assignments: Assignments;
   readonly #options: Options;
   readonly #store: Store;
   readonly #now: () => number;
@@ -85,6 +87,12 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
       sessionId: randomUUID(), agent: null, heartbeat: false, lastCheck: null, lastReview: null,
       reviewError: null, snapshot: null, interrupted: null,
     };
+    this.assignments = new Assignments({
+      store: this.#store, now: this.#now, launcher: () => this.#launcher(),
+      inbox: async () => (await this.#inbox()).brief,
+      share: (key, id) => this.channels.sharedMessage(key, id),
+      role: () => this.#role(), changed: () => this.emit("change"),
+    });
     // Never replay an owner's request or an unanswered confirmation after an unclean restart.
     if (this.#saved.interrupted) {
       this.#store.transaction(() => {
@@ -130,6 +138,7 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
     });
     return { name: managerName(registry(this.#store.db).config), agent, heartbeat, ...(followUp.length && { followUp }),
       ...(fixReleaseJobs?.length && { fixReleaseJobs }), autonomous: !!this.#saved.autonomous, lastCheck, lastReview, reviewError,
+      assignments: this.assignments.list(),
       live: this.#active?.live ?? this.#review?.live ?? null,
       defaultAgent: resolveHandoffAgent(this.#store.getSettings(), null) };
   }
@@ -146,20 +155,22 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
   attention() {
     const row = this.#store.db.prepare("SELECT max(id) AS latest FROM manager_messages").get();
     const { name, heartbeat, autonomous, lastCheck, fixReleaseJobs } = this.state();
-    return { name, heartbeat, autonomous, lastCheck, ...(fixReleaseJobs && { fixReleaseJobs }), busy: !!this.#active || !!this.#review,
-      latest: Number(row?.latest ?? 0), waiting: !!this.#active?.live.question };
+    return { name, heartbeat, autonomous, lastCheck, ...(fixReleaseJobs && { fixReleaseJobs }), busy: !!this.#active || !!this.#review || this.assignments.busy,
+      latest: Number(row?.latest ?? 0), waiting: !!this.#active?.live.question || this.assignments.waiting };
   }
 
   /** Native jobs_* calls act for the token that started this interactive turn. Check revocation
    * on each call. The browser token itself is never given to Pi. */
   authenticate(secret: string) {
-    if (!this.#active?.authenticates(secret)) return null;
+    if (!this.#active?.authenticates(secret)) return this.assignments.authenticate(secret)?.token ?? null;
     return this.#store.listTokens().find(t => t.id === this.#owner) ?? null;
   }
-  peerActor(secret: string) { return this.authenticate(secret) ? this.#peerActor : null; }
+  peerActor(secret: string) {
+    return this.assignments.authenticate(secret)?.actor ?? (this.authenticate(secret) ? this.#peerActor : null);
+  }
 
   #busy() { return !!this.#execution || !!this.#reviewing || !!this.#reading; }
-  busyForUpdate() { return this.#busy() || this.channels.busy(); }
+  busyForUpdate() { return this.#busy() || this.channels.busy() || this.assignments.busy; }
 
   #inbox() {
     // Use the same local, cached merge check as the Inbox. A manual merge can retire a review
@@ -443,6 +454,7 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
   }
 
   answer(turn: unknown, id: unknown, answer: ManagerAnswer) {
+    if (this.assignments.answer(turn, id, answer)) return;
     const { active, question } = this.#question(turn, id);
     active.answer(question.id, answer);
     this.#store.transaction(() => {
@@ -454,6 +466,7 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
   }
 
   cancel(turn: unknown) {
+    if (this.assignments.cancel(turn)) return;
     if (!this.#active || this.#active.live.id !== turn) throw new HttpError(409, "That turn already ended.");
     this.#active.stop();
   }
@@ -534,6 +547,15 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
     this.emit("change");
   }
 
+  #role() {
+    const state = this.#saved;
+    const local = this.state().fixReleaseJobs;
+    const rule = state.autonomous && local?.length
+      ? `Only the server's independent gate may deploy narrow checked UI bug fixes for these jobs: ${JSON.stringify(local)}. Never deploy them yourself or assume they shipped. Other releases need the owner.`
+      : "Releases require the owner.";
+    return `Your display name is ${JSON.stringify(this.state().name)}. Autonomous implementation is ${state.autonomous ? "on" : "off"}. ${rule}\n\n`;
+  }
+
   #startInteractive(message: string, brief: string, owner: number | null, shared?: { name: string; text: string }) {
     const state = this.#saved;
     const launcher = this.#launcher();
@@ -548,12 +570,7 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
       WHERE role = 'review' AND id > ? ORDER BY id DESC LIMIT 4`).all(state.lastNote ?? 0);
     this.#peerActor = { source: "manager", profile: MANAGER, product: null, session: randomUUID(), epoch: peerEpoch };
     const peerBrief = agentBrief(this.#store, this.#peerActor);
-    const local = this.state().fixReleaseJobs;
-    const releaseRule = state.autonomous && local?.length
-      ? `Only the server's independent gate may deploy narrow checked UI bug fixes for these jobs: ${JSON.stringify(local)}. Never deploy them yourself or assume they shipped. Other releases need the owner.`
-      : "Releases require the owner.";
-    const role = `Your display name is ${JSON.stringify(this.state().name)}. You are Chief of Staff. Autonomous implementation is ${state.autonomous ? "on" : "off"}. ${releaseRule}\n\n`;
-    const request = role + peerBrief + managerPrompt(brief, message, this.#now(), notes.length ? JSON.stringify(notes.reverse()) : "", shared);
+    const request = this.#role() + peerBrief + managerPrompt(brief, message, this.#now(), notes.length ? JSON.stringify(notes.reverse()) : "", shared);
     this.#store.transaction(() => {
       this.#append("user", shared ? `About ${shared.name}’s message: “${sanitizeText(shared.text, 120)}”\n\n${message}` : message);
       state.interrupted = "user";
@@ -589,6 +606,6 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
     this.emit("close");
     this.#active?.stop();
     this.#review?.stop();
-    await Promise.allSettled([this.#reading, this.#execution, this.#reviewing, this.#interactive?.shutdown(), this.channels.shutdown()]);
+    await Promise.allSettled([this.#reading, this.#execution, this.#reviewing, this.#interactive?.shutdown(), this.channels.shutdown(), this.assignments.shutdown()]);
   }
 }

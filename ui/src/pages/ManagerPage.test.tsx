@@ -1,5 +1,5 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { ManagerFrame, ManagerLive } from "../../../src/manager-types";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { ManagerAssignment, ManagerFrame, ManagerLive } from "../../../src/manager-types";
 import { api } from "@/lib/api";
 import { setChatDraft } from "@/lib/chatState";
 import { Link, MemoryRouter, Outlet, Route, Routes } from "react-router-dom";
@@ -49,6 +49,7 @@ beforeEach(() => {
   });
   vi.spyOn(api, "changeManager").mockResolvedValue({});
   vi.spyOn(api, "tellManager").mockResolvedValue({});
+  vi.spyOn(api, "assignManager").mockResolvedValue({ id: 23 });
   vi.spyOn(api, "answerManager").mockResolvedValue({});
   vi.spyOn(api, "stopManager").mockResolvedValue({});
   vi.spyOn(api, "steerManager").mockResolvedValue({});
@@ -124,7 +125,7 @@ test("Factory reuses the conversation; only final assistant proposals open as dr
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "" } });
 });
 
-test.each([true, false])("read across agents and share exactly one note in a draft (wide: %s)", async wide => {
+test.each([[true, false], [false, false], [false, true]])("share exactly one agent note (wide: %s, assignments: %s)", async (wide, assignments) => {
   const channels = [
     { key: "review", name: "Reviewer", latest: 1, unread: 1, waiting: false },
     { key: "editor", name: "Editor", latest: 4, unread: 1, waiting: true, question: "Keep this headline?" },
@@ -139,7 +140,8 @@ test.each([true, false])("read across agents and share exactly one note in a dra
   render(<MemoryRouter><Routes>
     <Route element={<Outlet context={{ channels, work: wide ? {} : null }} />}><Route path="/" element={<Manager />} /></Route>
   </Routes></MemoryRouter>);
-  await act(async () => frame({ name: "Avery", messages: [{ id: 1, at: 1, role: "review", text: "I checked the order." }] }));
+  await act(async () => frame({ name: "Avery", assignments: assignments ? [] : undefined,
+    messages: [{ id: 1, at: 1, role: "review", text: "I checked the order." }] }));
   expect(screen.queryByText("Inbox review")).toBeNull();
   if (!wide) fireEvent.click(screen.getByRole("button", { name: /Agent messages/ }));
   expect(await screen.findByText("Two links fixed")).toBeTruthy();
@@ -154,7 +156,10 @@ test.each([true, false])("read across agents and share exactly one note in a dra
   expect(screen.getByDisplayValue("What would you change?")).toBeTruthy();
   expect(screen.getByText("Share Reviewer’s message with Avery")).toBeTruthy();
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Send" })));
-  expect(api.discussMail).toHaveBeenCalledWith("What would you change?", { key: "review", id: 1 });
+  if (assignments) {
+    expect(api.assignManager).toHaveBeenCalledWith({ message: "What would you change?", requestId: expect.any(String), from: { key: "review", id: 1 } });
+    expect(api.discussMail).not.toHaveBeenCalled();
+  } else expect(api.discussMail).toHaveBeenCalledWith("What would you change?", { key: "review", id: 1 });
   expect(api.tellManager).not.toHaveBeenCalled();
   expect(api.answerManager).not.toHaveBeenCalled();
 });
@@ -313,6 +318,124 @@ test("failed heartbeat changes stay on demand, can be retried, and do not block 
   expect(reviews.getAttribute("aria-expanded")).toBe("false");
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Send" })));
   expect(api.tellManager).toHaveBeenCalledWith("Continue", undefined);
+});
+
+const first: ManagerAssignment = { id: 1, title: "Check delivery", createdAt: 1, updatedAt: 1, status: "waiting",
+  live: { ...live, question: { id: "q", method: "confirm", title: "Publish now?", message: "Changes production." } } };
+const second: ManagerAssignment = { ...first, id: 2, title: "Choose a job",
+  live: { ...live, id: "turn2", question: { id: "q", method: "select", title: "Which job?", options: ["Reports"], allowCustom: true } } };
+
+test("parallel questions with matching IDs keep independent answers, errors and a separate Main Chat composer", async () => {
+  render(<ManagerPage />);
+  await act(async () => frame({ name: "Main Chat", assignments: [first, second] }));
+  const main = screen.getByLabelText("Message Main Chat") as HTMLTextAreaElement;
+  const custom = screen.getByLabelText("Answer: Which job?") as HTMLTextAreaElement;
+  fireEvent.change(main, { target: { value: "Yes" } });
+  fireEvent.change(custom, { target: { value: "Mobile" } });
+  vi.mocked(api.answerManager).mockRejectedValueOnce(new Error("Already answered"));
+  await act(async () => fireEvent.keyDown(custom, { key: "Enter" }));
+  expect(api.answerManager).toHaveBeenCalledWith("turn2", "q", { value: "Mobile" });
+  expect(within(screen.getByRole("region", { name: second.title })).getByRole("alert").textContent).toContain("Already answered");
+  expect(custom.value).toBe("Mobile");
+  expect(main.value).toBe("Yes");
+  let finish!: () => void;
+  vi.mocked(api.answerManager).mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+  fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+  expect(api.answerManager).toHaveBeenCalledWith("turn1", "q", { confirmed: false });
+  expect((screen.getByText("Decline") as HTMLButtonElement).disabled).toBe(true);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Send" })));
+  expect(api.assignManager).toHaveBeenCalledWith({ message: "Yes", requestId: expect.any(String) });
+  expect(api.answerManager).toHaveBeenCalledTimes(2);
+  expect(api.tellManager).not.toHaveBeenCalled();
+  expect(api.steerManager).not.toHaveBeenCalled();
+  expect(main.value).toBe("");
+  expect(custom.value).toBe("Mobile");
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Dismiss" })));
+  expect(api.answerManager).toHaveBeenLastCalledWith("turn2", "q", { cancelled: true });
+  await act(async () => finish());
+  await act(async () => frame({ name: "Main Chat", assignments: [first, { ...second, live: { ...second.live!, id: "replacement" } }] }));
+  expect((screen.getByLabelText("Answer: Which job?") as HTMLTextAreaElement).value).toBe("");
+  await act(async () => fireEvent.click(screen.getByText("Reports")));
+  expect(api.answerManager).toHaveBeenLastCalledWith("replacement", "q", { value: "Reports" });
+});
+
+test("send while working never steers, retries a failed submission with its original request ID and stops only the selected turn", async () => {
+  render(<ManagerPage />);
+  const assignments: ManagerAssignment[] = [{ ...first, status: "running", live: { ...live, activity: "Wait for jobs" } }, second];
+  await act(async () => frame({ name: "Main Chat", assignments }));
+  const main = screen.getByLabelText("Message Main Chat") as HTMLTextAreaElement;
+  fireEvent.change(main, { target: { value: "  Check invoices  " } });
+  vi.mocked(api.assignManager).mockRejectedValueOnce(new Error("Lost connection"));
+  await act(async () => fireEvent.keyDown(main, { key: "Enter" }));
+  expect(screen.getByRole("alert").textContent).toContain("Lost connection");
+  expect(main.value).toBe("  Check invoices  ");
+  expect(screen.queryByText("Steer")).toBeNull();
+  const request = vi.mocked(api.assignManager).mock.calls[0][0];
+  expect(request).toEqual({ message: "Check invoices", requestId: expect.stringMatching(/^[0-9a-f-]{36}$/) });
+  await act(async () => fireEvent.click(screen.getByText("Send")));
+  expect(api.assignManager).toHaveBeenLastCalledWith(request);
+  expect(main.value).toBe("");
+  fireEvent.change(main, { target: { value: "Check invoices" } });
+  await act(async () => fireEvent.click(screen.getByText("Send")));
+  expect(vi.mocked(api.assignManager).mock.calls[2][0].requestId).not.toBe(request.requestId);
+  expect(api.steerManager).not.toHaveBeenCalled();
+  expect(api.stopManager).not.toHaveBeenCalled();
+  const work = within(screen.getByRole("region", { name: first.title }));
+  expect(work.getByText("Wait for jobs")).toBeTruthy();
+  await act(async () => fireEvent.click(work.getByText("Stop")));
+  expect(api.stopManager).toHaveBeenCalledWith("turn1");
+  expect(api.answerManager).not.toHaveBeenCalled();
+});
+
+test("jump to interleaved replies and explicitly follow up without touching another assignment or the main draft", async () => {
+  render(<ManagerPage />);
+  await act(async () => frame({ name: "Main Chat", assignments: [{ ...first, status: "completed", live: undefined }, second], messages: [
+    { id: 1, at: 1, assignmentId: first.id, role: "user", text: first.title },
+    { id: 2, at: 2, assignmentId: second.id, role: "user", text: second.title },
+    { id: 3, at: 3, assignmentId: first.id, role: "assistant", text: "Delivered" },
+  ] }));
+  const main = screen.getByLabelText("Message Main Chat") as HTMLTextAreaElement;
+  fireEvent.change(main, { target: { value: "New request" } });
+  fireEvent.click(screen.getByRole("button", { name: /Assignments.*1 active/ }));
+  fireEvent.click(screen.getByRole("link", { name: /Check delivery/ }));
+  const thread = screen.getByRole("region", { name: first.title });
+  expect(document.activeElement).toBe(thread);
+  expect(within(thread).getByText("Delivered")).toBeTruthy();
+  expect(within(thread).queryByText(second.title)).toBeNull();
+  expect(screen.getAllByText(first.title)).toHaveLength(1);
+  fireEvent.click(within(thread).getByText("Follow up"));
+  fireEvent.change(screen.getByLabelText(`Follow up on ${first.title}`), { target: { value: "Check again" } });
+  await act(async () => fireEvent.click(screen.getByText("Send follow-up")));
+  expect(api.assignManager).toHaveBeenCalledWith({ message: "Check again", requestId: expect.any(String), followUpOf: first.id });
+  expect(api.answerManager).not.toHaveBeenCalled();
+  expect(main.value).toBe("New request");
+});
+
+test("a scoped editor keeps multiline text and uses the current question, without taking focus from the main draft", async () => {
+  render(<ManagerPage />);
+  await act(async () => frame({ assignments: [] }));
+  const main = screen.getByRole("textbox");
+  main.focus();
+  await act(async () => frame({ assignments: [{ ...first, live: { ...live,
+    question: { id: "edit", method: "editor", title: "Edit instructions", prefill: "Start here" } } }] }));
+  expect(document.activeElement).toBe(main);
+  const box = screen.getByDisplayValue("Start here");
+  fireEvent.keyDown(box, { key: "Enter" });
+  expect(api.answerManager).not.toHaveBeenCalled();
+  fireEvent.change(box, { target: { value: "Start here\nNo release" } });
+  await act(async () => fireEvent.click(screen.getByText("Answer")));
+  expect(api.answerManager).toHaveBeenCalledWith("turn1", "edit", { value: "Start here\nNo release" });
+  expect(api.assignManager).not.toHaveBeenCalled();
+});
+
+test("a legacy foreground turn retains its controls even on a server with assignments", async () => {
+  render(<ManagerPage />);
+  await act(async () => frame({ assignments: [], live }));
+  const main = screen.getByRole("textbox");
+  fireEvent.change(main, { target: { value: "Change scope" } });
+  await act(async () => fireEvent.click(screen.getByText("Steer")));
+  expect(api.steerManager).toHaveBeenCalledWith(live.id, "Change scope", undefined);
+  expect(api.assignManager).not.toHaveBeenCalled();
 });
 
 test("Enter steers without stopping, pending messages clear on delivery, and stale drafts survive", async () => {

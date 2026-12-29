@@ -107,6 +107,22 @@ export function managerRoutes(ctx: AppContext, manager: JobManager): Route[] {
       if (before !== undefined && (!Number.isSafeInteger(before) || before <= 0)) throw new HttpError(400, "Invalid message ID.");
       return { ...session.state(), ...session.history(before) };
     }],
+    ["GET", /^\/api\/manager\/assignments$/, async () => manager.assignments.list(200)],
+    ["POST", /^\/api\/manager\/assignments$/, async req => {
+      const body = await readJson(req);
+      const { message, requestId, from, followUpOf } = body;
+      if (Object.keys(body).some(k => !["message", "requestId", "from", "followUpOf"].includes(k)) ||
+          typeof message !== "string" || !message.trim() || message.length > MAX_INSTRUCTIONS ||
+          typeof requestId !== "string" || !/^[a-zA-Z0-9_-]{8,80}$/.test(requestId) ||
+          (followUpOf !== undefined && (typeof followUpOf !== "number" || !Number.isSafeInteger(followUpOf) || followUpOf <= 0))) {
+        throw new HttpError(400, "Send a message of 1 to 20,000 characters with a unique request ID.");
+      }
+      if (from !== undefined && (!from || typeof from !== "object" || !("key" in from) || typeof from.key !== "string" ||
+          !("id" in from) || typeof from.id !== "number" || !Number.isSafeInteger(from.id) || from.id < 1 ||
+          Object.keys(from).some(k => k !== "key" && k !== "id"))) throw new HttpError(400, "Select one agent message.");
+      return manager.assignments.submit({ message: message.trim(), requestId, followUpOf,
+        from: from as { key: string; id: number } | undefined }, ctx.sessions.get(req)!.id);
+    }],
     ["GET", /^\/api\/manager\/attention$/, async () => manager.attention()],
     ["GET", /^\/api\/(?:manager|channels\/([a-z][a-z0-9_-]{0,47}))\/stream$/, async (req, [key]) => {
       const id = ctx.sessions.get(req)!.id;

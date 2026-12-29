@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.60.0",
+  "version": "0.61.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Expand live activity to inspect ongoing work and open runs. Outcomes now follows scheduled command checks, shows the next check and surfaces recent Chief of Staff updates."
+    "releaseNotes": "Main Chat accepts independent requests while other work runs or awaits a decision. Follow up on saved assignments from any device without steering another session."
   },
   "private": true,
   "license": "Apache-2.0",

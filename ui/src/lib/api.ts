@@ -822,6 +822,8 @@ export const api = {
   /** Checks a token without storing it. */
   session: (token?: string) => request<{ token: ApiToken }>("GET", "/api/session", undefined, token ?? tokenStore.get()),
   ...conversation("/api/manager"),
+  assignManager: (assignment: { message: string; requestId: string; from?: { key: string; id: number }; followUpOf?: number }) =>
+    request<{ id: number }>("POST", "/api/manager/assignments", assignment),
   mail: (before?: number) => request<AgentMailPage>("GET", "/api/manager/mail" + (before ? `?before=${before}` : "")),
   readMail: (messages: { key: string; id: number }[]) => request("POST", "/api/manager/mail/read", { messages }),
   discussMail: (message: string, from: { key: string; id: number }) => request("POST", "/api/manager/messages", { message, from }),

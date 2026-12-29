@@ -1,7 +1,7 @@
 import { ArrowDown, ArrowRight, ArrowUp, ChevronDown, CircleHelp, FileCheck, LoaderCircle, Square, X } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useLocation, useOutletContext, useParams, useSearchParams } from "react-router-dom";
-import type { ManagerAnswer, ManagerLive, ManagerMessage, ManagerQuestion } from "../../../src/manager-types";
+import type { ManagerAnswer, ManagerAssignment, ManagerLive, ManagerMessage, ManagerQuestion } from "../../../src/manager-types";
 import { DEFAULT_MANAGER_NAME, type AgentMail } from "../../../shared/team";
 import { AgentSelect } from "@/components/AgentSelect";
 import { ManagerHeader } from "@/components/ManagerHeader";
@@ -21,6 +21,7 @@ import { getChatDraft, setChatDraft } from "@/lib/chatState";
 import { dateTime } from "@/lib/format";
 import { usePoll } from "@/lib/usePoll";
 import { useManager } from "@/lib/useManager";
+import { activeAssignment, conversationThreads, useAssignmentSender } from "@/lib/managerAssignments";
 
 const Message = memo(function Message({ message, name, profile, queued, onDraft }: {
   message: ManagerMessage; name: string; profile: boolean; queued?: boolean; onDraft?: (value: string) => void;
@@ -64,14 +65,25 @@ const Message = memo(function Message({ message, name, profile, queued, onDraft 
   );
 });
 
-function Question({ question, onAnswer, busy }: {
+function acceptsText(question?: ManagerQuestion | null) {
+  return question?.allowCustom || question?.method === "input" || question?.method === "editor";
+}
+
+function Question({ question, onAnswer, busy, assignmentId }: {
   question: ManagerQuestion;
   onAnswer: (answer: ManagerAnswer) => void;
   busy: boolean;
+  assignmentId?: number;
 }) {
+  const id = assignmentId ? `assignment-question-${assignmentId}` : "manager-question";
+  const [value, setValue] = useState(question.prefill ?? "");
+  const inline = assignmentId && acceptsText(question);
+  function submit() {
+    if (!busy && value.trim()) onAnswer({ value });
+  }
   return (
-    <section aria-labelledby="manager-question" className="space-y-4 rounded-xl border border-amber/45 bg-inkwell p-4 sm:p-5">
-      <h2 id="manager-question" className="flex items-start gap-2.5 text-[17px] font-semibold tracking-tight whitespace-pre-wrap wrap-anywhere">
+    <section aria-labelledby={id} className="space-y-4 rounded-xl border border-amber/45 bg-inkwell p-4 sm:p-5">
+      <h2 id={id} className="flex items-start gap-2.5 text-[17px] font-semibold tracking-tight whitespace-pre-wrap wrap-anywhere">
         {question.method === "confirm" ? <FileCheck aria-hidden className="mt-0.5 size-5 shrink-0 text-amber" /> : <CircleHelp aria-hidden className="mt-0.5 size-5 shrink-0 text-amber" />}
         {question.title}
       </h2>
@@ -85,6 +97,18 @@ function Question({ question, onAnswer, busy }: {
             <button key={index} type="button" className="btn btn-pi max-w-full text-left whitespace-pre-wrap wrap-anywhere"
               disabled={busy} onClick={() => onAnswer({ value: option })}>{option}</button>
           ))}
+          {inline && <>
+            <textarea className="field min-h-11 text-base" rows={question.method === "editor" ? 4 : 1}
+              aria-label={`Answer: ${question.title}`} placeholder={question.placeholder || "Type your answer"}
+              maxLength={20000} value={value} readOnly={busy} onChange={e => setValue(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === "Enter" && question.method !== "editor" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  submit();
+                }
+              }} />
+            <button type="button" className="btn btn-pi" disabled={busy || !value.trim()} onClick={submit}>Answer</button>
+          </>}
           <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => onAnswer({ cancelled: true })}>Dismiss</button>
         </>}
       </div>
@@ -128,7 +152,7 @@ function LiveActivity({ live }: { live: ManagerLive }) {
     return () => observer.disconnect();
   }, [open]);
   const label = live.waitingSince ? "Waiting for background work" : live.activity;
-  return <div ref={panel} className="max-w-prose text-sm text-fog">
+  return <div ref={panel} className="min-w-0 max-w-full text-sm text-fog wrap-anywhere">
     <button type="button" aria-label={label} aria-expanded={open} onClick={() => setOpen(!open)}
       className="group flex min-h-11 items-center gap-2 text-left hover:text-bone">
       <LoaderCircle aria-hidden className="size-4 animate-spin text-amber motion-reduce:animate-none" />
@@ -140,6 +164,86 @@ function LiveActivity({ live }: { live: ManagerLive }) {
       {live.waitingSince && <p>Pi has been waiting since {dateTime(new Date(live.waitingSince).toISOString())}.</p>}
       <ActiveRuns />
     </div>}
+  </div>;
+}
+
+function AssignmentIndex({ assignments }: { assignments: ManagerAssignment[] }) {
+  const [open, setOpen] = useState(false);
+  const active = assignments.filter(activeAssignment);
+  const questions = active.filter(a => a.live?.question).length;
+  const recent = assignments.filter(a => !activeAssignment(a)).sort((a, b) => b.updatedAt - a.updatedAt);
+  return <div className="shrink-0 border-b border-steel/40 text-sm text-fog">
+    <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
+      className="group flex min-h-11 cursor-pointer flex-wrap items-center gap-x-2 hover:text-bone">
+      {active.length ? `Assignments (${active.length} active)` : "Recent assignments"}
+      {!!questions && <span className="font-medium text-amber">{questions === 1 ? "1 needs a reply" : `${questions} need a reply`}</span>}
+      <ChevronDown aria-hidden className="size-4 group-aria-expanded:rotate-180" />
+    </button>
+    {open && <nav aria-label="Assignments" className="max-h-[35cqh] divide-y divide-steel/40 overflow-y-auto overscroll-contain px-1">
+      {[...active, ...recent].map(a => <a key={a.id} href={`#assignment-${a.id}`}
+        className="flex min-h-11 items-center justify-between gap-3 py-1 hover:text-amber" onClick={event => {
+          event.preventDefault();
+          setOpen(false);
+          const thread = document.getElementById(`assignment-${a.id}`);
+          thread?.focus({ preventScroll: true });
+          thread?.scrollIntoView?.({ block: "start" });
+        }}>
+        <span className="line-clamp-2 text-bone underline decoration-steel underline-offset-4 wrap-anywhere">{a.title}</span>
+        <span className={`shrink-0 first-letter:uppercase ${a.live?.question ? "text-amber" : ""}`}>{a.live?.question ? "Needs reply" : a.status}</span>
+      </a>)}
+    </nav>}
+  </div>;
+}
+
+function AssignmentActions({ assignment, messages, offline }: {
+  assignment: ManagerAssignment; messages: ManagerMessage[]; offline: boolean;
+}) {
+  const { live, status } = assignment;
+  const question = live?.question;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<Error | null>(null);
+  const [draft, setDraft] = useState("");
+  const assign = useAssignmentSender();
+  const disabled = busy || offline;
+  const text = live?.text.split(/```pi-jobs-(?:flow|outcome)/)[0].trim();
+  const showText = text && text !== question?.title && text !== question?.message &&
+    text !== `${question?.title}\n\n${question?.message}` && !messages.some(m => m.text.trim() === text);
+  async function perform(action: () => Promise<unknown>) {
+    if (disabled) return;
+    setBusy(true);
+    setError(null);
+    try { await action(); }
+    catch (err) { setError(err as Error); }
+    finally { setBusy(false); }
+  }
+  return <div className="space-y-2 text-sm">
+    {showText && <div aria-live="off"><Markdown text={text} className="max-w-[72ch]" /></div>}
+    {live && question && <Question assignmentId={assignment.id} question={question} busy={disabled}
+      onAnswer={answer => void perform(() => api.answerManager(live.id, question.id, answer))} />}
+    <div className="flex flex-wrap items-baseline gap-x-3 text-fog">
+      {live && !question ? <LiveActivity live={live} /> : <span className="first-letter:uppercase">{status}</span>}
+      {live && <button type="button" className="btn btn-ghost" disabled={disabled}
+        onClick={() => void perform(() => api.stopManager(live.id))}>
+        <Square aria-hidden className="size-3 fill-current" /> Stop
+      </button>}
+      {!activeAssignment(assignment) && <details className="min-w-0 flex-1">
+        <summary className="flex min-h-11 w-fit cursor-pointer items-center font-medium text-amber hover:underline">Follow up</summary>
+        <form className="space-y-2" onSubmit={e => {
+          e.preventDefault();
+          const disclosure = e.currentTarget.closest("details")!;
+          if (draft.trim()) void perform(async () => {
+            await assign({ message: draft.trim(), followUpOf: assignment.id });
+            setDraft("");
+            disclosure.open = false;
+          });
+        }}>
+          <textarea className="field text-base" aria-label={`Follow up on ${assignment.title}`} rows={2} readOnly={busy}
+            placeholder="New instructions" maxLength={20000} value={draft} onChange={e => setDraft(e.target.value)} />
+          <button className="btn btn-pi" disabled={disabled || !draft.trim()}>Send follow-up</button>
+        </form>
+      </details>}
+    </div>
+    <ErrorNote error={error} />
   </div>;
 }
 
@@ -178,7 +282,9 @@ function Conversation({ profileKey }: { profileKey?: string }) {
   const beforeLoad = useRef<{ top: number; height: number } | null>(null);
   const live = data?.live;
   const question = live?.question;
-  const input = question?.allowCustom || question?.method === "input" || question?.method === "editor";
+  const assignments = profileKey ? undefined : data?.assignments;
+  const assign = useAssignmentSender();
+  const input = acceptsText(question);
   const replyId = question ? `${live?.id}:${question.id}` : null;
   const text = question ? (reply?.id === replyId ? reply.text : question.prefill ?? "") : draft;
   const messages = data?.messages;
@@ -225,21 +331,22 @@ function Conversation({ profileKey }: { profileKey?: string }) {
     if (beforeLoad.current) {
       node.scrollTop = beforeLoad.current.top + node.scrollHeight - beforeLoad.current.height;
       beforeLoad.current = null;
-    } else if (pin.current) {
+    } else if (pin.current && !node.querySelector("[data-assignment]:focus-within")) {
       // A long confirmation should open on the decision, not the last line and buttons.
-      const decision = question?.method === "confirm" ? node.querySelector<HTMLElement>("#manager-question") : null;
+      const decision = question?.method === "confirm" ? node.querySelector<HTMLElement>("#manager-question") :
+        node.querySelector<HTMLElement>("[data-assignment]:last-child [id^='assignment-question-']");
       node.scrollTop = decision ? Math.max(0, decision.offsetTop - 24) : node.scrollHeight;
     }
-  }, [messages, live?.text, live?.activity, question?.id, question?.method, hideChat]);
+  }, [messages, assignments, live?.text, live?.activity, question?.id, question?.method, hideChat]);
 
   // Channel activity can arrive after the transcript. Keep the newest reply in view
   // when the available height changes, unless the reader scrolled up or is reviewing a dialog.
-  const hasConversation = !!messages?.length || !!live && !live.review;
+  const hasConversation = !!messages?.length || !!assignments?.length || !!live && !live.review;
   useLayoutEffect(() => {
     const node = scroller.current;
     if (!node || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
-      if (pin.current && !node.querySelector("#manager-question")) node.scrollTop = node.scrollHeight;
+      if (pin.current && !node.querySelector("#manager-question, [data-assignment]:focus-within, [data-assignment]:last-child [id^='assignment-question-']")) node.scrollTop = node.scrollHeight;
     });
     observer.observe(node);
     return () => observer.disconnect();
@@ -285,6 +392,7 @@ function Conversation({ profileKey }: { profileKey?: string }) {
     const instead = live && question ? { turn: live.id, id: question.id } : undefined;
     const from = quote ? { key: quote.key, id: quote.id } : undefined;
     void perform(() => working ? client.steerManager(live.id, value.trim(), from)
+      : assignments && !instead ? assign({ message: value.trim(), from })
       : from && !instead ? api.discussMail(value.trim(), from)
       : client.tellManager(value.trim(), instead), () => {
       if (!instead) setQuote(null);
@@ -300,7 +408,7 @@ function Conversation({ profileKey }: { profileKey?: string }) {
   const waiting = channels.filter(c => c.waiting);
   const tab = "min-h-11 cursor-pointer border-b-2 border-transparent px-1 text-sm font-medium text-fog hover:text-bone aria-pressed:border-amber aria-pressed:text-bone";
   const switcher = team && <nav aria-label="Communication" className={`flex shrink-0 items-center gap-5 border-b border-steel/40 ${showWork ? "pb-3" : ""}`}>
-    {!showWork && <button className={tab} aria-pressed={!showMail} onClick={() => setParams({})}>Conversation{question && " •"}</button>}
+    {!showWork && <button className={tab} aria-pressed={!showMail} onClick={() => setParams({})}>Conversation{(question || assignments?.some(a => a.live?.question)) && " •"}</button>}
     <button className={tab} aria-pressed={showMail} onClick={() => setParams({ view: "messages" })}>
       Agent messages{" "}{(unread > 0 || waiting.length > 0) && <span className="ml-2 font-semibold text-amber">
         {waiting.length ? "!" : unread}<span className="sr-only">{waiting.length ? " Needs an answer" : " unread"}</span>
@@ -330,8 +438,9 @@ function Conversation({ profileKey }: { profileKey?: string }) {
       {!showMail && !!waiting.length && <Link to="/?view=messages" className="flex min-h-11 items-center text-sm text-amber wrap-anywhere">
         {waiting.length === 1 ? `${waiting[0].name} needs an answer` : `${waiting.length} agents need an answer`} →
       </Link>}
-      {hideChat ? feed : <>
-      {!empty && <div ref={scroller} aria-label="Conversation" role="region" tabIndex={0}
+      {hideChat && feed}
+      {!hideChat && !!assignments?.length && <AssignmentIndex assignments={assignments} />}
+      {!empty && <div hidden={hideChat} ref={scroller} aria-label="Conversation" role="region" tabIndex={0}
         onScroll={event => {
           const node = event.currentTarget;
           pin.current = node.scrollHeight - node.clientHeight - node.scrollTop < 64;
@@ -346,15 +455,25 @@ function Conversation({ profileKey }: { profileKey?: string }) {
             beforeLoad.current = previous;
           })}>Earlier messages</button>}
           <div role="log" aria-label="Messages" aria-live="polite" className="space-y-6">
-            {data.messages.map(message => <Message key={message.id} message={message} name={name} profile={!!profile}
-              queued={live?.queued?.includes(message.id)} onDraft={message.suggestions && !profileKey && !quote && !draft && !question && !working && !disabled
-                ? value => { updateDraft(value); editor.current?.focus(); } : undefined} />)}
+            {conversationThreads(data.messages, assignments).map(({ assignment, messages }) => {
+              const entries = messages.map(message => <Message key={message.id} message={message} name={name} profile={!!profile}
+                queued={live?.queued?.includes(message.id)} onDraft={message.suggestions && !profileKey && !quote && !draft && !question && !working && !disabled
+                  ? value => { updateDraft(value); editor.current?.focus(); } : undefined} />);
+              if (!assignment) return entries[0];
+              return <section key={`assignment-${assignment.id}`} id={`assignment-${assignment.id}`} data-assignment tabIndex={-1}
+                aria-label={assignment.title} className="scroll-mt-4 space-y-4 border-t border-steel/40 pt-4 first:border-0 first:pt-0">
+                {messages[0]?.role !== "user" && assignment.title !== assignment.live?.question?.title && <h2 className="font-medium wrap-anywhere">{assignment.title}</h2>}
+                {entries}
+                <AssignmentActions key={JSON.stringify([assignment.live?.id, assignment.live?.question?.id])}
+                  assignment={assignment} messages={messages} offline={offline} />
+              </section>;
+            })}
           </div>
           {live?.text && <Markdown text={profile ? live.text : live.text.split(/```pi-jobs-(?:flow|outcome)/)[0]} className="max-w-[72ch]" />}
           {question ? <Question key={replyId} question={question} onAnswer={answer} busy={disabled} /> : live && !live.review && <LiveActivity key={live.id} live={live} />}
         </div>
       </div>}
-      <div className={empty
+      <div hidden={hideChat} className={empty
         ? "my-auto min-h-0 w-full max-w-xl self-center overflow-y-auto overscroll-contain px-1 py-2"
         : "relative shrink-0 pt-2"}>
         {empty && !quote && <>
@@ -377,7 +496,7 @@ function Conversation({ profileKey }: { profileKey?: string }) {
             onChange={e => replyId ? setReply({ id: replyId, text: e.target.value }) : updateDraft(e.target.value)}
             aria-label={question ? `Reply to ${name}` : `Message ${name}`}
             aria-describedby={question ? "manager-question" : undefined}
-            placeholder={input ? question.placeholder || "Type your answer" : question?.method === "confirm" ? "Yes, no, or different instructions" : question ? "Type a different instruction" : working ? `Steer ${name}` : profile ? "Write a message" : quote ? `Ask ${name} about this message` : `Message ${name}`}
+            placeholder={input ? question?.placeholder || "Type your answer" : question?.method === "confirm" ? "Yes, no, or different instructions" : question ? "Type a different instruction" : working ? `Steer ${name}` : profile ? "Write a message" : quote ? `Ask ${name} about this message` : `Message ${name}`}
             onKeyDown={event => {
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
@@ -388,7 +507,7 @@ function Conversation({ profileKey }: { profileKey?: string }) {
           <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
             {profile ? <span className="truncate text-[13px] text-fog">{agentLabel(data.agent ?? data.defaultAgent)}</span> :
               <AgentSelect value={data.agent} onChange={agent => void perform(() => api.changeManager({ agent }))}
-                defaultLabel={`Default: ${agentLabel(data.defaultAgent)}`} ariaLabel={`Pi launcher for ${name}`} disabled={disabled || !!live} piOnly
+                defaultLabel={`Default: ${agentLabel(data.defaultAgent)}`} ariaLabel={`Pi launcher for ${name}`} disabled={disabled || !!live || assignments?.some(activeAssignment)} piOnly
                 className="field w-auto max-w-[min(44vw,260px)] truncate border-transparent bg-transparent px-1 py-1 text-[13px] text-fog" />}
             <div className="ml-auto flex shrink-0 items-center gap-1">
               {working && (
@@ -411,7 +530,6 @@ function Conversation({ profileKey }: { profileKey?: string }) {
           </button>)}
         </div>}
       </div>
-      </>}
       </div>
       {showWork && <div className="flex min-h-0 min-w-0 flex-col border-l border-steel/40 pl-6">
         {switcher}

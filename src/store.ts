@@ -503,6 +503,22 @@ CREATE TABLE IF NOT EXISTS watch_items (
   PRIMARY KEY (job_id, item_id)
 );
 -- The one Job Manager conversation. Pi owns the resumable session; only visible messages go here.
+CREATE TABLE IF NOT EXISTS manager_assignments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner INTEGER NOT NULL,
+  request_id TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  session TEXT NOT NULL,
+  parent INTEGER REFERENCES manager_assignments(id),
+  title TEXT NOT NULL,
+  status TEXT NOT NULL,
+  launcher TEXT NOT NULL,
+  source TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  UNIQUE(owner, request_id)
+);
+CREATE INDEX IF NOT EXISTS assignment_state ON manager_assignments(status, id);
 CREATE TABLE IF NOT EXISTS manager_messages (
   id INTEGER PRIMARY KEY,
   role TEXT NOT NULL,
@@ -653,6 +669,7 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ["runs", "agent_decision", "TEXT"],
   ["handoffs", "profile_snapshot", "TEXT"],
   ["manager_messages", "suggestions", "TEXT"],
+  ["manager_messages", "assignment_id", "INTEGER"],
   ["agent_messages", "owner_read", "INTEGER NOT NULL DEFAULT 0"],
 ];
 

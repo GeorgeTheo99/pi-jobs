@@ -371,6 +371,67 @@ async function serverFixture(t: TestContext) {
   return { ...ctx, base, request, token, chats };
 }
 
+test("Main Chat accepts independent owner messages during decisions without steering, replay or credential sharing", async t => {
+  const { manager, request, store, base, calls, options } = await serverFixture(t);
+  const start = (message: string, requestId: string, extra = {}) => request("/assignments", { message, requestId, ...extra });
+  const first = await start("[confirm]", "start-one");
+  assert.deepEqual(await first.json(), { id: 1 });
+  await until(manager, () => manager.assignments.waiting);
+  const question = manager.state().assignments![0]!.live!;
+  assert.equal(manager.state().live, null);
+  assert.equal(manager.attention().waiting, true);
+  assert.ok(databaseBusy(options.stateDir));
+  assert.deepEqual(await (await start("[confirm]", "start-one")).json(), { id: 1 });
+  assert.equal((await start("another", "start-one")).status, 409);
+  assert.equal((await start("another", "start-one-2", { followUpOf: 1 })).status, 409);
+  assert.equal((await start("another", "start-one-3", { confirmed: true })).status, 400);
+  const { secret } = store.createToken("second");
+  const other = await fetch(base + "/api/manager/assignments", {
+    method: "POST", headers: { authorization: "Bearer " + secret, "content-type": "application/json" },
+    body: JSON.stringify({ message: "[auth]", requestId: "start-one" }),
+  });
+  assert.deepEqual(await other.json(), { id: 2 });
+  await until(manager, () => manager.assignments.list()[1]?.status === "completed");
+  assert.equal(manager.history().messages.at(-1)?.assignmentId, 2);
+  assert.match(manager.history().messages.at(-1)!.text, /jobs: 200; manager: 403; tokens: 403/);
+  assert.notEqual(calls()[0].id, calls()[1].id);
+  assert.equal((await request("/answer", { turn: "wrong", id: question.question!.id, confirmed: true })).status, 409);
+  assert.equal(manager.assignments.list()[0]?.status, "waiting");
+  const approval = { turn: question.id, id: question.question!.id, confirmed: false };
+  assert.equal((await request("/answer", approval)).status, 200);
+  assert.equal((await request("/answer", approval)).status, 409);
+  await until(manager);
+  assert.equal(databaseBusy(options.stateDir), false);
+  assert.deepEqual(manager.assignments.list().map(a => a.status), ["completed", "completed"]);
+  assert.equal((await request("/assignments")).status, 200);
+  assert.equal((await start("Explain", "follow-up", { followUpOf: 2 })).status, 200);
+  await until(manager);
+  assert.notEqual(calls()[2].id, calls()[1].id, "a different device never inherits the private session");
+});
+
+test("assignments survive a restart without replaying started work and honor revocation", async t => {
+  const { manager, store, request, token, options, calls } = await serverFixture(t);
+  await request("/assignments", { message: "[confirm]", requestId: "restart-me" });
+  await until(manager, () => manager.assignments.waiting);
+  store.deleteToken(token.id);
+  const live = structuredClone(manager.assignments.list()[0]!.live!);
+  assert.throws(() => manager.answer(live.id, live.question!.id, { confirmed: true }), /revoked/);
+  await manager.shutdown();
+  // Simulate a lost acknowledgment at shutdown and one untouched request.
+  store.db.exec("UPDATE manager_assignments SET status='running'");
+  store.db.exec(`INSERT INTO manager_assignments(owner,request_id,fingerprint,session,title,status,launcher,created_at,updated_at)
+    SELECT owner,'unstarted',fingerprint,session,title,'queued',launcher,created_at,updated_at FROM manager_assignments WHERE id=1`);
+  const next = new JobManager(options);
+  try {
+    assert.equal(next.assignments.list()[0]?.status, "interrupted");
+    assert.throws(() => next.answer(live.id, live.question!.id, { confirmed: true }), /no longer/);
+    next.assignments.pump();
+    await until(next);
+    assert.equal(next.assignments.list()[1]?.status, "failed");
+    assert.equal(calls().length, 1);
+  } finally { await next.shutdown(); }
+});
+
 test("only personal tokens can see the session or reply; the Pi process gets live jobs access, not the manager API", async t => {
   const { manager, chats, request, base, jobInput, store } = await serverFixture(t);
   store.createJob(jobInput(), null);

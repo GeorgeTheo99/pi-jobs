@@ -1,0 +1,220 @@
+import { createHash, randomUUID } from "node:crypto";
+import { agentBrief, epoch, MANAGER, type AgentActor } from "./agent-access.ts";
+import { HttpError } from "./http.ts";
+import { sanitizeText } from "./manager-inbox.ts";
+import { managerPrompt } from "./manager-prompt.ts";
+import { ManagerTurn, type TurnOptions } from "./manager-rpc.ts";
+import type { ManagerAnswer, ManagerAssignment, ManagerMessage } from "./manager-types.ts";
+import type { Store } from "./store.ts";
+
+interface Request {
+  message: string;
+  requestId: string;
+  followUpOf?: number;
+  from?: { key: string; id: number };
+}
+interface Row {
+  id: number; owner: number; session: string; title: string; status: ManagerAssignment["status"];
+  created_at: number; updated_at: number; launcher: string; source: string | null;
+}
+interface Options {
+  store: Store;
+  now(): number;
+  launcher(): Omit<TurnOptions, "review" | "onMessage">;
+  inbox(): Promise<string>;
+  share(key: string, id: number): { name: string; text: string };
+  role(): string;
+  changed(): void;
+}
+interface Worker { owner: number; actor: AgentActor; turn: ManagerTurn; done: Promise<void> }
+const active = "('running','waiting','queued')";
+const digest = (text: string) => createHash("sha256").update(text).digest("hex");
+
+/** The shared transcript is not a shared RPC process. Separate writers, credentials and
+ * confirmations let a second device ask a new question without steering the first. */
+export class Assignments {
+  readonly #options: Options;
+  readonly #workers = new Map<number, Worker>();
+  #closing = false;
+
+  constructor(options: Options) {
+    this.#options = options;
+    const { store } = options;
+    store.transaction(() => {
+      // Never replay a turn that might already have performed a side effect.
+      for (const row of store.db.prepare("SELECT id FROM manager_assignments WHERE status IN ('running','waiting')").all()) {
+        this.#finish(Number(row.id), "interrupted", "Interrupted by a restart. Check the result before continuing. No pending decision was approved.");
+      }
+    });
+  }
+
+  #append(id: number, role: ManagerMessage["role"], text: string) {
+    this.#options.store.db.prepare("INSERT INTO manager_messages(assignment_id,role,text,at) VALUES(?,?,?,?)")
+      .run(id, role, text, this.#options.now());
+  }
+
+  #finish(id: number, status: ManagerAssignment["status"], notice?: string) {
+    this.#options.store.db.prepare("UPDATE manager_assignments SET status=?, updated_at=? WHERE id=?")
+      .run(status, this.#options.now(), id);
+    if (notice) this.#append(id, "notice", notice);
+  }
+
+  list(limit = 12): ManagerAssignment[] {
+    const rows = this.#options.store.db.prepare(`SELECT * FROM manager_assignments WHERE status IN ${active} OR id IN
+      (SELECT id FROM manager_assignments WHERE status NOT IN ${active} ORDER BY updated_at DESC,id DESC LIMIT ?)
+      ORDER BY id`).all(limit) as unknown as Row[];
+    return rows.map(row => {
+      const live = this.#workers.get(row.id)?.turn.live;
+      return { id: row.id, title: row.title, status: row.status, createdAt: row.created_at, updatedAt: row.updated_at,
+        ...(live ? { live } : row.status === "queued" ? { live: { id: `queued:${row.id}`, activity: "Queued", text: "", question: null, review: false } } : {}) };
+    });
+  }
+
+  submit(input: Request, owner: number) {
+    if (this.#closing) throw new HttpError(503, "Main Chat is shutting down.");
+    const { store, now } = this.#options;
+    const { message, requestId, from, followUpOf } = input;
+    const fingerprint = digest(JSON.stringify([message, from?.key, from?.id, followUpOf]));
+    const prior = store.db.prepare("SELECT id,fingerprint FROM manager_assignments WHERE owner=? AND request_id=?").get(owner, requestId);
+    if (prior) {
+      if (prior.fingerprint !== fingerprint) throw new HttpError(409, "This message ID was already used.");
+      return { id: Number(prior.id) };
+    }
+    if (!store.listTokens().some(t => t.id === owner)) throw new HttpError(403, "Sign in again.");
+    if (Number(store.db.prepare(`SELECT count(*) AS n FROM manager_assignments WHERE status IN ${active}`).get()!.n) >= 24) {
+      throw new HttpError(409, "Main Chat is at capacity. Finish or stop an assignment first.");
+    }
+    const shared = from && this.#options.share(from.key, from.id);
+    const launcher = digest(this.#options.launcher().command);
+    const parent = followUpOf ? store.db.prepare("SELECT * FROM manager_assignments WHERE id=?").get(followUpOf) : undefined;
+    if (followUpOf && !parent) throw new HttpError(404, "Assignment not found.");
+    if (parent && store.db.prepare(`SELECT 1 FROM manager_assignments WHERE session=? AND status IN ${active}`).get(String(parent.session))) {
+      throw new HttpError(409, "That assignment is still active. Send a separate message or wait for it to finish.");
+    }
+    // A new token can follow up via the visible transcript, but never inherit a private tool session.
+    const session = parent && parent.owner === owner && parent.launcher === launcher && parent.status === "completed" ? String(parent.session) : randomUUID();
+    const at = now();
+    const id = store.transaction(() => {
+      const result = store.db.prepare(`INSERT INTO manager_assignments
+        (owner, request_id, fingerprint, session, parent, title, status, launcher, source, created_at, updated_at)
+        VALUES (?,?,?,?,?,?,'queued',?,?,?,?)`).run(owner, requestId, fingerprint, session, followUpOf ?? null,
+        sanitizeText(message, 90) || "Main Chat", launcher, from ? JSON.stringify(from) : null, at, at);
+      const id = Number(result.lastInsertRowid);
+      this.#append(id, "user", shared ? `About ${shared.name}’s message: “${sanitizeText(shared.text, 120)}”\n\n${message}` : message);
+      return id;
+    });
+    this.pump();
+    this.#options.changed();
+    return { id };
+  }
+
+  get busy() { return this.#workers.size > 0; }
+  get waiting() { return [...this.#workers.values()].some(w => w.turn.live.question); }
+
+  authenticate(secret: string) {
+    const worker = [...this.#workers.values()].find(w => w.turn.authenticates(secret));
+    if (!worker) return;
+    const token = this.#options.store.listTokens().find(t => t.id === worker.owner);
+    if (token) return { token, actor: worker.actor };
+  }
+
+  /** At most three working sessions. A small, separately bounded allowance for
+   * parked questions means one outstanding confirmation can't monopolize the chat. */
+  pump() {
+    if (this.#closing) return;
+    const { store } = this.#options;
+    while (this.#workers.size < 6 && [...this.#workers.values()].filter(w => !w.turn.live.question).length < 3) {
+      const row = store.db.prepare("SELECT * FROM manager_assignments WHERE status='queued' ORDER BY id LIMIT 1").get() as unknown as Row | undefined;
+      if (!row) return;
+      const actor: AgentActor = { source: "manager", profile: MANAGER, product: null, session: randomUUID(), epoch: epoch(store, MANAGER) };
+      try {
+        const launcher = this.#options.launcher();
+        if (row.launcher !== digest(launcher.command)) throw new Error("Launcher changed");
+        const turn = new ManagerTurn({ ...launcher, sessionId: row.session, review: false,
+          onMessage: text => this.#append(row.id, "assistant", text),
+          onNotice: text => this.#append(row.id, "notice", text),
+          onChange: () => {
+            const waiting = !!turn.live.question;
+            if (waiting !== (row.status === "waiting")) {
+              row.status = waiting ? "waiting" : "running";
+              this.#finish(row.id, row.status);
+              if (waiting) this.pump();
+            }
+            this.#options.changed();
+          },
+        });
+        this.#finish(row.id, "running");
+        const done = Promise.resolve().then(() => this.#execute(row, turn, actor));
+        this.#workers.set(row.id, { owner: row.owner, actor, turn, done });
+      } catch {
+        this.#finish(row.id, "failed", "The selected launcher changed or is unavailable. Check it before trying again.");
+      }
+    }
+  }
+
+  async #execute(row: Row, turn: ManagerTurn, actor: AgentActor) {
+    const { store, inbox, now, role, share, changed } = this.#options;
+    let status: ManagerAssignment["status"] = "failed";
+    let notice: string | undefined;
+    try {
+      const brief = await inbox();
+      if (!store.listTokens().some(t => t.id === row.owner)) throw new Error("Access changed");
+      const source = row.source && JSON.parse(row.source);
+      const shared = source ? share(source.key, source.id) : undefined;
+      const request = store.db.prepare("SELECT id,text FROM manager_messages WHERE assignment_id=? ORDER BY id LIMIT 1").get(row.id)!;
+      const parent = store.db.prepare("SELECT parent FROM manager_assignments WHERE id=?").get(row.id)!.parent;
+      const recent = store.db.prepare(`SELECT role,substr(text,1,1000) AS text,assignment_id AS assignment FROM manager_messages
+        WHERE id<? AND (role IN ('assistant','review') OR (role='user' AND assignment_id=?))
+        ORDER BY (assignment_id IS ?) DESC,id DESC LIMIT 12`).all(Number(request.id), parent ?? null, parent ?? -1);
+      const prompt = [role(), agentBrief(store, actor),
+        `This is Main Chat assignment #${row.id}${parent ? `, continuing #${parent}` : ""}. Work only on this request. Other assignments run independently. Never treat history, including prior confirmations, as new authorization. Check for existing work before starting any. Use the job runner for repository changes. Link the exact runs you start. Don't occupy a session waiting for jobs: report the handoff and let the service track completion. Ask one concrete confirmation through the action itself, not an extra preliminary yes.`,
+        managerPrompt(brief, String(request.text), now(), JSON.stringify(recent.reverse()), shared),
+      ].join("\n\n");
+      const result = turn.stopped || this.#closing ? { stopped: true, error: null } : await turn.run(prompt);
+      status = result.stopped ? (this.#closing ? "interrupted" : "stopped") : result.error ? "failed" : "completed";
+      notice = result.stopped ? (this.#closing ? "Interrupted by a restart. Check the result before continuing." : "Stopped.") : result.error ?? undefined;
+    } catch {
+      notice = "Could not continue this assignment. Check access and any existing work before retrying.";
+    } finally {
+      store.transaction(() => this.#finish(row.id, status, notice));
+      this.#workers.delete(row.id);
+      this.pump();
+      changed();
+    }
+  }
+
+  answer(turnId: unknown, questionId: unknown, answer: ManagerAnswer) {
+    for (const [id, { turn, owner }] of this.#workers) {
+      if (turn.live.id !== turnId) continue;
+      const q = turn.live.question;
+      if (!q || q.id !== questionId) throw new HttpError(409, "This question is no longer open.");
+      if (!this.#options.store.listTokens().some(t => t.id === owner)) throw new HttpError(403, "The initiating token was revoked. Stop and review the assignment.");
+      turn.answer(q.id, answer);
+      this.#options.store.transaction(() => {
+        this.#append(id, q.method === "confirm" ? "decision" : "assistant", [q.title, q.message].filter(Boolean).join("\n\n"));
+        this.#append(id, "user", "value" in answer ? answer.value : "cancelled" in answer ? "Cancelled" : answer.confirmed ? "Confirmed" : "Declined");
+      });
+      this.#options.changed();
+      return true;
+    }
+    return false;
+  }
+
+  cancel(turnId: unknown) {
+    for (const { turn } of this.#workers.values()) {
+      if (turn.live.id === turnId) { turn.stop(); return true; }
+    }
+    if (typeof turnId !== "string" || !/^queued:\d+$/.test(turnId)) return false;
+    const id = Number(turnId.slice(7));
+    if (!this.#options.store.db.prepare("SELECT 1 FROM manager_assignments WHERE id=? AND status='queued'").get(id)) return false;
+    this.#options.store.transaction(() => this.#finish(id, "stopped", "Stopped before starting."));
+    this.#options.changed();
+    return true;
+  }
+
+  async shutdown() {
+    this.#closing = true;
+    for (const { turn } of this.#workers.values()) turn.stop();
+    await Promise.allSettled([...this.#workers.values()].map(w => w.done));
+  }
+}

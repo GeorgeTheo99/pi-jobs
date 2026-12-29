@@ -188,6 +188,8 @@ export function databaseBusy(state: string) {
     if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='settings'").get() &&
         db.prepare(`SELECT 1 FROM settings WHERE (key='jobManager' AND json_extract(value, '$.interrupted') IS NOT NULL)
           OR (key GLOB 'agentSession:*' AND json_extract(value, '$.interrupted') = 1) LIMIT 1`).get()) return true;
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='manager_assignments'").get() &&
+        db.prepare("SELECT 1 FROM manager_assignments WHERE status IN ('running','waiting') LIMIT 1").get()) return true;
     return !!db.prepare(`SELECT 1 FROM runs WHERE status IN ('queued','running')
       UNION ALL SELECT 1 FROM chat_turns WHERE status IN ('queued','running') LIMIT 1`).get();
   } finally { db.close(); }

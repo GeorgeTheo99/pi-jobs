@@ -21,7 +21,7 @@ function record(value: unknown): Packet {
   return value !== null && typeof value === "object" ? value as Packet : {};
 }
 
-interface TurnOptions {
+export interface TurnOptions {
   stateDir: string;
   serverOrigin: string;
   sessionId: string;

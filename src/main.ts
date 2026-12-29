@@ -166,6 +166,7 @@ const drainTimer = setInterval(() => {
     if (!drainRequested()) {
       runner.drained = false;
       startWork();
+      manager.assignments.pump();
     }
   } else if (!pendingWrites && drainRequested() && !runner.busyForUpdate() && !chats.busyForUpdate() && !manager.busyForUpdate()) {
     scheduler.stop();
@@ -185,6 +186,7 @@ const server = createServer(async (req, res) => {
 });
 server.listen(config.port, config.host, () => {
   console.log(`pi-jobs listening on http://${config.host}:${config.port} (state: ${config.stateDir})`);
+  if (!runner.drained) manager.assignments.pump();
   checkManager();
 });
 

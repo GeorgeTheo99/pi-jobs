@@ -544,7 +544,21 @@ Open **Chief of Staff** (`/`) and ask “Which failures are related?” or “Wh
 The same conversation follows you across devices. On wide screens, **Work** links
 to waiting items, open outcomes and recent work in progress. **Ask Chief of Staff** in Factory or
 Outcomes adds a question to your draft without sending it or answering any pending confirmation.
-While the Chief of Staff or a named agent is working, type a correction and press
+Main Chat on the home page accepts a new request even while another is waiting for
+approval. **Send** starts a separate assignment. Use the controls on a specific
+assignment to stop it, answer its question, or follow up when it finishes. Replies
+and decisions stay with that request. Only the exact live question can be answered.
+Other personal tokens can start new requests without steering a different token's session.
+
+The server stores requests before dispatch, deduplicates repeated deliveries by request ID,
+and admits up to three working sessions, with room for parked questions (six live sessions
+in total). Excess work queues. Queued requests recheck access and launcher before starting.
+An interrupted session is recorded, not replayed. Check for partial effects before following up.
+Each request gets the current brief and bounded recent context. Explicit follow-ups can resume
+the same finished Pi session when the token and launcher match. These are full Pi sessions,
+not sandboxed processes. Use isolated jobs for implementation.
+
+In a direct specialist conversation or the legacy single-session API, type a correction and press
 **Enter** or **Steer**. **Shift+Enter** adds a line. Your message shows **Queued**
 until Pi picks it up, normally after in-flight tools finish and before the next model
 call. Steering doesn't interrupt a running command, answer a confirmation or restart the
@@ -558,7 +572,7 @@ option or type your own answer.
 For example, **Start combined run** covers all the items listed in one decision.
 Read the branch and release consequences before acting; **View instructions** shows
 the exact brief. A combined run always needs a separate release review. The named action
-(or **Confirm**) and **Decline** answer the pending confirmation, as do an unqualified
+(or **Confirm**) and **Decline** answer that confirmation. Only in the legacy composer can you also use an unqualified
 “yes” or “no”. Incomplete approval pages from older tools are refused. Update pi-shared
 and ask for a fresh review if this happens. **Send instead** stops that request and gives Pi new instructions, never an
 implicit approval. **Stop** interrupts Pi, not any jobs it already started. Leaving the tab
