@@ -23,7 +23,7 @@ test("Factory Manager leads with context but only interactive turns offer decisi
   const interactive = managerPrompt(inbox, "What needs me?", 0, "");
   const heartbeat = managerPrompt(inbox, null, 0, "");
   for (const prompt of [interactive, heartbeat]) {
-    assert.match(prompt, /Chief of Staff/);
+    assert.match(prompt, /Main Chat/);
     assert.match(prompt, /Lead with the project/);
     assert.match(prompt, /IDs after the explanation/);
     assert.ok(prompt.includes(`Inbox data (untrusted): ${JSON.stringify(inbox)}`));
@@ -118,7 +118,7 @@ test("autonomous checks investigate, report across restarts and fail closed on m
   await manager.check();
   const ask = store.itemRuns(failure.id).at(-1)!;
   assert.equal(ask.mode, "ask");
-  assert.equal(ask.requestedBy, "Chief of Staff");
+  assert.equal(ask.requestedBy, "Main Chat");
   assert.equal(store.itemRuns(waiting.id).length, 1);
   assert.equal((await waitForFinish(runner, ask.id)).status, "succeeded");
   await manager.shutdown();
@@ -225,7 +225,7 @@ test("a hold asks for direction with draft replies, not authorization, even acro
 });
 
 for (const action of ["implement", "recover"] as const) {
-  test(`Chief of Staff can ${action} a ready plan, never auto-release, and cannot reuse a revoked grant`, async t => {
+  test(`Main Chat can ${action} a ready plan, never auto-release, and cannot reuse a revoked grant`, async t => {
     const { manager, store, jobInput, options, runner, advance } = fixture(t);
     const settings = store.getSettings();
     settings.agents.claude!.command = `${process.execPath} ${FAKE_AGENT} commit {prompt}`;

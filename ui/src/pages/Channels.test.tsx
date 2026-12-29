@@ -87,7 +87,8 @@ test("wide and phone navigation summarize agent messages; names open separate co
   const ellis = await main.findByRole("link", { name: /Ellis New message/ });
   expect(main.getByRole("link", { name: "Sasha Working in chat" })).toBeTruthy();
   expect(main.getByRole("link", { name: /Editorial review.*Needs an answer/ })).toBeTruthy();
-  expect(main.getByRole("link", { name: /Avery New message/ }).getAttribute("href")).toBe("/");
+  expect(main.queryByRole("link", { name: /Avery New message/ })).toBeNull();
+  expect(main.getByRole("button", { name: "Main Chat settings" })).toBeTruthy();
   fireEvent.click(ellis);
   await server.frame({ messages: [{ id: 12, at: 10, role: "assistant", text: "Ellis reply" }] });
   expect(nav.every(link => link.getAttribute("aria-current") === "page")).toBe(true);
@@ -118,7 +119,7 @@ test("Quick find opens the renamed home conversation by role with the keyboard",
   await screen.findAllByRole("link", { name: /Avery/ });
   fireEvent.keyDown(window, { key: "k", metaKey: true });
   const search = screen.getByRole("combobox");
-  fireEvent.change(search, { target: { value: "chief of staff" } });
+  fireEvent.change(search, { target: { value: "main chat" } });
   expect(screen.getByRole("option", { name: /Avery.*Home/, selected: true })).toBeTruthy();
   await act(async () => fireEvent.keyDown(search, { key: "Enter" }));
   expect(await screen.findByText("Home conversation")).toBeTruthy();

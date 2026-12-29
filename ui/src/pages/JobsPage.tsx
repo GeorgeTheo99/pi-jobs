@@ -873,7 +873,7 @@ function JobList() {
   return (
     <>
       <PageHeader
-        title="Jobs"
+        title="Tasks"
         actions={
           <>
             {!selectedJobs.length && jobs && (!hasAnyFilter || !!visibleJobs.length) &&

@@ -1,4 +1,4 @@
-import { Activity, CalendarClock, Ellipsis, Inbox, MessageSquarePlus, MessagesSquare, Search, Settings, Target, Terminal, Users, Workflow } from "lucide-react";
+import { Activity, CalendarClock, Ellipsis, Folder, Inbox, MessageSquarePlus, MessagesSquare, Search, Settings, Target, Terminal, Users, Workflow } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, Outlet, useLocation, useMatch } from "react-router-dom";
 import { DEFAULT_MANAGER_NAME, type AgentChannel } from "../../../shared/team";
@@ -18,7 +18,8 @@ const workspace = [
 ];
 const agents = { to: "/team", label: "Agents", icon: Users };
 const operations = [
-  { to: "/jobs", label: "Jobs", icon: CalendarClock },
+  { to: "/projects", label: "Projects", icon: Folder },
+  { to: "/jobs", label: "Tasks", icon: CalendarClock },
   { to: "/runs", label: "Activity", icon: Activity },
   { to: "/sessions", label: "Sessions", icon: Terminal },
 ];
@@ -147,7 +148,7 @@ export function Layout() {
       onClick={() => menu.current?.hidePopover?.()} className={tab ? "tab-link" : "rail-link"}>
       <Icon aria-hidden className={tab ? "size-5" : "size-[17px] shrink-0"} />
       {to !== manager.to ? label : <span className="max-w-full truncate" title={label}>
-        {tab && label === DEFAULT_MANAGER_NAME ? <>Chief<span className="sr-only"> of Staff</span></> : label}
+        {label}
       </span>}
       {count && <span className="nav-signal">{waiting}</span>}
       {to === manager.to && (communication === "question" || !unread ? <Signal notice={communication} /> :

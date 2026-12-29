@@ -115,7 +115,7 @@ test("Factory reuses the conversation; only final assistant proposals open as dr
   await act(async () => frame());
   expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Keep this note");
   fireEvent.click(screen.getByText("Factory"));
-  fireEvent.click(await screen.findByText("Ask Chief of Staff"));
+  fireEvent.click(await screen.findByText("Ask Main Chat"));
   await act(async () => frame());
   const editor = screen.getByRole("textbox") as HTMLTextAreaElement;
   expect(editor.value).toContain("Keep this note\n\nReview the Factory stage");
@@ -181,8 +181,8 @@ test("a persistent work decision does not take over the composer or require a li
 test("an updated home name keeps the draft, messages and launcher in the same conversation", async () => {
   render(<ManagerPage />);
   await act(async () => frame({ messages: [{ id: 1, role: "assistant", text: "Ready", at: 10 }] }));
-  expect(screen.getByRole("heading", { name: "Chief of Staff" })).toBeTruthy();
-  fireEvent.change(screen.getByLabelText("Message Chief of Staff"), { target: { value: "Draft" } });
+  expect(screen.getByRole("heading", { name: "Main Chat" })).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Message Main Chat"), { target: { value: "Draft" } });
   await act(async () => frame({ name: "Avery" }));
   expect(screen.getByRole("heading", { name: "Avery" })).toBeTruthy();
   expect(screen.getByLabelText("Message Avery")).toBe(screen.getByDisplayValue("Draft"));
@@ -557,7 +557,7 @@ test("clicking a Pi option or typing a custom answer sends only the response to 
   await act(async () => fireEvent.click(screen.getByText("Other")));
   expect(api.answerManager).toHaveBeenCalledWith("turn1", "choice", { value: "Other" });
   await act(async () => frame({ live: { ...live, question: { id: "custom", method: "input", title: "Which job?" } } }));
-  const box = screen.getByLabelText("Reply to Chief of Staff");
+  const box = screen.getByLabelText("Reply to Main Chat");
   fireEvent.change(box, { target: { value: "Only the client" } });
   await act(async () => fireEvent.keyDown(box, { key: "Enter" }));
   expect(api.answerManager).toHaveBeenCalledWith("turn1", "custom", { value: "Only the client" });

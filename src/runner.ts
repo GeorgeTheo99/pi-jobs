@@ -395,9 +395,9 @@ export class Runner extends EventEmitter<RunnerEvents> {
     const next = this.store.transaction(() => {
       const run = this.store.createFollowUp(work, launcherFor(job, this.store.getSettings()),
         "Recover the original task using the latest investigation as context. Check for partial effects first. Fix the cause on this branch and verify the result. Do not repeat external actions or release.", "change");
-      return this.store.updateRun(run.id, { decision, requestedBy: "Chief of Staff" });
+      return this.store.updateRun(run.id, { decision, requestedBy: "Main Chat" });
     });
-    this.note(next.id, `Queued recovery of run #${work.id} by Chief of Staff; owner release required`);
+    this.note(next.id, `Queued recovery of run #${work.id} by Main Chat; owner release required`);
     this.pump();
     return this.store.getRun(next.id)!;
   }
@@ -2150,7 +2150,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
           throw new Error("The independent review did not confirm a low-risk fix.");
         }
         const release = await this.release(run, {
-          requestedBy: "Chief of Staff", expectedHead: fix.head,
+          requestedBy: "Main Chat", expectedHead: fix.head,
           decision: { ...run.decision, action: "release", head: fix.head, base: fix.base, fixDigest: fix.digest },
           reauthorize: () => {
             if (this.stopping || this.drained || !this.fixReleases.target(job)) throw new Error("The release grant changed.");

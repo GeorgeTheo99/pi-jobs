@@ -3,7 +3,7 @@ import { agentCommand } from "./agents.ts";
 import { HttpError } from "./http.ts";
 import type { WorkDecision } from "./manager-types.ts";
 import { ACTIVE_STATUSES, type Store } from "./store.ts";
-import { launcherFor } from "./team.ts";
+import { launcherFor, resolveManualTaskJobId } from "./team.ts";
 import { MAX_INSTRUCTIONS } from "./validate.ts";
 import { workspacePolicy } from "./workspace.ts";
 import type { Runner } from "./runner.ts";
@@ -39,7 +39,10 @@ export function parseDecision(store: Store, text: string) {
   const body = /^```pi-jobs-request\s*\n([\s\S]*?)\n```\s*$/.exec(text.slice(start));
   if (!body || !body[1] || body[1].includes("```")) return null;
   try {
-    const card = preview(store, JSON.parse(body[1]));
+    const input = JSON.parse(body[1]);
+    const target = typeof input?.profile === "string" && typeof input?.project === "string" && Object.keys(input).length === 3
+      ? { jobId: resolveManualTaskJobId(store, input.profile, input.project), instructions: input.instructions } : input;
+    const card = preview(store, target);
     return card ? { card, text: text.slice(0, start).trim() } : null;
   } catch { return null; }
 }

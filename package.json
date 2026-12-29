@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.62.0",
+  "version": "0.63.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Main Chat reports meaningful results, keeps private mail separate and supports saved, single-use approvals for agent tasks and follow-ups."
+    "releaseNotes": "Main Chat coordinates work separately from specialist agents. Projects groups repository tasks and execution settings. Propose work by specialist and project without changing permissions."
   },
   "private": true,
   "license": "Apache-2.0",

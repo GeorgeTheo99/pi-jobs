@@ -9,7 +9,7 @@ import { ManagerPage } from "./pages/ManagerPage";
 import { NotFound } from "./pages/NotFound";
 import { ItemPage } from "./pages/item/ItemPage";
 import { RunsPage } from "./pages/RunsPage";
-import { TeamPage } from "./pages/TeamPage";
+import { ProjectsPage, TeamPage } from "./pages/TeamPage";
 import { SessionsPage } from "./pages/SessionsPage";
 import { WorkspacePage } from "./pages/WorkspacePage";
 import { SettingsPage } from "./pages/SettingsPage";
@@ -31,6 +31,7 @@ export const router = createBrowserRouter([
       { path: "/factory", element: <WorkspacePage /> },
       { path: "/inbox", element: <InboxPage /> },
       { path: "/team", element: <TeamPage /> },
+      { path: "/projects", element: <ProjectsPage /> },
       { path: "/sessions", element: <SessionsPage /> },
       { path: "/chats", element: <ChatsPage /> },
       { path: "/chats/:id", element: <ChatPage /> },

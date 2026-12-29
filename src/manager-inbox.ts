@@ -227,7 +227,7 @@ export function managerInbox(store: Store, previous: Snapshot | null, runs = man
       if (release && state === "failed") description = outstanding ? "release failed (verify failed, pending release)" : "release failed";
       if (state === "partial") description = `partial release, still to ship: ${mark.pending}`;
       if (state === "approval" && latest.mode === "propose") description += `, proposal #${latest.id} ${latest.status === "succeeded" ? "ready" : latest.status}`;
-      if (heldPlans.includes(latest.id)) description += ", Chief of Staff held the plan for your decision";
+      if (heldPlans.includes(latest.id)) description += ", Main Chat held the plan for your decision";
       if (mark.paused) description += ", job paused";
       if (state === "approval" && job?.autoRelease) description += ", auto-release";
       if (state === "review") description += ` (${work.commits} commits${head ? ", head " + sanitizeText(head.slice(0, 7)) : ""}${canRelease ? ", releasable" : ""})`;

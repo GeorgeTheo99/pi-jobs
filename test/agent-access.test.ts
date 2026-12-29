@@ -158,7 +158,7 @@ test("permissions are opt-in, owner-only, reviewed exactly and do not elevate op
   team.profiles[4]!.permissions = { messages: "both", approve: true, release: true };
   team.managerPeers = true;
   const review = await (await call("team", { config: team, base })).json() as TeamPreview;
-  assert.match(review.changes.join(" "), /Chief of Staff.*approve runs.*release changes/);
+  assert.match(review.changes.join(" "), /Main Chat.*approve runs.*release changes/);
   assert.equal((await call("channels/legacy")).status, 403);
   const other = store.createToken("other");
   assert.equal((await call("team", { config: team, base, revision: review.revision }, other.secret)).status, 409);
@@ -168,9 +168,9 @@ test("permissions are opt-in, owner-only, reviewed exactly and do not elevate op
   assert.equal((await call("agent/messages", { to: "sam", message: "spoof" })).status, 403);
 });
 
-test("renaming the Chief of Staff updates the home conversation and peers without changing identity or permissions", async t => {
+test("renaming Main Chat updates the home conversation and peers without changing identity or permissions", async t => {
   const { call, issue, store, team, save, manager } = await fixture(t);
-  assert.equal(manager.state().name, "Chief of Staff");
+  assert.equal(manager.state().name, "Main Chat");
   team.managerPeers = true;
   save();
   const originalEpoch = epoch(store, "@manager");
@@ -181,9 +181,9 @@ test("renaming the Chief of Staff updates the home conversation and peers withou
   };
   const config = { ...team, managerName: "  Avery  " };
   const preview = await (await call("team", { config })).json() as TeamPreview;
-  assert.deepEqual(preview.changes, ["Rename Chief of Staff to Avery"]);
+  assert.deepEqual(preview.changes, ["Rename Main Chat to Avery"]);
   assert.equal(preview.config.managerName, "Avery");
-  assert.equal((await peer())?.name, "Chief of Staff");
+  assert.equal((await peer())?.name, "Main Chat");
   assert.equal((await call("team", { config: { ...config, managerName: "Other" }, revision: preview.revision })).status, 409);
   const changes: (string | undefined)[] = [];
   manager.on("change", () => changes.push(manager.state().name));
@@ -192,8 +192,8 @@ test("renaming the Chief of Staff updates the home conversation and peers withou
   assert.equal(manager.attention().name, "Avery");
   assert.deepEqual(await peer(), { key: "@manager", name: "Avery" });
   assert.equal(epoch(store, "@manager"), originalEpoch);
-  assert.deepEqual(save().changes, ["Rename Avery to Chief of Staff"]);
-  assert.equal(manager.state().name, "Chief of Staff");
+  assert.deepEqual(save().changes, ["Rename Avery to Main Chat"]);
+  assert.equal(manager.state().name, "Main Chat");
 });
 
 test("four message policies: both endpoints consent, attribution cannot be forged, mail and receipts survive inactive sessions", async t => {
@@ -288,7 +288,7 @@ test("owner mail is incoming only, with explicit shared reads and immediate revo
   assert.equal(existsSync(calls), false, "mail never launches Pi");
 });
 
-test("discuss only an explicitly selected inbound message with the Chief of Staff", async t => {
+test("discuss only an explicitly selected inbound message with Main Chat", async t => {
   const { store, manager, call, save, team } = await fixture(t);
   const denied = appendChannel(store, "lee", "user", "Never forward this.", 1);
   const id = appendChannel(store, "ellis", "notification", "Agent context [split]", 2);

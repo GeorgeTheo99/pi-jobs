@@ -335,9 +335,9 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
       }
       const proposal = task.kind === "propose";
       const next = proposal ? runner.propose(id) : runner.followUp(task.work,
-        "Chief of Staff investigation. Diagnose the failure and check for partial effects. Recommend the smallest safe fix and how to verify it. Do not retry or change anything.", "ask");
+        "Main Chat investigation. Diagnose the failure and check for partial effects. Recommend the smallest safe fix and how to verify it. Do not retry or change anything.", "ask");
       if (!next) continue;
-      this.#store.updateRun(next.id, { requestedBy: "Chief of Staff" });
+      this.#store.updateRun(next.id, { requestedBy: "Main Chat" });
       // Track routine requests without interrupting the owner to narrate them.
       (state.pending ??= []).push(next.id);
       this.#save();
@@ -362,7 +362,7 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
       return;
     }
     const next = plan.kind === "implement"
-      ? runner.approve(plan.work.id, "Chief of Staff", null, undefined, plan.decision)
+      ? runner.approve(plan.work.id, "Main Chat", null, undefined, plan.decision)
       : runner.recover(plan.work, plan.decision);
     if (!next) return;
     const branch = plan.job.pushBranch ? " The team can push a review branch." : "";

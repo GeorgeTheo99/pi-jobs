@@ -20,17 +20,27 @@ export interface AgentMail {
 export interface AgentMailPage { messages: AgentMail[]; hasEarlier: boolean; nextBefore?: number }
 /** null is a general assignment, never a wildcard for all projects. */
 export interface Assignment { profile: string; product: string | null }
+
+/** A project task uses its existing job for execution. Never infer one from a name or folder. */
+export function isManualTask(job: {
+  kind: string; schedule: string | null; watchCommand: string | null; webhookToken: string | null;
+  feedback?: boolean; archived?: boolean;
+}): boolean {
+  return job.kind === "agent" && job.schedule === null && job.watchCommand === null && job.webhookToken === null &&
+    !job.feedback && !job.archived;
+}
+
 export interface TeamConfig {
   schemaVersion: 1;
-  /** Display name only; the built-in agent keeps its @manager identity and conversation. */
+  /** Display name only; the coordinator keeps its @manager identity and conversation. */
   managerName?: string;
-  /** The built-in agent always answers the owner. Peer messages are opt-in. */
+  /** Main Chat always answers the owner. Peer messages are opt-in. */
   managerPeers?: boolean;
   products: Product[];
   profiles: Profile[];
   jobs: (Assignment & { jobId: number })[];
 }
-export const DEFAULT_MANAGER_NAME = "Chief of Staff";
+export const DEFAULT_MANAGER_NAME = "Main Chat";
 export function managerName(config: TeamConfig): string {
   return config.managerName ?? DEFAULT_MANAGER_NAME;
 }

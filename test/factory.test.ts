@@ -105,7 +105,7 @@ test("scheduled outcome evidence follows new occurrences, not manual runs or rep
   assert.equal((await get()).schedules, undefined);
 });
 
-test("only personal requests may opt into recent, explicit Chief of Staff mentions", async t => {
+test("only personal requests may opt into recent, explicit Main Chat mentions", async t => {
   const { store, request } = await fixture(t);
   await request("/outcomes", { goal: "Invoices", success: "PDF opens", itemIds: [] });
   const add = store.db.prepare("INSERT INTO manager_messages(role, text, at) VALUES (?,?,?)");

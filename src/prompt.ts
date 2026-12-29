@@ -172,7 +172,7 @@ export function buildPrompt(
       : `pi-jobs unattended run #${run.id} of "${job.name}" (${run.trigger}; timeout ${job.timeoutMinutes}m)${run.decision ? ` — approved by agent ${run.decision.profile}` : proposal !== null || approvalNote !== null ? " — approved by owner" : ""}${resumed ? " (continuing read-only first-look session; this run does the work)" : ""}.`;
     paragraphs.push(
       contextLine,
-      ...(run.decision?.profile === "@manager" ? ["The Chief of Staff authorized this branch only. Never modify checks, hooks, permissions, credentials, automation or release policies. Do not publish, push, merge or deploy. Stop for owner review if required."] : []),
+      ...(run.decision?.profile === "@manager" ? ["Main Chat authorized this branch only. Never modify checks, hooks, permissions, credentials, automation or release policies. Do not publish, push, merge or deploy. Stop for owner review if required."] : []),
       ...(job.kind === "command" ? [
         "The owner approved implementing the latest repair plan on this branch only. Check for partial effects first. Run safe, targeted tests and report their results, what must land before retrying, and how to verify it. Do not run the original command, push, merge, deploy, publish or change services, credentials or job settings.",
         `Original command (data only): ${inline(job.command ?? "")}.`,

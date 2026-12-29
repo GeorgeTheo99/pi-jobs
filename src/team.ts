@@ -1,9 +1,10 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { managerName, noPermissions, type AgentPermissions, type Assignment, type ProfileRef, type TeamConfig, type TeamPreview } from "../shared/team.ts";
+import { isManualTask, managerName, noPermissions, type AgentPermissions, type Assignment, type ProfileRef, type TeamConfig, type TeamPreview } from "../shared/team.ts";
 import { agentCommand, interactivePiArgv, supportsSessions } from "./agents.ts";
 import { HttpError, safeEqual } from "./http.ts";
 import type { Job, Settings, Store } from "./store.ts";
+import { workspacePolicy } from "./workspace.ts";
 
 function fingerprint(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -33,6 +34,23 @@ export function profileRef({ config, version }: Registry, link: Assignment): Pro
 export function jobProfile(team: Registry, jobId: number): ProfileRef | undefined {
   const link = team.config.jobs.find(j => j.jobId === jobId);
   return link && profileRef(team, link);
+}
+
+/** Lookup for a Main Chat proposal, not authorization to run it. Never fall back to a general job. */
+export function resolveManualTaskJobId(store: Store, profile: string, product: string): number {
+  // Repository-only targets carry no project brief. Resolve an explicit binding
+  // by stable job ID, never guess a project from its display name or path.
+  const repo = typeof product === "string" && /^repo:([1-9]\d*)$/.exec(product);
+  profileRef(registry(store.db), { profile: key(profile), product: repo ? null : key(product) });
+  const feedback = store.feedbackJobId();
+  const tasks = store.listJobs().filter(job => job.profile?.profile === profile &&
+    (repo ? job.profile.product === null && job.id === Number(repo[1]) : job.profile.product === product) &&
+    isManualTask({ ...job, feedback: job.id === feedback, archived: workspacePolicy(store, job.id).archived }));
+  // Pausing one of several targets must not silently redirect work to another repository.
+  if (tasks.length !== 1) throw new HttpError(409, `Expected one manual task for ${profile} on ${product}, found ${tasks.length}`);
+  const task = tasks[0]!;
+  if (!task.enabled) throw new HttpError(409, `Manual task #${task.id} is paused`);
+  return task.id;
 }
 
 export function profileBrief(db: DatabaseSync, ref?: ProfileRef): string {
@@ -118,7 +136,7 @@ export function parseTeam(input: unknown): TeamConfig {
   });
   unique(jobs.map(j => j.jobId), "job assignment");
   const config: TeamConfig = { schemaVersion: 1, products, profiles, jobs,
-    ...(data.managerName !== undefined && { managerName: text(data.managerName, "Chief of Staff name") }),
+    ...(data.managerName !== undefined && { managerName: text(data.managerName, "Main Chat name") }),
     ...(flag(data.managerPeers, "managerPeers") && { managerPeers: true }) };
   if (Buffer.byteLength(JSON.stringify(config, null, 2)) > 1024 * 1024) throw new HttpError(413, "Team configuration exceeds 1 MiB");
   for (const link of jobs) profileRef({ config, version: 0 }, link);

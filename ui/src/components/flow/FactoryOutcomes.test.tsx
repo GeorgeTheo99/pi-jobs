@@ -116,7 +116,7 @@ test("one matching job shows all linked work, history, and both review paths wit
   expect(screen.getByText("Unavailable")).toBeTruthy();
   fireEvent.click(screen.getByText("History"));
   expect(screen.getByText("First report")).toBeTruthy();
-  click("Ask Chief of Staff");
+  click("Ask Main Chat");
   expect(ask).toHaveBeenCalledWith(expect.stringContaining("outcome #4"));
   click("Open in Pi");
   await waitFor(() => expect(preview).toHaveBeenCalledWith({ scope: "inbox", runIds: [21], jobIds: undefined }));

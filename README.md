@@ -8,7 +8,7 @@ session, [pi-shared](https://github.com/GeorgeTheo99/pi-shared)'s `jobs_*` tools
 run and inspect jobs in natural language. [Command jobs](#command-jobs) run any shell command on
 the same triggers, in place of cron or launchd jobs.
 
-[**Chief of Staff**](#chief-of-staff) is the home page: one continuing Pi session with live replies
+[**Main Chat**](#main-chat) is the home page: one shared conversation with live replies
 and clickable decisions. The [**Inbox**](#the-inbox) is still the queue, available with or
 without Pi. [**Agents**](#agent-profiles) gives each person on your team a reusable
 role, a dedicated Pi conversation and optional messaging, approval and release permissions.
@@ -253,7 +253,7 @@ read its configuration and see recent tasks. **History** shows prior tasks and P
 ## Outcomes
 
 An outcome describes a result, not an attempt. Go to **Outcomes** (`/outcomes`),
-choose **Track outcome** on an Inbox selection or unlinked run, or tell the Chief of Staff
+choose **Track outcome** on an Inbox selection or unlinked run, or tell Main Chat
 “Track whether customers receive one receipt per order, even after a retry.” A tracking
 proposal opens an editable draft. Only **Start tracking** saves it.
 
@@ -266,13 +266,13 @@ proposal opens an editable draft. Only **Start tracking** saves it.
   and invalidate stale decisions. Original links stay intact. Checks are observations,
   not proof that the command, environment or success criteria stayed the same.
 - The personal Outcomes view quotes the latest short line explicitly mentioning
-  “Outcome #N” from the last 100 Chief of Staff replies and reviews since the last
+  “Outcome #N” from the last 100 Main Chat replies and reviews since the last
   tracking decision. This is discussion, not verification or an assignment.
-- The Chief of Staff sees open outcomes in its bounded brief. The existing optional heartbeat
+- Main Chat sees open outcomes in its bounded brief. The existing optional heartbeat
   can flag changes; it cannot start work. Linked agents receive open goals and criteria
   on future turns, as do related **Open in Pi** briefings. Use non-sensitive text suitable
   for all linked jobs. Evidence notes are not added to worker prompts.
-- **Ask Chief of Staff** drafts a review request. A successful run, closed item or release
+- **Ask Main Chat** drafts a review request. A successful run, closed item or release
   does not verify an outcome. **Verify** records your evidence, **Stop** requires
   a reason, and **Reopen** keeps earlier decisions. None of these actions starts,
   approves, releases, cancels or closes work. A stale edit or decision is rejected.
@@ -324,7 +324,7 @@ to see work at a particular stage across statuses. On phones, use the work list 
 without connections. Select a job for its work, or open an agent’s instructions or flow.
 **Connections** shows which jobs referred to other jobs’ work. Read each row from the source
 job to the related job and expand the connection to see the records. Filtering by repository
-keeps the other endpoint visible. **Ask Chief of Staff** drafts a question without sending it.
+keeps the other endpoint visible. **Ask Main Chat** drafts a question without sending it.
 **Open in Pi** previews a briefing for the same selection.
 
 - **Recorded**: a watch item references an earlier failed or timed-out run
@@ -349,7 +349,7 @@ Use job IDs, a single-line label (1–80 characters), and the previous label for
 Use `expectedLabel: null` to create or `label: null` to remove. Up to 500 plans,
 one per directed pair.
 
-Ask the Chief of Staff to draft a flow for an existing job. A proposed diagram opens via
+Ask Main Chat to draft a flow for an existing job. A proposed diagram opens via
 **Review in job**. Inspect the steps and edit or cancel before saving. Older proposals
 cannot overwrite a changed job. A job's own chat can also suggest a change as a
 separate review card. Manager and Chat API credentials cannot apply flows directly.
@@ -538,11 +538,13 @@ deployment or verification didn't finish.
 
 <a id="job-manager"></a>
 
-### Chief of Staff
+<a id="chief-of-staff"></a>
 
-Open **Chief of Staff** (`/`) and ask “Which failures are related?” or “What's ready to release?”
+### Main Chat
+
+Open **Main Chat** (`/`) and ask “Which failures are related?” or “What's ready to release?”
 The same conversation follows you across devices. On wide screens, **Work** links
-to waiting items, open outcomes and recent work in progress. **Ask Chief of Staff** in Factory or
+to waiting items, open outcomes and recent work in progress. **Ask Main Chat** in Factory or
 Outcomes adds a question to your draft without sending it or answering any pending confirmation.
 Main Chat on the home page accepts a new request even while another is waiting for
 approval. **Send** starts a separate assignment. Use the controls on a specific
@@ -584,7 +586,7 @@ a server share the conversation and can answer its questions. It needs a Pi laun
 `--mode rpc`, `--session-id`, `agent_settled` and extension UI dialogs. The agent picker starts
 with the Pi-compatible default in Settings (otherwise Pi). It changes the launcher for this
 session without changing job defaults. Existing Inbox chats and **Open in Pi** handoffs are
-separate. No tmux window is needed. Change the name in **Agents → Chief of Staff → Edit**.
+separate. No tmux window is needed. Change the name in **Agents → Main Chat settings**.
 The home conversation and its history stay the same. The stable peer key is `@manager`.
 
 Significant results post to Main Chat even with the browser closed. A scheduled check that
@@ -599,14 +601,14 @@ keeping Pi running. Review the exact brief and branch policy before acting. Chan
 invalidates the draft. Only one answer can start work. Other actions, including releases,
 retain their existing checks; a restart never replays a live tool dialog.
 On smaller screens, switch between **Conversation** and **Agent messages**. **Reply** opens
-the sender’s conversation. **Ask Chief of Staff** attaches just that message to your draft.
+the sender’s conversation. **Ask Main Chat** attaches just that message to your draft.
 By default nothing is shared until you send it. A pending tool question can only be answered
 in its own chat.
 
 **Follow up with agents** is an optional setting under **Autonomous**, off for each agent
 by default. Both sides must allow team messages and the agent must also allow owner messages.
 Select the agents whose new report excerpts, notifications and unanswered questions you want
-the Chief of Staff to review. It doesn't send your messages, another agent’s reports, tool
+Main Chat to review. It doesn't send your messages, another agent’s reports, tool
 dialogs or the general Inbox into these reviews. Turning it on starts with new messages,
 not the chat history. Role or permission changes invalidate the grant.
 
@@ -619,7 +621,7 @@ brief and are flagged after a day. Replies are not proof of completion and canno
 work or releases. Pausing autonomous work pauses follow-up. Unchecking an agent stops tracking
 it without unsending a message.
 
-The Chief of Staff badge includes agent messages and flags outstanding questions. Read state
+The Main Chat badge includes agent messages and flags outstanding questions. Read state
 for agent messages is shared across your devices: mark messages read in the feed, or view
 them directly in their conversation. Existing history starts read on upgrade. The feed doesn't
 include your outgoing messages, approvals or private peer mail. **Inbox** is still the work queue.
@@ -646,15 +648,15 @@ Start work and recover failures**. This covers existing and new items on enabled
 It can use additional model calls without a daily quota. Pausing the heartbeat also turns
 autonomy off. Stop already running work from its run page.
 
-- The Chief of Staff requests missing proposals and investigates failures. For a concrete
+- Main Chat requests missing proposals and investigates failures. For a concrete
   ready plan, a separate tool-free Pi turn reviews that item. The server rechecks the job,
   discussion and grant before starting implementation or recovery. No decision from a
   general Inbox review, peer message or chat can be used here.
-- When a plan needs your judgement, the Chief of Staff asks a question in the conversation.
+- When a plan needs your judgement, Main Chat asks a question in the conversation.
   Pick a direction to draft a reply, edit it and send it, or write your own. These shortcuts
   do not approve a plan, answer a confirmation or start work.
 - The normal queue, worktree, setup, check, retry and branch push settings apply. **Only you
-  can release items started by the Chief of Staff** by default, even when automatic release is on.
+  can release items started by Main Chat** by default, even when automatic release is on.
   The only exception is a separately configured [local fix deployment](#local-fix-deployments).
   The home conversation records starts, holds and results. Repeated failures without
   progress stop recovery. Commands, release attempts, batches, handoffs, linked findings
@@ -682,11 +684,11 @@ grants the coding agent or chat permission to deploy. It requires autonomous wor
 server operator's explicit allowlist. Turn off autonomous work or remove the file to
 stop further automatic pushes. Neither undoes an already started push.
 
-Only new, first-attempt, Chief of Staff implementations with a structured `fixed` verdict
+Only new, first-attempt, Main Chat implementations with a structured `fixed` verdict
 and a first-pass check qualify. The server limits the patch to one commit, 80 changed lines,
 16 KB, at most two existing UI files (CSS or static TSX text/attributes) and accompanying
 product notes. Sensitive changes, recoveries, features and uncertain reviews wait for you.
-The selected Chief of Staff launcher must match the configured reviewer. An extra, isolated
+The selected Main Chat launcher must match the configured reviewer. An extra, isolated
 tool-free turn sends the problem excerpt and bounded patch to that model for an independent
 review. Only an explicit match to the checked SHA passes. This is an additional screen, not
 a security sandbox. Use trusted jobs, launchers, operators and local deployment hooks only.
@@ -975,7 +977,23 @@ curl -fsS -H "Title: $PI_JOBS_TITLE" -H "Click: $PI_JOBS_URL" -d "$PI_JOBS_MESSA
 **Send a test notification** in Settings (`POST /api/settings/notify-test`) tries the saved command.
 A failing command is logged; it never holds up a run.
 
+## Projects and tasks
+
+**Projects** groups tasks by project or existing repository. Only explicit project
+memberships share briefs. Grouping pre-existing repository tasks doesn't change
+permissions or create another copy of a job. **Tasks** is the existing jobs library:
+manual, scheduled, watched and webhook tasks keep their IDs, settings and history.
+
+One specialist can have many execution targets. Main Chat can propose a task by
+specialist and project. The server resolves the exact target, rejects ambiguity
+or a paused task and presents the repository and instructions before starting.
+Each target retains its own checks, worktree, branch and release rules.
+
 ## Agent profiles
+
+Main Chat is the conversation, not a specialist. A Chief of Staff is an ordinary,
+optional agent like any other. Names confer no authority. The coordinator's peer
+address remains `@manager`; its existing permissions never transfer to a profile.
 
 Open **Agents → Add agent**. Give the agent a stable key, responsibilities and a Pi launcher.
 Choose **Messages**, review and save. Select an agent’s name to open its conversation, or
@@ -1022,17 +1040,17 @@ get no new access on upgrade. The form suggests **Me only** for a new profile.
   Turning off owner messages stops an active turn, not its jobs, and keeps history for later.
   This is in-app messaging, not a new external notification service. **Open in Pi**
   stays available for owner-initiated terminal topics regardless of messaging settings.
-- Both agents must allow peer messages. For the Chief of Staff, use **Edit** in Agents.
+- Both agents must allow peer messages. For Main Chat, use **Main Chat settings** in Agents.
   Messages wait in the recipient's mailbox and the next eligible turn sees an unread count.
   A peer message never starts a job, answers a dialog, or transfers permission. The optional
-  Chief of Staff follow-up review runs on the regular check-in clock.
+  Main Chat follow-up review runs on the regular check-in clock.
   If either side opts out, their messages are unavailable until both opt back in.
   Old notifications and mail are not fed to a replacement role or launcher.
 - **Approve runs** and **Release changes** are independent. Both default off. An agent
   with a grant can act without asking you on **assigned jobs only**. Its web channel
   covers its assignments; a Pi topic or job is limited to assignments in that exact
   project (including no project). No named role, including “CEO”, is required to approve.
-  The Chief of Staff’s [autonomous work](#chief-of-staff) setting is independent.
+  Main Chat’s [autonomous work](#main-chat) setting is independent.
 - **Approve runs** allows a pending run to start. An unresolved choice, an active handoff,
   a batch or a linked finding still needs owner review. An agent approval alone cannot
   auto-release the result: the agent also needs release permission and the job must
@@ -1106,7 +1124,7 @@ server or the relevant settings change. The API is `GET /api/team`, `POST /api/t
 `{config, base?, revision?}` (omit `revision` to preview; `base` is the GET revision), and
 `POST /api/team/open` with `{profile, topic, product?}`. `GET /api/channels` lists your enabled
 agent conversations. Each `/api/channels/<key>` supports the same history, stream, messages, answer
-and cancel routes as the Chief of Staff, without its settings. Personal tokens can use
+and cancel routes as Main Chat, without its settings. Personal tokens can use
 `GET /api/manager/mail` (optional `before` cursor and `limit`), `POST /api/manager/mail/read`
 with `messages: [{ key, id }]`, or include a single `from: { key, id }` in a new
 `POST /api/manager/messages` turn to discuss an incoming message. The `/api/agent` endpoints require a
