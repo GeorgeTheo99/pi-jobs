@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.61.0",
+  "version": "0.62.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Main Chat accepts independent requests while other work runs or awaits a decision. Follow up on saved assignments from any device without steering another session."
+    "releaseNotes": "Main Chat reports meaningful results, keeps private mail separate and supports saved, single-use approvals for agent tasks and follow-ups."
   },
   "private": true,
   "license": "Apache-2.0",

@@ -13,6 +13,7 @@ import { registry } from "./team.ts";
 import { candidate, decisionPrompt, readDecision, type Plan } from "./manager-work.ts";
 import { applyMail, contacts, currentGrant, followStatus, grantFollowUp, nextMail, type FollowGrant, type MailReview } from "./manager-follow-up.ts";
 import { managerPrompt } from "./manager-prompt.ts";
+import { syncReports } from "./manager-reports.ts";
 import { Assignments } from "./assignments.ts";
 import { ManagerTurn } from "./manager-rpc.ts";
 import type { ManagerAnswer, ManagerHistory, ManagerMessage, ManagerState } from "./manager-types.ts";
@@ -371,7 +372,18 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
 
   /** Called from the server, including when all browsers are closed. No process or model for a quiet tick.
    * Compare with the last successful review, not the last poll, so a failure never swallows a change. */
+  reportChanges() {
+    if (this.#closing) return;
+    const { grants, heartbeat, autonomous } = this.#saved;
+    if (syncReports(this.#store, this.#now(), heartbeat && autonomous ? grants ?? [] : [], entry => {
+      const link = entry.runId && this.#store.db.prepare("SELECT id FROM manager_assignments WHERE run_id=?").get(entry.runId);
+      this.#store.db.prepare("INSERT INTO manager_messages(assignment_id,role,text,at) VALUES(?,'review',?,?)")
+        .run(link ? Number(link.id) : null, entry.text, this.#now());
+    })) this.emit("change");
+  }
+
   async check() {
+    this.reportChanges();
     const state = this.#saved;
     // The private, tool-free review can run even if the owner left an interactive question
     // open overnight. It never writes the interactive transcript or supplies dialog responses.

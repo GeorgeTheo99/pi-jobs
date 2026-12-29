@@ -670,6 +670,8 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ["handoffs", "profile_snapshot", "TEXT"],
   ["manager_messages", "suggestions", "TEXT"],
   ["manager_messages", "assignment_id", "INTEGER"],
+  ["manager_assignments", "decision", "TEXT"],
+  ["manager_assignments", "run_id", "INTEGER"],
   ["agent_messages", "owner_read", "INTEGER NOT NULL DEFAULT 0"],
 ];
 

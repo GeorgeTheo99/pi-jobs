@@ -33,7 +33,15 @@ export interface ManagerLive {
   question: ManagerQuestion | null;
 }
 
+export interface WorkDecision {
+  jobId: number; jobName: string; repo: string; agent: string;
+  instructions: string; push: boolean; runId?: number; head?: string | null;
+  revision: string;
+}
+
 export interface ManagerAssignment {
+  decision?: WorkDecision;
+  runId?: number;
   id: number;
   title: string;
   status: "queued" | "running" | "waiting" | "interrupted" | "failed" | "completed" | "stopped";

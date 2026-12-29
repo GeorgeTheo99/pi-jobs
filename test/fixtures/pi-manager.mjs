@@ -91,6 +91,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       emit({ type: "message_end", message: { role: "assistant", stopReason: "error", errorMessage: "sensitive provider error" } });
       emit({ type: "agent_settled" }); continue;
     }
+    if (message.endsWith("[request]")) {
+      done("Ready for review.\n\n```pi-jobs-request\n" + JSON.stringify({ jobId: 1, instructions: "Inspect rounding" }) + "\n```");
+      continue;
+    }
     if (message.includes("[wait]")) {
       emit({ type: "tool_execution_end", toolName: "update_steps", result: { details: { state: { steps: [
         { title: "Earlier", status: "done" }, { title: "Verify delivery", status: "in_progress", note: "private" },

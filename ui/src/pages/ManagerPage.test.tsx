@@ -143,7 +143,7 @@ test.each([[true, false], [false, false], [false, true]])("share exactly one age
   await act(async () => frame({ name: "Avery", assignments: assignments ? [] : undefined,
     messages: [{ id: 1, at: 1, role: "review", text: "I checked the order." }] }));
   expect(screen.queryByText("Inbox review")).toBeNull();
-  if (!wide) fireEvent.click(screen.getByRole("button", { name: /Agent messages/ }));
+  fireEvent.click(screen.getByRole("button", { name: /Agent messages/ }));
   expect(await screen.findByText("Two links fixed")).toBeTruthy();
   expect(screen.getByText("New headline ready")).toBeTruthy();
   expect(screen.getByRole("link", { name: /Keep this headline/ }).getAttribute("href")).toBe("/channels/editor");
@@ -162,6 +162,20 @@ test.each([[true, false], [false, false], [false, true]])("share exactly one age
   } else expect(api.discussMail).toHaveBeenCalledWith("What would you change?", { key: "review", id: 1 });
   expect(api.tellManager).not.toHaveBeenCalled();
   expect(api.answerManager).not.toHaveBeenCalled();
+});
+
+test("a persistent work decision does not take over the composer or require a live turn", async () => {
+  const decide = vi.spyOn(api, "decideAssignment").mockResolvedValue({ ok: true });
+  render(<ManagerPage />);
+  await act(async () => frame({ assignments: [{ id: 19, createdAt: 1, updatedAt: 2, status: "completed", title: "Check payments",
+    decision: { jobName: "Payments", jobId: 4, push: true, runId: 31, repo: "/shop", agent: "pi", revision: "exact", instructions: "Check rounding" },
+  }] }));
+  expect(screen.getByText("May push the working branch. No automatic release.")).toBeTruthy();
+  expect(screen.getByText("Check rounding")).toBeTruthy();
+  expect(screen.getByRole("textbox")).toBeTruthy();
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Start follow-up" })));
+  expect(decide).toHaveBeenCalledWith(19, "exact", true);
+  expect(api.tellManager).not.toHaveBeenCalled();
 });
 
 test("an updated home name keeps the draft, messages and launcher in the same conversation", async () => {

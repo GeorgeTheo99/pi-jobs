@@ -40,6 +40,10 @@ export function ManagerBrief({ inbox }: { inbox: InboxContext }) {
   const goals = outcomes.data?.filter(o => o.status === "open");
   const error = inbox.work?.error ?? inbox.error ?? jobs.error;
   return <aside aria-label="Work summary" className="min-h-0 space-y-6 overflow-y-auto pt-2 pr-1">
+    {!error && !!active?.length && <section className="border-b border-steel/40 pb-3">
+      <Heading to="/factory?stage=In+progress">Running now</Heading>
+      {active.slice(0, 4).map(entry => <Entry key={entry.runId} entry={entry} name={byId.get(entry.jobId)?.name} />)}
+    </section>}
     <section>
       <Heading to="/inbox">Needs your attention</Heading>
       {error ? <ErrorNote error={error} /> : !waiting ? <Skeleton rows={2} /> : !waiting.length
@@ -67,9 +71,5 @@ export function ManagerBrief({ inbox }: { inbox: InboxContext }) {
           {goals.length > 4 && <Link className="brief-more" to="/outcomes">View all {goals.length} open outcomes</Link>}
         </>}
     </section>
-    {!error && !!active?.length && <section className="border-t border-steel/40 pt-3">
-      <Heading to="/factory?stage=In+progress">In progress</Heading>
-      {active.slice(0, 3).map(entry => <Entry key={entry.runId} entry={entry} name={byId.get(entry.jobId)?.name} />)}
-    </section>}
   </aside>;
 }

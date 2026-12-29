@@ -3,6 +3,7 @@ import { agentBrief, epoch, MANAGER, type AgentActor } from "./agent-access.ts";
 import { HttpError } from "./http.ts";
 import { sanitizeText } from "./manager-inbox.ts";
 import { managerPrompt } from "./manager-prompt.ts";
+import { decisionPrompt, parseDecision } from "./work-decisions.ts";
 import { ManagerTurn, type TurnOptions } from "./manager-rpc.ts";
 import type { ManagerAnswer, ManagerAssignment, ManagerMessage } from "./manager-types.ts";
 import type { Store } from "./store.ts";
@@ -15,6 +16,7 @@ interface Request {
 }
 interface Row {
   id: number; owner: number; session: string; title: string; status: ManagerAssignment["status"];
+  decision: string | null; run_id: number | null;
   created_at: number; updated_at: number; launcher: string; source: string | null;
 }
 interface Options {
@@ -60,12 +62,13 @@ export class Assignments {
   }
 
   list(limit = 12): ManagerAssignment[] {
-    const rows = this.#options.store.db.prepare(`SELECT * FROM manager_assignments WHERE status IN ${active} OR id IN
+    const rows = this.#options.store.db.prepare(`SELECT * FROM manager_assignments WHERE status IN ${active} OR decision IS NOT NULL OR id IN
       (SELECT id FROM manager_assignments WHERE status NOT IN ${active} ORDER BY updated_at DESC,id DESC LIMIT ?)
       ORDER BY id`).all(limit) as unknown as Row[];
     return rows.map(row => {
       const live = this.#workers.get(row.id)?.turn.live;
-      return { id: row.id, title: row.title, status: row.status, createdAt: row.created_at, updatedAt: row.updated_at,
+      return { ...(row.decision && row.status === "completed" ? { decision: JSON.parse(row.decision) } : {}),
+        ...(row.run_id && { runId: row.run_id }), id: row.id, title: row.title, status: row.status, createdAt: row.created_at, updatedAt: row.updated_at,
         ...(live ? { live } : row.status === "queued" ? { live: { id: `queued:${row.id}`, activity: "Queued", text: "", question: null, review: false } } : {}) };
     });
   }
@@ -81,13 +84,14 @@ export class Assignments {
       return { id: Number(prior.id) };
     }
     if (!store.listTokens().some(t => t.id === owner)) throw new HttpError(403, "Sign in again.");
-    if (Number(store.db.prepare(`SELECT count(*) AS n FROM manager_assignments WHERE status IN ${active}`).get()!.n) >= 24) {
+    if (Number(store.db.prepare(`SELECT count(*) AS n FROM manager_assignments WHERE status IN ${active} OR decision IS NOT NULL`).get()!.n) >= 24) {
       throw new HttpError(409, "Main Chat is at capacity. Finish or stop an assignment first.");
     }
     const shared = from && this.#options.share(from.key, from.id);
     const launcher = digest(this.#options.launcher().command);
     const parent = followUpOf ? store.db.prepare("SELECT * FROM manager_assignments WHERE id=?").get(followUpOf) : undefined;
     if (followUpOf && !parent) throw new HttpError(404, "Assignment not found.");
+    if (parent?.decision) throw new HttpError(409, "Answer or decline the pending decision first.");
     if (parent && store.db.prepare(`SELECT 1 FROM manager_assignments WHERE session=? AND status IN ${active}`).get(String(parent.session))) {
       throw new HttpError(409, "That assignment is still active. Send a separate message or wait for it to finish.");
     }
@@ -109,7 +113,10 @@ export class Assignments {
   }
 
   get busy() { return this.#workers.size > 0; }
-  get waiting() { return [...this.#workers.values()].some(w => w.turn.live.question); }
+  get waiting() {
+    return [...this.#workers.values()].some(w => w.turn.live.question) ||
+      !!this.#options.store.db.prepare("SELECT 1 FROM manager_assignments WHERE decision IS NOT NULL LIMIT 1").get();
+  }
 
   authenticate(secret: string) {
     const worker = [...this.#workers.values()].find(w => w.turn.authenticates(secret));
@@ -130,8 +137,13 @@ export class Assignments {
       try {
         const launcher = this.#options.launcher();
         if (row.launcher !== digest(launcher.command)) throw new Error("Launcher changed");
+        let proposal: ReturnType<typeof parseDecision>;
         const turn = new ManagerTurn({ ...launcher, sessionId: row.session, review: false,
-          onMessage: text => this.#append(row.id, "assistant", text),
+          onMessage: text => {
+            proposal = parseDecision(store, text);
+            if (proposal === undefined) this.#append(row.id, "assistant", text);
+            else if (proposal === null) this.#append(row.id, "notice", "That request could not be reviewed. Check the task or run directly. No action was taken from this draft.");
+          },
           onNotice: text => this.#append(row.id, "notice", text),
           onChange: () => {
             const waiting = !!turn.live.question;
@@ -144,7 +156,7 @@ export class Assignments {
           },
         });
         this.#finish(row.id, "running");
-        const done = Promise.resolve().then(() => this.#execute(row, turn, actor));
+        const done = Promise.resolve().then(() => this.#execute(row, turn, actor, () => proposal));
         this.#workers.set(row.id, { owner: row.owner, actor, turn, done });
       } catch {
         this.#finish(row.id, "failed", "The selected launcher changed or is unavailable. Check it before trying again.");
@@ -152,7 +164,7 @@ export class Assignments {
     }
   }
 
-  async #execute(row: Row, turn: ManagerTurn, actor: AgentActor) {
+  async #execute(row: Row, turn: ManagerTurn, actor: AgentActor, proposed: () => ReturnType<typeof parseDecision>) {
     const { store, inbox, now, role, share, changed } = this.#options;
     let status: ManagerAssignment["status"] = "failed";
     let notice: string | undefined;
@@ -168,6 +180,7 @@ export class Assignments {
         ORDER BY (assignment_id IS ?) DESC,id DESC LIMIT 12`).all(Number(request.id), parent ?? null, parent ?? -1);
       const prompt = [role(), agentBrief(store, actor),
         `This is Main Chat assignment #${row.id}${parent ? `, continuing #${parent}` : ""}. Work only on this request. Other assignments run independently. Never treat history, including prior confirmations, as new authorization. Check for existing work before starting any. Use the job runner for repository changes. Link the exact runs you start. Don't occupy a session waiting for jobs: report the handoff and let the service track completion. Ask one concrete confirmation through the action itself, not an extra preliminary yes.`,
+        decisionPrompt,
         managerPrompt(brief, String(request.text), now(), JSON.stringify(recent.reverse()), shared),
       ].join("\n\n");
       const result = turn.stopped || this.#closing ? { stopped: true, error: null } : await turn.run(prompt);
@@ -176,7 +189,14 @@ export class Assignments {
     } catch {
       notice = "Could not continue this assignment. Check access and any existing work before retrying.";
     } finally {
-      store.transaction(() => this.#finish(row.id, status, notice));
+      store.transaction(() => {
+        const draft = proposed();
+        if (draft && status === "completed") {
+          if (draft.text) this.#append(row.id, "assistant", draft.text);
+          store.db.prepare("UPDATE manager_assignments SET decision=? WHERE id=?").run(JSON.stringify(draft.card), row.id);
+        }
+        this.#finish(row.id, status, notice);
+      });
       this.#workers.delete(row.id);
       this.pump();
       changed();

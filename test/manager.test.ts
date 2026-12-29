@@ -371,6 +371,36 @@ async function serverFixture(t: TestContext) {
   return { ...ctx, base, request, token, chats };
 }
 
+test("a durable owner decision survives restart, refuses changed tasks and can only launch once", async t => {
+  const { manager, options, store, request, jobInput, runner } = await serverFixture(t);
+  const job = store.createJob(jobInput(), null);
+  const draft = async (requestId: string) => {
+    await request("/assignments", { requestId, message: "[request]" });
+    await until(manager);
+    return manager.assignments.list().at(-1)!.decision!;
+  };
+  const first = await draft("first-approval");
+  assert.equal(first.instructions, "Inspect rounding");
+  assert.equal(databaseBusy(options.stateDir), false);
+  assert.equal(manager.attention().waiting, true);
+  const another = new JobManager(options);
+  assert.deepEqual(another.assignments.list()[0]?.decision, first);
+  await another.shutdown();
+  assert.ok(!manager.history().messages.at(-1)?.text.includes("pi-jobs-request"));
+  store.updateJob(job.id, jobInput({ pushBranch: true }), null);
+  const decide = (id: number, revision: string, accept = true) => request(`/assignments/${id}/decision`, { revision, accept });
+  assert.equal((await decide(1, first.revision)).status, 409);
+  assert.equal((await decide(1, first.revision, false)).status, 200);
+  assert.equal(store.listRuns().length, 0);
+  const current = await draft("second-approval");
+  assert.equal(current.push, true);
+  runner.pump = () => {};
+  assert.equal((await decide(2, current.revision)).status, 200);
+  assert.equal((await decide(2, current.revision)).status, 409);
+  assert.equal(store.listRuns().length, 1);
+  assert.equal(manager.assignments.list().at(-1)?.runId, store.listRuns()[0]!.id);
+});
+
 test("Main Chat accepts independent owner messages during decisions without steering, replay or credential sharing", async t => {
   const { manager, request, store, base, calls, options } = await serverFixture(t);
   const start = (message: string, requestId: string, extra = {}) => request("/assignments", { message, requestId, ...extra });

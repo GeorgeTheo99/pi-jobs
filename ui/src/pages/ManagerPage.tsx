@@ -170,7 +170,7 @@ function LiveActivity({ live }: { live: ManagerLive }) {
 function AssignmentIndex({ assignments }: { assignments: ManagerAssignment[] }) {
   const [open, setOpen] = useState(false);
   const active = assignments.filter(activeAssignment);
-  const questions = active.filter(a => a.live?.question).length;
+  const questions = assignments.filter(a => a.live?.question || a.decision).length;
   const recent = assignments.filter(a => !activeAssignment(a)).sort((a, b) => b.updatedAt - a.updatedAt);
   return <div className="shrink-0 border-b border-steel/40 text-sm text-fog">
     <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
@@ -189,7 +189,7 @@ function AssignmentIndex({ assignments }: { assignments: ManagerAssignment[] }) 
           thread?.scrollIntoView?.({ block: "start" });
         }}>
         <span className="line-clamp-2 text-bone underline decoration-steel underline-offset-4 wrap-anywhere">{a.title}</span>
-        <span className={`shrink-0 first-letter:uppercase ${a.live?.question ? "text-amber" : ""}`}>{a.live?.question ? "Needs reply" : a.status}</span>
+        <span className={`shrink-0 first-letter:uppercase ${a.live?.question || a.decision ? "text-amber" : ""}`}>{a.live?.question || a.decision ? "Needs reply" : a.status}</span>
       </a>)}
     </nav>}
   </div>;
@@ -198,14 +198,14 @@ function AssignmentIndex({ assignments }: { assignments: ManagerAssignment[] }) 
 function AssignmentActions({ assignment, messages, offline }: {
   assignment: ManagerAssignment; messages: ManagerMessage[]; offline: boolean;
 }) {
-  const { live, status } = assignment;
+  const { live, status, decision } = assignment;
   const question = live?.question;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error | null>(null);
   const [draft, setDraft] = useState("");
   const assign = useAssignmentSender();
   const disabled = busy || offline;
-  const text = live?.text.split(/```pi-jobs-(?:flow|outcome)/)[0].trim();
+  const text = live?.text.split(/```pi-jobs-(?:flow|outcome|request)/)[0].trim();
   const showText = text && text !== question?.title && text !== question?.message &&
     text !== `${question?.title}\n\n${question?.message}` && !messages.some(m => m.text.trim() === text);
   async function perform(action: () => Promise<unknown>) {
@@ -220,8 +220,21 @@ function AssignmentActions({ assignment, messages, offline }: {
     {showText && <div aria-live="off"><Markdown text={text} className="max-w-[72ch]" /></div>}
     {live && question && <Question assignmentId={assignment.id} question={question} busy={disabled}
       onAnswer={answer => void perform(() => api.answerManager(live.id, question.id, answer))} />}
-    <div className="flex flex-wrap items-baseline gap-x-3 text-fog">
-      {live && !question ? <LiveActivity live={live} /> : <span className="first-letter:uppercase">{status}</span>}
+    {decision ? <section aria-label="Review assignment" className="max-w-prose space-y-3 border-y border-steel/45 py-4">
+      <h3 className="font-semibold">{decision.runId ? "Start a follow-up" : "Start work"} on <Link className="text-amber underline" to={`/jobs/${decision.jobId}`}>{decision.jobName}</Link>?</h3>
+      {decision.runId && <Link className="text-amber underline" to={`/runs/${decision.runId}`}>Run #{decision.runId}</Link>}
+      <p>{decision.push ? "May push the working branch." : "The branch stays local."} No automatic release.</p>
+      <p className="whitespace-pre-wrap wrap-anywhere">{decision.instructions}</p>
+      <details className="text-fog"><summary className="cursor-pointer">Execution details</summary>
+        <p className="wrap-anywhere">{decision.repo} · {decision.agent}{decision.head && ` · ${decision.head}`}</p>
+      </details>
+      <div className="flex flex-wrap gap-2">
+        <button className="btn btn-primary" disabled={disabled} onClick={() => void perform(() => api.decideAssignment(assignment.id, decision.revision, true))}>
+          {decision.runId ? "Start follow-up" : "Start work"}</button>
+        <button className="btn btn-ghost" disabled={disabled} onClick={() => void perform(() => api.decideAssignment(assignment.id, decision.revision, false))}>Decline</button>
+      </div>
+    </section> : <div className="flex flex-wrap items-baseline gap-x-3 text-fog">
+      {live && !question ? <LiveActivity live={live} /> : assignment.runId ? <Link className="text-amber underline" to={`/runs/${assignment.runId}`}>Run #{assignment.runId}</Link> : <span className="first-letter:uppercase">{status}</span>}
       {live && <button type="button" className="btn btn-ghost" disabled={disabled}
         onClick={() => void perform(() => api.stopManager(live.id))}>
         <Square aria-hidden className="size-3 fill-current" /> Stop
@@ -242,7 +255,7 @@ function AssignmentActions({ assignment, messages, offline }: {
           <button className="btn btn-pi" disabled={disabled || !draft.trim()}>Send follow-up</button>
         </form>
       </details>}
-    </div>
+    </div>}
     <ErrorNote error={error} />
   </div>;
 }
@@ -263,8 +276,8 @@ function Conversation({ profileKey }: { profileKey?: string }) {
   const channels = inbox?.channels ?? [];
   const view = params.get("view");
   const team = !profileKey && (!!channels.length || view === "messages");
-  const showMail = team && (view === "messages" || showWork && view !== "work");
-  const hideChat = showMail && !showWork;
+  const showMail = team && view === "messages";
+  const hideChat = showMail;
   const [quote, setQuote] = useState<AgentMail | null>(null);
   const { client, data, offline, unavailable, checkAccess, loadEarlier } = useManager(profileKey, !hideChat);
   const profile = profileKey ? data?.channel?.name ?? profileKey : undefined;
@@ -408,17 +421,16 @@ function Conversation({ profileKey }: { profileKey?: string }) {
   const waiting = channels.filter(c => c.waiting);
   const tab = "min-h-11 cursor-pointer border-b-2 border-transparent px-1 text-sm font-medium text-fog hover:text-bone aria-pressed:border-amber aria-pressed:text-bone";
   const switcher = team && <nav aria-label="Communication" className={`flex shrink-0 items-center gap-5 border-b border-steel/40 ${showWork ? "pb-3" : ""}`}>
-    {!showWork && <button className={tab} aria-pressed={!showMail} onClick={() => setParams({})}>Conversation{(question || assignments?.some(a => a.live?.question)) && " •"}</button>}
+    <button className={tab} aria-pressed={!showMail} onClick={() => setParams({})}>Conversation{(question || assignments?.some(a => a.live?.question || a.decision)) && " •"}</button>
     <button className={tab} aria-pressed={showMail} onClick={() => setParams({ view: "messages" })}>
       Agent messages{" "}{(unread > 0 || waiting.length > 0) && <span className="ml-2 font-semibold text-amber">
         {waiting.length ? "!" : unread}<span className="sr-only">{waiting.length ? " Needs an answer" : " unread"}</span>
       </span>}
     </button>
-    {showWork && <button className={tab} aria-pressed={!showMail} onClick={() => setParams({ view: "work" })}>Work</button>}
   </nav>;
   const feed = showMail && <AgentMessages channels={channels} manager={name} blocked={!!question || busy} discuss={m => {
     setQuote(m);
-    if (!showWork) setParams({});
+    setParams({});
   }} />;
   const confirmation = question?.method === "confirm" ? typedConfirmation(text) : null;
 
@@ -434,7 +446,7 @@ function Conversation({ profileKey }: { profileKey?: string }) {
         {offline && <p role="alert" className="text-sm text-coral">Disconnected. Reconnecting…</p>}
       </header> : <ManagerHeader data={data} busy={busy} offline={offline} />}
       {!profile && <ErrorNote error={inbox?.channelError ?? null} />}
-      {!showWork && switcher}
+      {switcher}
       {!showMail && !!waiting.length && <Link to="/?view=messages" className="flex min-h-11 items-center text-sm text-amber wrap-anywhere">
         {waiting.length === 1 ? `${waiting[0].name} needs an answer` : `${waiting.length} agents need an answer`} →
       </Link>}
@@ -532,8 +544,7 @@ function Conversation({ profileKey }: { profileKey?: string }) {
       </div>
       </div>
       {showWork && <div className="flex min-h-0 min-w-0 flex-col border-l border-steel/40 pl-6">
-        {switcher}
-        {feed || <ManagerBrief inbox={inbox} />}
+        <ManagerBrief inbox={inbox} />
       </div>}
     </div>
   );

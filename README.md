@@ -587,8 +587,17 @@ session without changing job defaults. Existing Inbox chats and **Open in Pi** h
 separate. No tmux window is needed. Change the name in **Agents → Chief of Staff → Edit**.
 The home conversation and its history stay the same. The stable peer key is `@manager`.
 
-**Agent messages** on the Chief of Staff page brings incoming messages, reports and waiting
-questions together. On wide screens, read them beside your conversation or switch to **Work**.
+Significant results post to Main Chat even with the browser closed. A scheduled check that
+passes routinely stays quiet. Authorized reports use the existing per-agent follow-up grants;
+private conversations and unshared reports don't become general chat context. Delivery does
+not mark messages read. **Agent messages** still opens the original feed when needed.
+On wide screens, **Running now** links to active work beside the conversation.
+
+For a new manual agent task or implementation follow-up with no automatic release, Main Chat
+can offer a saved **Start work** or **Start follow-up** decision. It survives an update without
+keeping Pi running. Review the exact brief and branch policy before acting. Changed work
+invalidates the draft. Only one answer can start work. Other actions, including releases,
+retain their existing checks; a restart never replays a live tool dialog.
 On smaller screens, switch between **Conversation** and **Agent messages**. **Reply** opens
 the sender’s conversation. **Ask Chief of Staff** attaches just that message to your draft.
 By default nothing is shared until you send it. A pending tool question can only be answered

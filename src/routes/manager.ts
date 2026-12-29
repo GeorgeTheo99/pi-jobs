@@ -2,6 +2,7 @@ import type { ServerResponse } from "node:http";
 import type { Channel } from "../channels.ts";
 import { HttpError, intParam, readJson } from "../http.ts";
 import { MANAGER_PAGE, type JobManager } from "../manager.ts";
+import { resolveWork } from "../work-decisions.ts";
 import type { ManagerAnswer } from "../manager-types.ts";
 import { agentError, MAX_INSTRUCTIONS } from "../validate.ts";
 import type { AppContext, Route } from "./context.ts";
@@ -106,6 +107,14 @@ export function managerRoutes(ctx: AppContext, manager: JobManager): Route[] {
       const before = intParam(url, "before");
       if (before !== undefined && (!Number.isSafeInteger(before) || before <= 0)) throw new HttpError(400, "Invalid message ID.");
       return { ...session.state(), ...session.history(before) };
+    }],
+    ["POST", /^\/api\/manager\/assignments\/(\d+)\/decision$/, async (req, [id]) => {
+      const body = await readJson(req);
+      if (Object.keys(body).some(k => !["accept", "revision"].includes(k))) throw new HttpError(400, "Answer one decision.");
+      const owner = ctx.sessions.get(req)!;
+      if (!ctx.store.listTokens().some(t => t.id === owner.id)) throw new HttpError(403, "Sign in again.");
+      try { return resolveWork(ctx.store, ctx.runner, Number(id), body.revision, body.accept, owner.name); }
+      finally { manager.emit("change"); }
     }],
     ["GET", /^\/api\/manager\/assignments$/, async () => manager.assignments.list(200)],
     ["POST", /^\/api\/manager\/assignments$/, async req => {
