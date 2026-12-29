@@ -1,16 +1,38 @@
-import { CalendarClock, Folders, Inbox, ListChecks, Settings, Users } from "lucide-react";
+import { CalendarClock, Inbox, Settings, Users } from "lucide-react";
 
 export const workspace = [
-  { to: "/work", label: "Work", icon: ListChecks },
   { to: "/inbox", label: "Inbox", icon: Inbox },
-  { to: "/projects", label: "Projects", icon: Folders },
-  { to: "/jobs", label: "Tasks", icon: CalendarClock },
+  { to: "/jobs", label: "Jobs", icon: CalendarClock },
   { to: "/team", label: "Agents", icon: Users },
 ];
+
 export const settings = { to: "/settings", label: "Settings", icon: Settings };
-export const workPages = [
+
+export type SubPage = { to: string; label: string; match?: string };
+
+export const inboxPages: SubPage[] = [
+  { to: "/inbox", label: "Needs you" },
+  { to: "/work", label: "Work" },
   { to: "/outcomes", label: "Outcomes" },
-  { to: "/runs", label: "History" },
+  { to: "/runs", label: "Runs" },
   { to: "/sessions", label: "Sessions" },
+];
+
+export const jobPages: SubPage[] = [
+  { to: "/jobs", label: "All jobs" },
+  { to: "/factory?stage=Connections", match: "/factory", label: "Connections" },
+];
+
+export const teamPages: SubPage[] = [
+  { to: "/team", label: "Agents" },
+  { to: "/projects", label: "Projects" },
+];
+
+export const quickPages = [
+  { to: "/work", label: "Work" },
+  { to: "/outcomes", label: "Outcomes" },
+  { to: "/runs", label: "Runs" },
+  { to: "/sessions", label: "Sessions" },
+  { to: "/projects", label: "Projects" },
   { to: "/factory", label: "Factory" },
 ];

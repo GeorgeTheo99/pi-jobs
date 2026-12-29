@@ -1,4 +1,4 @@
-import { MessageSquare } from "lucide-react";
+import { MessageSquare, Terminal } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useOutletContext } from "react-router-dom";
 import { isManualTask, managerName, noPermissions, ownerChannel, type AgentPermissions, type Communication, type Product, type Profile, type TeamConfig, type TeamPreview, type TeamView } from "../../../shared/team";
@@ -7,6 +7,7 @@ import type { TeamContext } from "@/components/Layout";
 import { CopyButton, ErrorNote, Field, PageHeader, Skeleton, StatusPill } from "@/components/ui";
 import { agentLabel, api, type Job, type Run } from "@/lib/api";
 import { dateTime, relativeTime } from "@/lib/format";
+import { teamPages } from "@/lib/navigation";
 import { usePoll } from "@/lib/usePoll";
 import { JobOverview } from "./JobPage";
 
@@ -210,6 +211,7 @@ function JobActivity({ job, runs }: { job: Job; runs: Run[] }) {
 
 function AgentRow({ profile, team, jobs, runs, edit }: { profile: Profile; team: TeamView; jobs: Job[]; runs: Run[]; edit: () => void }) {
   const { config } = team;
+  const [topicOpen, setTopicOpen] = useState(false);
   const [product, setProduct] = useState<string | null>(null);
   const [topic, setTopic] = useState("");
   const [busy, setBusy] = useState(false);
@@ -262,15 +264,27 @@ function AgentRow({ profile, team, jobs, runs, edit }: { profile: Profile; team:
       <ul aria-label={`Project tasks for ${name}`} className="grid grid-cols-1 gap-2">{tasks}</ul>
     </details>}
     {visible.length > 0 && <ul aria-label={`Jobs assigned to ${name}`} className="grid grid-cols-1 gap-2 text-sm text-fog">{visible}</ul>}
-    <form className="flex min-w-0 flex-wrap items-center gap-2" onSubmit={e => { e.preventDefault(); void open(); }}>
-      {(!!profile.products.length || missingProject) && <select className="field min-w-0 flex-[1_1_10rem]" aria-label={`Project for ${name}`} value={product ?? ""} disabled={busy} onChange={e => { setProduct(e.target.value || null); setTopic(""); setNotice(null); setError(null); }}>
-        <option value="">No project</option>
-        {missingProject && <option value={product!} disabled>Project unavailable</option>}
-        {config.products.filter(p => profile.products.includes(p.key)).map(p => <option key={p.key} value={p.key}>{displayName(p, config.products)}</option>)}
-      </select>}
-      <input className="field min-w-0 flex-[2_1_14rem]" aria-label={`Topic for ${name}`} placeholder="New or existing topic" required maxLength={120} disabled={busy} value={topic} onChange={e => { setTopic(e.target.value); setError(null); setNotice(null); }} />
-      <button className="btn btn-pi" disabled={busy || missingProject || !topic.trim()}>{busy ? "Opening…" : "Open in Pi"}</button>
-    </form>
+    {topicOpen || topic || product || error || notice ? (
+      <form className="flex min-w-0 flex-wrap items-center gap-2" onSubmit={e => { e.preventDefault(); void open(); }}>
+        {(!!profile.products.length || missingProject) && <select className="field min-w-0 flex-[1_1_10rem]" aria-label={`Project for ${name}`} value={product ?? ""} disabled={busy} onChange={e => { setProduct(e.target.value || null); setTopic(""); setNotice(null); setError(null); }}>
+          <option value="">No project</option>
+          {missingProject && <option value={product!} disabled>Project unavailable</option>}
+          {config.products.filter(p => profile.products.includes(p.key)).map(p => <option key={p.key} value={p.key}>{displayName(p, config.products)}</option>)}
+        </select>}
+        <input className="field min-w-0 flex-[2_1_14rem]" aria-label={`Topic for ${name}`} placeholder="New or existing topic" autoFocus={topicOpen && !topic} required maxLength={120} disabled={busy} value={topic} onChange={e => { setTopic(e.target.value); setError(null); setNotice(null); }} />
+        <button className="btn btn-pi" disabled={busy || missingProject || !topic.trim()}>{busy ? "Opening…" : "Open in Pi"}</button>
+        {!busy && !topic && !product && <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setTopicOpen(false); setError(null); }}>Cancel</button>}
+      </form>
+    ) : (
+      <button
+        type="button"
+        className="btn btn-pi btn-sm justify-self-start"
+        aria-label={`Open ${name} topic in Pi`}
+        onClick={() => setTopicOpen(true)}
+      >
+        <Terminal aria-hidden className="size-3.5" /> Start Pi topic…
+      </button>
+    )}
     {notice && <p role="status" className="text-sm text-fog">{notice} <Link className="underline" to="/sessions">Sessions</Link></p>}
     <ErrorNote error={error} />
   </li>;
@@ -372,7 +386,7 @@ function Directory({ projects }: { projects: boolean }) {
     }
   }, [loaded, hash, edit]);
   return <>
-    <PageHeader title={title} actions={config && <div hidden={!!edit} className="flex flex-wrap gap-2">
+    <PageHeader title={title} tabs={{ label: "Agents views", pages: teamPages }} actions={config && <div hidden={!!edit} className="flex flex-wrap gap-2">
       {projects ? <button className="btn btn-primary" onClick={() => start({ type: "product" })}>Add project</button> : <>
         {!!activity?.channels.length && <Link to="/?view=messages" className="btn btn-pi">Agent messages</Link>}
         <Link to="/sessions" className="btn btn-ghost">Sessions</Link>

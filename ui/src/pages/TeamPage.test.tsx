@@ -121,7 +121,7 @@ test("only owner-enabled agents link to messages, and Main Chat peer access requ
   expect((await screen.findByRole("link", { name: "owner" })).getAttribute("href")).toBe("/channels/owner");
   expect(screen.getByRole("link", { name: "both" }).getAttribute("href")).toBe("/channels/both");
   expect(screen.queryByRole("link", { name: /^(agents|none|Message)/ })).toBeNull();
-  expect(screen.getAllByText("Open in Pi")).toHaveLength(4);
+  expect(screen.getAllByText(/Start Pi topic/)).toHaveLength(4);
   fireEvent.click(screen.getByRole("button", { name: "Main Chat settings" }));
   fireEvent.click(screen.getByRole("checkbox", { name: /Allow messages/, checked: false }));
   fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
@@ -168,6 +168,7 @@ test("assignments show concurrent runs, latest completion and next trigger witho
   expect(assignments.getByText("Paused")).toBeTruthy();
   expect(assignments.getByText("On demand")).toBeTruthy();
   expect(assignments.getAllByText("Never run")).toHaveLength(2);
+  fireEvent.click(screen.getByRole("button", { name: "Open Ellis topic in Pi" }));
   fireEvent.change(screen.getByLabelText("Project for Ellis"), { target: { value: "shed" } });
   fireEvent.change(screen.getByLabelText("Topic for Ellis"), { target: { value: "Keep me" } });
   items.mockResolvedValue([]);
@@ -277,6 +278,7 @@ test("refreshing the team while editing keeps the draft and its original revisio
 test("no project chooser is required to open a general conversation", async () => {
   const open = vi.spyOn(api, "openTopic").mockRejectedValue(new Error("tmux unavailable"));
   show({ ...config, profiles: [{ ...config.profiles[0]!, products: [] }] });
+  fireEvent.click(await screen.findByRole("button", { name: "Open Ellis topic in Pi" }));
   const topic = await screen.findByLabelText("Topic for Ellis");
   expect(screen.queryByRole("combobox")).toBeNull();
   fireEvent.change(topic, { target: { value: "Brainstorm" } });
@@ -289,6 +291,7 @@ test("switching projects clears the topic, and errors keep the requested topic a
   const open = vi.spyOn(api, "openTopic").mockRejectedValueOnce(new Error("Pi is unavailable")).mockResolvedValue({ id: 6 } as HandoffRecord);
   const focus = vi.spyOn(api, "focusHandoff").mockResolvedValue({ currentTarget: "0:6" } as HandoffRecord);
   show();
+  fireEvent.click(await screen.findByRole("button", { name: "Open Ellis topic in Pi" }));
   const topic = await screen.findByLabelText("Topic for Ellis");
   const button = screen.getByRole("button", { name: "Open in Pi" });
   fireEvent.change(topic, { target: { value: "Unrelated topic" } });

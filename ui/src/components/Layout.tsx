@@ -10,7 +10,7 @@ import { DockContext, useDockBeside, type Dock } from "@/lib/dock";
 import { usePoll, useRefreshOnChange } from "@/lib/usePoll";
 import { withPi } from "@/lib/inbox";
 import { ManagerName, seenKey } from "@/lib/useManager";
-import { settings, workspace, workPages } from "@/lib/navigation";
+import { inboxPages, settings, workspace } from "@/lib/navigation";
 
 function Brand() {
   return <Link to="/" aria-label="pi-jobs home" className="inline-flex items-center gap-2.5 rounded-md">
@@ -73,8 +73,12 @@ export function Layout() {
   const beside = useDockBeside();
   const current = "/" + pathname.split("/")[1];
   const team = current === "/team" || current === "/projects";
-  const { count: waiting, findings } = useWaiting(current === "/inbox" || current === "/work" || team || (home && beside));
-  const section = profileKey ? "/team" : current === "/chats" || workPages.some(page => page.to === current) ? "/work" : current;
+  const inboxHub = current === "/chats" || inboxPages.some(page => page.to === current);
+  const { count: waiting, findings } = useWaiting(current === "/inbox" || current === "/work" || team || home);
+  const section = profileKey || team ? "/team"
+    : current === "/factory" || current === "/jobs" ? "/jobs"
+    : inboxHub ? "/inbox"
+    : current;
   const menu = useRef<HTMLDivElement>(null);
   const attention = usePoll(api.managerAttention, 10_000);
   useRefreshOnChange(attention.refresh);
@@ -202,7 +206,7 @@ export function Layout() {
         className="fixed inset-0 z-30 flex flex-col bg-midnight outline-none empty:hidden md:left-auto md:w-[min(440px,100vw)] md:border-l md:border-steel/40 md:shadow-[-16px_0_40px_rgb(0_0_0/0.35)] dock:sticky dock:inset-auto dock:top-0 dock:z-auto dock:h-dvh dock:w-[400px] dock:bg-inkwell/40 dock:shadow-none"
       />
 
-      <nav inert={over} aria-label="Main" className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-[minmax(0,1.3fr)_repeat(5,minmax(0,1fr))] border-t border-steel/40 bg-abyss pb-[var(--safe-bottom)] md:hidden">
+      <nav inert={over} aria-label="Main" className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-4 border-t border-steel/40 bg-abyss pb-[var(--safe-bottom)] md:hidden">
         {navLink(manager, true)}
         {workspace.map(entry => navLink(entry, true))}
       </nav>

@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.66.0",
+  "version": "0.67.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Autonomous Main Chat executes isolated worktree tasks, follow-ups, closures and safe timeout/retry tuning directly without intermediate confirmations, speaks in product terms instead of job/CI plumbing, and collapses technical details in remaining decision cards."
+    "releaseNotes": "Unify navigation into four pillars (Main Chat, Inbox, Jobs, Agents) with persistent sub-tabs, separate Main Chat assignment cards from automated check-ins with a responsive Factory Pulse bar, surface direct bulk actions beside Open in Pi in Inbox, refactor run pages into PR-style review tabs without duplicate file lists, and polish schedules, modals and OKLCH tokens."
   },
   "private": true,
   "license": "Apache-2.0",

@@ -367,7 +367,7 @@ export function ChatPage() {
   const mode = chatMode(chat);
   const isLegacyDirectory = mode === "directory" && dirs.length > 0;
   const composerHint = isLegacyDirectory
-    ? "Continues this session directly in the granted folder(s) — the agent can edit files and run commands."
+    ? "Continues this session directly in the granted folder(s); the agent can edit files and run commands."
     : dirs.length > 0
       ? "The agent can edit files and run commands in the granted folder(s), and proposes pi-jobs changes as cards."
       : "Review proposed changes before applying them. Folder access allows direct edits.";

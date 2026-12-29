@@ -70,6 +70,8 @@ test("one row per item, the executing run first, queued and held work separate f
   expect(paths()).toEqual(["/runs/5"]);
   expect(queue().getByText("Released")).toBeTruthy();
   select(/^All/);
+  expect(queue().queryByRole("button", { name: "Open Request 5 in Pi" })).toBeNull();
+  expect(queue().queryByRole("button", { name: "Open Request 6 in Pi" })).toBeNull();
   expect(queue().queryByRole("button", { name: "Open Request 7 in Pi" })).toBeNull();
   expect(queue().getAllByRole("link")).toHaveLength(8);
 });
@@ -163,7 +165,7 @@ test("a failed source keeps advanced links; retry recovers to a genuine empty st
   view();
   expect((await screen.findByRole("alert")).textContent).toContain("Assignments offline");
   expect(screen.queryByText(/No work yet/)).toBeNull();
-  for (const [name, href] of Object.entries({ History: "/runs", Outcomes: "/outcomes", Sessions: "/sessions", Factory: "/factory" })) {
+  for (const [name, href] of Object.entries({ "Needs you": "/inbox", Work: "/work", Outcomes: "/outcomes", Runs: "/runs", Sessions: "/sessions" })) {
     expect(screen.getByRole("link", { name }).getAttribute("href")).toBe(href);
   }
   select(/^Retry/);

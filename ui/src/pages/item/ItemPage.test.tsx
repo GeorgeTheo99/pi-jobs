@@ -163,7 +163,7 @@ test("places changed files before Approve & release, provides summary jumps, dis
   );
 
   try {
-    // Compact Review summary renders with executed check, file counts, release scope, check/hook warning, and jumps.
+    // Compact Review summary renders with executed check, file counts, release scope, and check/hook warning.
     const summary = await screen.findByRole("region", { name: "Review summary" });
     expect(summary.textContent).toContain("Passed (run by pi-jobs)");
     expect((await screen.findByRole("link", { name: "Preserve exports" })).getAttribute("href")).toBe("/outcomes?id=7");
@@ -173,6 +173,11 @@ test("places changed files before Approve & release, provides summary jumps, dis
       expect(summary.textContent).toContain("Manual release onto origin/main");
       expect(summary.textContent).toContain("Touches check/hook files (scripts/check.sh)");
     });
+
+    // Three clean PR-style review tabs start on Report & Thread with Changes hidden until selected or jumped to.
+    expect(screen.getByRole("tab", { name: /Report & Thread/, selected: true })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: /Changes.*2/, selected: false })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: /Checks & Log/, selected: false })).toBeTruthy();
 
     // Changes (#changes) appears BEFORE Release (#release) in DOM order.
     const changesEl = document.getElementById("changes")!;
@@ -184,16 +189,18 @@ test("places changed files before Approve & release, provides summary jumps, dis
     expect(screen.getByText("Agent-reported")).toBeTruthy();
     expect(screen.getByText(/Release scope:/)).toBeTruthy();
 
-    // Long file:// links in report never render raw Markdown and jump directly into the diff navigator.
+    // Long file:// links in report never render raw Markdown and switch directly to the Changes tab + file diff.
     expect(container.textContent).not.toContain("file:///");
     const fileRefBtn = screen.getByRole("button", { name: "export.ts#L12-L20" });
     fireEvent.click(fileRefBtn);
+    expect(screen.getByRole("tab", { name: /Changes.*2/, selected: true })).toBeTruthy();
     await waitFor(() => expect(screen.getByText("+return safeExport();")).toBeTruthy());
 
-    // Changed files navigator lets reviewer jump to check.sh diff and expand its hunk.
+    // Single unified Changed files navigator lists each file once (no duplicate index list) and expands diffs on click.
     const nav = screen.getByRole("navigation", { name: "Changed files navigator" });
-    const checkNavBtn = [...nav.querySelectorAll("button")].find((b) => b.textContent?.includes("scripts/check.sh"))!;
-    fireEvent.click(checkNavBtn);
+    const fileButtons = [...nav.querySelectorAll("button")].filter((b) => b.textContent?.includes("scripts/check.sh"));
+    expect(fileButtons).toHaveLength(1);
+    fireEvent.click(fileButtons[0]!);
     await waitFor(() => expect(screen.getByText("+echo checking")).toBeTruthy());
   } finally {
     unmount();

@@ -26,7 +26,7 @@ export function Reply({
           </span>
         )}
       </p>
-      <blockquote className="max-w-[72ch] border-l-2 border-steel/60 pl-4 text-[15px] leading-relaxed whitespace-pre-wrap text-bone">
+      <blockquote className="max-w-[72ch] rounded-xl border border-steel/40 bg-inkwell/55 px-4 py-3 text-[15px] leading-relaxed whitespace-pre-wrap text-bone">
         {reply}
       </blockquote>
       <div className="flex items-center justify-between gap-4 rounded-[12px] border border-steel/30 px-4 py-3">

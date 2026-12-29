@@ -8,6 +8,7 @@ import { api, agentLabel, type HandoffRecord } from "@/lib/api";
 import { canResume, focusLabel, handoffStatus, openHandoffSession } from "@/lib/handoff";
 import { useLastChatId } from "@/lib/chatState";
 import { flowUrl, relativeTime } from "@/lib/format";
+import { inboxPages } from "@/lib/navigation";
 import { useNow, usePoll, useRefreshOnChange } from "@/lib/usePoll";
 
 const filters = ["All", "Live", "With Pi", "Needs review", "Interrupted", "Chats"];
@@ -105,7 +106,7 @@ export function SessionsPage() {
     (filter === "Interrupted" && e.interrupted))
     .sort((a, b) => Number(b.live) - Number(a.live) || b.time.localeCompare(a.time));
   return <>
-    <PageHeader title="Sessions" actions={<>
+    <PageHeader title="Sessions" tabs={{ label: "Inbox views", pages: inboxPages }} actions={<>
       <OpenInPi scope="sessions" />
       {lastChatId !== null && <Link className="btn btn-ghost" to={`/chats/${lastChatId}`}>Resume chat</Link>}
       <Link className="btn btn-ghost" to="/chats"><MessagesSquare aria-hidden className="size-4" /> New chat</Link>

@@ -259,7 +259,7 @@ export function WaitingCard({ item, job, onChanged, selection, inTriage = false,
   return (
     <li
       aria-busy={busy !== null}
-      className={`grid min-w-0 grid-cols-1 gap-2 wrap-anywhere ${detail ? "gap-y-3 p-5" : "px-3 py-4"} ${inTriage ? "border-t border-steel/40" : ""} ${selected ? "bg-amber/5" : ""} ${selection?.pointed.has(item.id) ? "pointed pointed-inside" : ""}`}
+      className={`min-w-0 wrap-anywhere ${detail ? "flex flex-1 flex-col gap-3 p-5" : "grid grid-cols-1 gap-2 px-3 py-4"} ${inTriage ? "border-t border-steel/40" : ""} ${selected ? "bg-amber/5" : ""} ${selection?.pointed.has(item.id) ? "pointed pointed-inside" : ""}`}
     >
       <div className="flex flex-wrap items-center gap-2">
         {selection && !detail && (
@@ -309,7 +309,7 @@ export function WaitingCard({ item, job, onChanged, selection, inTriage = false,
       {!handedOff && item.state === "approval" && run.mode === "command" && job?.command && (
         <code className="block rounded-lg bg-abyss px-3 py-2 text-[13px] whitespace-pre-wrap">{job.command}</code>
       )}
-      <div hidden={Boolean(selection?.selected.size)} className={detail ? "sticky bottom-0 -mx-5 -mb-5 border-t border-steel/40 bg-inkwell px-5 py-3" : "pt-1"}>
+      <div hidden={Boolean(selection?.selected.size)} className={detail ? "sticky bottom-0 -mx-5 -mb-5 mt-auto border-t border-steel/40 bg-inkwell px-5 py-3" : "pt-1"}>
         <ErrorNote error={error} />
         {!handedOff && item.state === "approval" && job?.autoRelease && (
           <p className="mb-2 text-[13px] text-amber">This job can release automatically after checks pass.</p>
@@ -492,7 +492,7 @@ export function FailingCard({
   return (
     <li
       aria-busy={closing}
-      className={`grid min-w-0 grid-cols-1 gap-2 ${detail ? "gap-y-3 p-5" : "px-3 py-4"} ${ticked ? "bg-amber/5" : ""} ${items.some((item) => selection.pointed.has(item.id)) ? "pointed pointed-inside" : ""}`}
+      className={`min-w-0 ${detail ? "flex flex-1 flex-col gap-3 p-5" : "grid grid-cols-1 gap-2 px-3 py-4"} ${ticked ? "bg-amber/5" : ""} ${items.some((item) => selection.pointed.has(item.id)) ? "pointed pointed-inside" : ""}`}
     >
       <div className="flex flex-wrap items-center gap-2">
         {!detail && <Tick
@@ -518,7 +518,7 @@ export function FailingCard({
           {common.count < items.length && <span className="text-fog"> · {common.count} of them</span>}
         </p>
       )}
-      <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1">
+      <div className={`flex flex-wrap items-center justify-end gap-1.5 ${detail && !open ? "mt-auto border-t border-steel/40 pt-3" : "pt-1"}`}>
         <button type="button" className="btn btn-sm mr-auto px-0 text-fog hover:text-bone" aria-expanded={open} onClick={() => setOpen(!open)}>
           <ChevronDown aria-hidden className={`size-3.5 transition-transform duration-150 ${open ? "rotate-180" : ""}`} />
           {open ? "Hide them" : `Show all ${items.length}`}

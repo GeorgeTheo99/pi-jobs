@@ -233,7 +233,7 @@ export function PathPicker({ mode, defaultTab, value, placeholder, onChange, ...
                       {listing.path}
                     </div>
                     {mode === "repo" && !listing.isGit && (
-                      <div className="text-[11.5px] text-fog">Not a git repo — open a subfolder marked git.</div>
+                      <div className="text-[11.5px] text-fog">Not a git repo: open a subfolder marked git.</div>
                     )}
                   </div>
                   <button

@@ -3,18 +3,25 @@ import { useNavigate } from "react-router-dom";
 import { DEFAULT_MANAGER_NAME, type AgentChannel } from "../../../shared/team";
 import { api } from "@/lib/api";
 import { repoName } from "@/lib/format";
-import { settings, workspace, workPages } from "@/lib/navigation";
+import { quickPages, settings, workspace } from "@/lib/navigation";
 import { usePoll } from "@/lib/usePoll";
 import { Modal } from "./Modal";
 import { ErrorNote } from "./ui";
 
 const shortcuts = [
-  ...workspace, ...workPages, settings,
-  { label: "New task", to: "/jobs/new" }, { label: "New chat", to: "/chats" }, { label: "Failed runs", to: "/runs?filter=failed" },
+  ...workspace, ...quickPages, settings,
+  { label: "New job", to: "/jobs/new" }, { label: "New chat", to: "/chats" }, { label: "Failed runs", to: "/runs?filter=failed" },
 ].map(({ label, to }) => ({ label, path: to, detail: "" }));
 
 // Keep familiar search terms useful without showing duplicate destinations.
-const aliases: Record<string, string> = { "/": "Main Chat", "/jobs": "Jobs", "/jobs/new": "New job", "/runs": "Activity Runs" };
+const aliases: Record<string, string> = {
+  "/": "Main Chat",
+  "/inbox": "Needs you Queue",
+  "/jobs": "Tasks Jobs",
+  "/jobs/new": "New task New job",
+  "/runs": "Activity History Runs",
+  "/factory": "Connections Flows",
+};
 
 export function CommandPalette({ managerName, channels = [], onClose }: { managerName: string; channels?: AgentChannel[]; onClose: () => void }) {
   const { data, error } = usePoll(api.jobs, null);
@@ -40,9 +47,9 @@ export function CommandPalette({ managerName, channels = [], onClose }: { manage
   return <Modal title="Quick find" onClose={onClose}>
     <div className="grid gap-2 p-4">
       <input className="field" type="search" role="combobox" autoFocus autoComplete="off"
-        aria-controls={listId} aria-expanded="true" aria-label="Find an outcome, task or page"
+        aria-controls={listId} aria-expanded="true" aria-label="Find a job, outcome or page"
         aria-activedescendant={results[index] ? `${listId}-${index}` : undefined}
-        placeholder="Find an outcome, task or page" value={query}
+        placeholder="Find a job, outcome or page" value={query}
         onChange={(e) => { setQuery(e.target.value); setIndex(0); }}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing || !results.length) return;

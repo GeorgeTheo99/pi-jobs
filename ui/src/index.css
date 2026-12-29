@@ -10,6 +10,7 @@
   --color-fog: oklch(75.5% 0.027 250);
   --color-bone: oklch(95.5% 0.009 248);
   --color-amber: oklch(82.5% 0.146 76);
+  --color-sky: oklch(81.5% 0.095 245);
   --color-green: oklch(78.5% 0.133 163);
   --color-violet: oklch(79% 0.107 302);
   --color-red: oklch(74% 0.15 24);
@@ -355,7 +356,17 @@
     border: 1px solid var(--color-steel);
     border-radius: 12px;
     background: var(--color-inkwell);
-    box-shadow: 0 -8px 24px rgb(0 0 0 / 0.16);
+    box-shadow: 0 -8px 24px color-mix(in oklch, var(--color-abyss) 55%, transparent);
+  }
+  @media (hover: hover) {
+    .folder-actions:not(.show-actions) {
+      opacity: 0;
+      transition: opacity var(--dur-fast) var(--ease-out);
+    }
+    .folder-header:hover .folder-actions,
+    .folder-header:focus-within .folder-actions {
+      opacity: 1;
+    }
   }
   .jobs-filter-toggle {
     display: none;
@@ -532,34 +543,34 @@
   }
   .pill-amber {
     color: var(--color-amber);
-    border-color: rgb(245 166 35 / 0.45);
+    border-color: color-mix(in oklch, var(--color-amber) 45%, transparent);
   }
   .pill-solid {
-    background: rgb(245 166 35 / 0.12);
+    background: color-mix(in oklch, var(--color-amber) 12%, transparent);
   }
   .pill-blue {
-    color: #91caff;
-    border-color: rgb(109 182 255 / 0.45);
-    background: rgb(109 182 255 / 0.1);
+    color: var(--color-sky);
+    border-color: color-mix(in oklch, var(--color-sky) 45%, transparent);
+    background: color-mix(in oklch, var(--color-sky) 10%, transparent);
   }
   .pill-green {
     color: var(--color-green);
-    border-color: rgb(82 183 136 / 0.4);
-    background: rgb(82 183 136 / 0.1);
+    border-color: color-mix(in oklch, var(--color-green) 42%, transparent);
+    background: color-mix(in oklch, var(--color-green) 10%, transparent);
   }
   .pill-red {
     color: var(--color-coral);
-    border-color: rgb(231 76 60 / 0.45);
-    background: rgb(231 76 60 / 0.1);
+    border-color: color-mix(in oklch, var(--color-red) 45%, transparent);
+    background: color-mix(in oklch, var(--color-red) 10%, transparent);
   }
   .pill-violet {
-    color: #c39bd3;
-    border-color: rgb(155 89 182 / 0.55);
-    background: rgb(155 89 182 / 0.14);
+    color: var(--color-violet);
+    border-color: color-mix(in oklch, var(--color-violet) 50%, transparent);
+    background: color-mix(in oklch, var(--color-violet) 13%, transparent);
   }
   .pill-muted {
     color: var(--color-fog);
-    border-color: rgb(65 90 119 / 0.7);
+    border-color: color-mix(in oklch, var(--color-steel) 70%, transparent);
   }
 
   .chip {
@@ -692,9 +703,10 @@
     gap: 10px;
   }
   .turn-selected {
-    outline: 1px solid var(--color-amber);
-    outline-offset: 8px;
-    border-radius: 6px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    border: 1px solid color-mix(in oklch, var(--color-amber) 32%, var(--color-steel));
+    background: color-mix(in oklch, var(--color-inkwell) 50%, transparent);
   }
   .turn-collapsed {
     max-height: 7.5em;
@@ -719,16 +731,16 @@
     white-space: pre;
   }
   .diff-add {
-    background: rgb(82 183 136 / 0.12);
-    color: #b7e4c7;
+    background: color-mix(in oklch, var(--color-green) 13%, transparent);
+    color: color-mix(in oklch, var(--color-green) 72%, var(--color-bone));
   }
   .diff-del {
-    background: rgb(231 76 60 / 0.12);
-    color: #f5b7b1;
+    background: color-mix(in oklch, var(--color-red) 13%, transparent);
+    color: color-mix(in oklch, var(--color-coral) 72%, var(--color-bone));
   }
   .diff-hunk {
     color: var(--color-fog);
-    background: rgb(65 90 119 / 0.18);
+    background: color-mix(in oklch, var(--color-steel) 20%, transparent);
   }
 
   /* A long form's Save stays in reach while it scrolls (above the tab bar on phones). */

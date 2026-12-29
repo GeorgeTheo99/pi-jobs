@@ -1,6 +1,8 @@
 import { Check, CircleCheck, CircleDashed, Copy, LoaderCircle } from "lucide-react";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Link, useLocation } from "react-router-dom";
 import { agentLabel, isReleaseMode, type AgentId, type Run, type RunStatus } from "@/lib/api";
+import type { SubPage } from "@/lib/navigation";
 
 const STATUS_STYLES: Record<RunStatus, { label: string; className: string }> = {
   awaiting_approval: { label: "Needs approval", className: "border-amber/45 text-amber" },
@@ -133,15 +135,53 @@ export function Field({
   );
 }
 
-export function PageHeader({ title, meta, actions }: { title: ReactNode; meta?: ReactNode; actions?: ReactNode }) {
+export function PageHeader({ title, meta, actions, tabs }: { title: ReactNode; meta?: ReactNode; actions?: ReactNode; tabs?: { label: string; pages: SubPage[]; counts?: Record<string, number | undefined> } }) {
   return (
-    <header className="mb-5 flex flex-wrap items-center justify-between gap-x-5 gap-y-3 border-b border-steel/40 pb-4 sm:mb-6 sm:pb-5">
-      <div className="min-w-0">
-        <h1 className="page-heading wrap-anywhere">{title}</h1>
-        {meta && <div className="mt-1.5 text-[13px] text-fog">{meta}</div>}
+    <header className="mb-5 border-b border-steel/40 sm:mb-6">
+      <div className={`flex flex-wrap items-center justify-between gap-x-5 gap-y-3 ${tabs ? "pb-3" : "pb-4 sm:pb-5"}`}>
+        <div className="min-w-0">
+          <h1 className="page-heading wrap-anywhere">{title}</h1>
+          {meta && <div className="mt-1.5 text-[13px] text-fog">{meta}</div>}
+        </div>
+        {actions && <div className="flex min-w-0 flex-wrap items-center gap-2">{actions}</div>}
       </div>
-      {actions && <div className="flex min-w-0 flex-wrap items-center gap-2">{actions}</div>}
+      {tabs && <SectionTabs label={tabs.label} pages={tabs.pages} counts={tabs.counts} />}
     </header>
+  );
+}
+
+export function SectionTabs({ label, pages, counts }: { label: string; pages: SubPage[]; counts?: Record<string, number | undefined> }) {
+  const { pathname } = useLocation();
+  const current = "/" + pathname.split("/")[1];
+  return (
+    <nav aria-label={label} className="-mb-px flex items-center gap-1 overflow-x-auto">
+      {pages.map(({ to, label: text, match }) => {
+        const target = match ?? ("/" + to.split(/[?#]/)[0]!.split("/")[1]);
+        const active = current === target;
+        const count = counts?.[target] ?? counts?.[to];
+        return (
+          <Link
+            key={to}
+            to={to}
+            aria-current={active ? "page" : undefined}
+            className={`inline-flex min-h-10 shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-[13.5px] font-semibold transition-colors ${
+              active
+                ? "border-amber text-bone"
+                : "border-transparent text-fog hover:border-steel/60 hover:text-bone"
+            }`}
+          >
+            {text}
+            {count !== undefined && count > 0 && (
+              <span className={`rounded-full px-1.5 py-0.5 text-[11px] leading-none tabular-nums ${
+                active ? "bg-amber/15 text-amber" : "bg-channel text-fog"
+              }`}>
+                {count}
+              </span>
+            )}
+          </Link>
+        );
+      })}
+    </nav>
   );
 }
 

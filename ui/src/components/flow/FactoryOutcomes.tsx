@@ -5,6 +5,7 @@ import { linkedProgress, outcomeSignal, type Outcome, type OutcomeChange, type O
 import { api, type Job } from "@/lib/api";
 import { dateTime } from "@/lib/format";
 import { itemTitle, type Item } from "@/lib/items";
+import { inboxPages } from "@/lib/navigation";
 import { ManagerName } from "@/lib/useManager";
 import { usePoll, useRefreshOnChange } from "@/lib/usePoll";
 import { Markdown } from "../Markdown";
@@ -309,7 +310,7 @@ export function FactoryOutcomes({ items, jobs, onAsk, initialDraft, repo }: Prop
     void refresh();
   }
   return <div className="@container min-w-0 text-sm">
-    <PageHeader title="Outcomes" actions={!edit && <button ref={createButton} type="button" className="btn btn-primary" onClick={() => setEdit({ action: "create", draft: { goal: "", success: "", itemIds: [] } })}>
+    <PageHeader title="Outcomes" tabs={{ label: "Inbox views", pages: inboxPages }} actions={!edit && <button ref={createButton} type="button" className="btn btn-primary" onClick={() => setEdit({ action: "create", draft: { goal: "", success: "", itemIds: [] } })}>
       <Plus aria-hidden className="size-4" />New outcome
     </button>} />
     {hidden && repo === hidden && <p role="status" className="py-2 text-fog">Outcome saved outside this repository filter.</p>}

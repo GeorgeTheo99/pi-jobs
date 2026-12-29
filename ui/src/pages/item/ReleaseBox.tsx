@@ -26,11 +26,13 @@ function baseSummary(preview: ReleasePreview): string {
 export function ReleaseBox({
   item,
   job,
+  onReviewDiff,
   onReleased,
   onPreviewLoaded,
 }: {
   item: Item;
   job: Job;
+  onReviewDiff?: () => void;
   onReleased: () => void;
   onPreviewLoaded?: (preview: ReleasePreview | null) => void;
 }) {
@@ -121,8 +123,8 @@ export function ReleaseBox({
           )}
           <div className="flex flex-wrap items-center gap-2">
             {item.withChanges && (
-              <a href="#changes" className="btn btn-ghost btn-sm">
-                ↑ Review diff
+              <a href="#changes" onClick={onReviewDiff} className="btn btn-ghost btn-sm">
+                Review diff
               </a>
             )}
             <button
@@ -228,7 +230,7 @@ export function ConfirmDialog({
         e.preventDefault();
         onCancel();
       }}
-      className="m-auto w-[min(560px,calc(100vw-24px))] rounded-[14px] border border-steel/50 bg-midnight p-0 text-bone backdrop:bg-black/60"
+      className="m-auto w-[min(560px,calc(100vw-24px))] rounded-[14px] border border-steel/50 bg-midnight p-0 text-bone backdrop:bg-abyss/75"
     >
       <div className="grid gap-4 p-5">
         <div className="flex items-start justify-between gap-4">

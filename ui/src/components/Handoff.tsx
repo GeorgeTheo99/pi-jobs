@@ -159,7 +159,7 @@ export function HandoffDialog({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-midnight/80 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-abyss/75 p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget && !launching) onClose();
       }}
@@ -169,7 +169,7 @@ export function HandoffDialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby="handoff-dialog-title"
-        className="grid max-h-[90dvh] w-full max-w-[740px] grid-cols-1 gap-4 overflow-y-auto rounded-[16px] border border-steel/60 bg-slate p-5 shadow-2xl"
+        className="grid max-h-[90dvh] w-full max-w-[740px] grid-cols-1 gap-4 overflow-y-auto rounded-[16px] border border-steel/60 bg-inkwell p-5 text-bone shadow-2xl"
       >
         <div className="flex items-start justify-between gap-3">
           <div className="grid gap-1">

@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowRight, ArrowUp, ChevronDown, CircleHelp, FileCheck, LoaderCircle, Square, X } from "lucide-react";
-import { memo, useContext, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { memo, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { Link, useLocation, useOutletContext, useParams, useSearchParams } from "react-router-dom";
 import type { ManagerAnswer, ManagerAssignment, ManagerLive, ManagerMessage, ManagerQuestion } from "../../../src/manager-types";
 import { DEFAULT_MANAGER_NAME, type AgentMail } from "../../../shared/team";
@@ -11,7 +11,7 @@ import { Markdown } from "@/components/Markdown";
 import { LegacyFactory } from "./WorkspacePage";
 import type { InboxContext } from "@/components/Layout";
 import { AgentMessages, Report } from "@/components/AgentMessages";
-import { ManagerBrief } from "@/components/ManagerBrief";
+import { FactoryPulse, ManagerBrief } from "@/components/ManagerBrief";
 import { FlowProposalPreview } from "@/components/flow/FlowProposalPreview";
 import { outcomeView, splitOutcomeProposal } from "@/lib/outcomeProposal";
 import { splitFlowProposal } from "@/lib/flowProposal";
@@ -23,24 +23,46 @@ import { usePoll, useRefreshOnChange } from "@/lib/usePoll";
 import { ManagerName, useManager } from "@/lib/useManager";
 import { activeAssignment, conversationThreads, useAssignmentSender } from "@/lib/managerAssignments";
 
-const Message = memo(function Message({ message, name, profile, queued, onDraft }: {
-  message: ManagerMessage; name: string; profile: boolean; queued?: boolean; onDraft?: (value: string) => void;
+function useWideBrief() {
+  return useSyncExternalStore(
+    (onChange) => {
+      if (typeof window.matchMedia !== "function") return () => {};
+      const query = window.matchMedia("(min-width: 80rem)");
+      query.addEventListener("change", onChange);
+      return () => query.removeEventListener("change", onChange);
+    },
+    () => (typeof window.matchMedia === "function" ? window.matchMedia("(min-width: 80rem)").matches : true),
+  );
+}
+
+const Message = memo(function Message({ message, name, profile, inAssignment, queued, onDraft }: {
+  message: ManagerMessage; name: string; profile: boolean; inAssignment?: boolean; queued?: boolean; onDraft?: (value: string) => void;
 }) {
   const { role, text, at, suggestions } = message;
   const iso = new Date(at).toISOString();
   const owner = role === "user";
   const sender = owner ? "You" : name;
+  const automated = !profile && (role === "review" || role === "report");
   const split = text.indexOf("\n\n");
   const recorded = role === "decision" && split > 0 ? { title: text.slice(0, split), body: text.slice(split + 2) } : null;
   const outcome = !profile && role === "assistant" ? splitOutcomeProposal(text) : null;
   const proposal = !profile && role === "assistant" ? splitFlowProposal(text) : null;
   if (role === "notice") return <p data-mail-id={profile ? message.id : undefined} className="text-sm text-coral" role="status">{text}</p>;
   return (
-    <article data-mail-id={profile && !owner && role !== "decision" ? message.id : undefined} className={owner ? "ml-auto w-fit max-w-[90%] rounded-xl rounded-br-sm bg-channel/85 px-4 py-3"
-      : "max-w-[72ch]"}>
+    <article
+      data-mail-id={profile && !owner && role !== "decision" ? message.id : undefined}
+      className={
+        owner
+          ? "ml-auto w-fit max-w-[90%] rounded-xl rounded-br-sm bg-channel/85 px-4 py-2.5"
+          : automated && !inAssignment
+            ? "max-w-[72ch] rounded-lg border border-steel/30 bg-inkwell/40 px-3.5 py-2.5"
+            : "max-w-[72ch]"
+      }
+    >
       <header className={`mb-1.5 flex items-center gap-2 text-xs text-fog ${owner ? "justify-end" : ""}`}>
-        {!owner && !profile && <img alt="" src={`${import.meta.env.BASE_URL}favicon.svg`} className="size-[18px]" />}
+        {!owner && !profile && !automated && <img alt="" src={`${import.meta.env.BASE_URL}favicon.svg`} className="size-[18px]" />}
         <strong className={owner ? "sr-only" : "truncate text-[13px] font-semibold text-bone"}>{sender}</strong>
+        {automated && <span className="rounded bg-channel px-1.5 py-0.5 text-[11px] font-medium text-fog">{role === "review" ? "Check-in" : "Run report"}</span>}
         {queued && <span role="status">Queued</span>}
         <time className="shrink-0" dateTime={iso} title={dateTime(iso)}>
           {new Date(at).toLocaleString(undefined, { ...(new Date(at).toDateString() !== new Date().toDateString() && { month: "short", day: "numeric" }), hour: "numeric", minute: "2-digit" })}
@@ -172,16 +194,16 @@ function AssignmentIndex({ assignments }: { assignments: ManagerAssignment[] }) 
   const active = assignments.filter(activeAssignment);
   const questions = assignments.filter(a => a.live?.question || a.decision).length;
   const recent = assignments.filter(a => !activeAssignment(a)).sort((a, b) => b.updatedAt - a.updatedAt);
-  return <div className="shrink-0 border-b border-steel/40 text-sm text-fog">
+  return <div className="shrink-0 py-1 text-[13px] text-fog">
     <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
-      className="group flex min-h-11 cursor-pointer flex-wrap items-center gap-x-2 hover:text-bone">
+      className="group inline-flex min-h-8 cursor-pointer flex-wrap items-center gap-x-2 rounded-md px-1 hover:text-bone">
       {active.length ? `Assignments (${active.length} active)` : "Recent assignments"}
-      {!!questions && <span className="font-medium text-amber">{questions === 1 ? "1 needs a reply" : `${questions} need a reply`}</span>}
-      <ChevronDown aria-hidden className="size-4 group-aria-expanded:rotate-180" />
+      {!!questions && <span className="font-semibold text-amber">{questions === 1 ? "1 needs a reply" : `${questions} need a reply`}</span>}
+      <ChevronDown aria-hidden className="size-3.5 group-aria-expanded:rotate-180" />
     </button>
-    {open && <nav aria-label="Assignments" className="max-h-[35cqh] divide-y divide-steel/40 overflow-y-auto overscroll-contain px-1">
+    {open && <nav aria-label="Assignments" className="mt-1 max-h-[35cqh] divide-y divide-steel/35 overflow-y-auto overscroll-contain rounded-lg border border-steel/45 bg-inkwell/70 px-2.5 py-1">
       {[...active, ...recent].map(a => <a key={a.id} href={`#assignment-${a.id}`}
-        className="flex min-h-11 items-center justify-between gap-3 py-1 hover:text-amber" onClick={event => {
+        className="flex min-h-9 items-center justify-between gap-3 py-1.5 hover:text-amber" onClick={event => {
           event.preventDefault();
           setOpen(false);
           const thread = document.getElementById(`assignment-${a.id}`);
@@ -189,7 +211,7 @@ function AssignmentIndex({ assignments }: { assignments: ManagerAssignment[] }) 
           thread?.scrollIntoView?.({ block: "start" });
         }}>
         <span className="line-clamp-2 text-bone underline decoration-steel underline-offset-4 wrap-anywhere">{a.title}</span>
-        <span className={`shrink-0 first-letter:uppercase ${a.live?.question || a.decision ? "text-amber" : ""}`}>{a.live?.question || a.decision ? "Needs reply" : a.status}</span>
+        <span className={`shrink-0 text-xs font-medium first-letter:uppercase ${a.live?.question || a.decision ? "text-amber" : ""}`}>{a.live?.question || a.decision ? "Needs reply" : a.status}</span>
       </a>)}
     </nav>}
   </div>;
@@ -216,16 +238,11 @@ function AssignmentActions({ assignment, messages, offline }: {
     catch (err) { setError(err as Error); }
     finally { setBusy(false); }
   }
-  return <div className="space-y-2 text-sm">
-    {!!assignment.runs?.length && <div aria-label="Dispatched runs" role="group" className="flex flex-wrap gap-x-4">
-      {assignment.runs.map(run => <Link key={run.id} to={`/runs/${run.id}`} className="inline-flex min-h-11 items-center text-amber underline">
-        Run #{run.id} · {run.status.replaceAll("_", " ")}
-      </Link>)}
-    </div>}
+  return <div className="space-y-2.5 text-sm">
     {showText && <div aria-live="off"><Markdown text={text} className="max-w-[72ch]" /></div>}
     {live && question && <Question assignmentId={assignment.id} question={question} busy={disabled}
       onAnswer={answer => void perform(() => api.answerManager(live.id, question.id, answer))} />}
-    {decision ? <section aria-label="Review assignment" className="max-w-prose space-y-3 border-y border-steel/45 py-4">
+    {decision ? <section aria-label="Review assignment" className="max-w-prose space-y-3 rounded-lg border border-amber/35 bg-inkwell/70 p-3.5">
       <h3 className="font-semibold">{decision.runId ? "Start a follow-up" : "Start work"} on <Link className="text-amber underline" to={`/jobs/${decision.jobId}`}>{decision.jobName}</Link>?</h3>
       {decision.runId && <Link className="text-amber underline" to={`/runs/${decision.runId}`}>Run #{decision.runId}</Link>}
       <p>{decision.push ? "May push the working branch." : "The branch stays local."} No automatic release.</p>
@@ -243,17 +260,22 @@ function AssignmentActions({ assignment, messages, offline }: {
           {decision.runId ? "Start follow-up" : "Start work"}</button>
         <button className="btn btn-ghost" disabled={disabled} onClick={() => void perform(() => api.decideAssignment(assignment.id, decision.revision, false))}>Decline</button>
       </div>
-    </section> : <div className="flex flex-wrap items-baseline gap-x-3 text-fog">
-      {live && !question ? <LiveActivity live={live} /> : assignment.runs?.length ? null : assignment.runId ? <Link className="text-amber underline" to={`/runs/${assignment.runId}`}>Run #{assignment.runId}</Link> : <span className="first-letter:uppercase">{status}</span>}
-      {live && <button type="button" className="btn btn-ghost" disabled={disabled}
+    </section> : <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-steel/30 pt-2.5 text-[13px] text-fog">
+      {!!assignment.runs?.length && <div aria-label="Dispatched runs" role="group" className="flex flex-wrap items-center gap-1.5">
+        {assignment.runs.map(run => <Link key={run.id} to={`/runs/${run.id}`} className="inline-flex min-h-7 items-center rounded-md border border-amber/35 bg-amber/10 px-2.5 py-0.5 text-xs font-semibold text-amber hover:border-amber">
+          Run #{run.id} · {run.status.replaceAll("_", " ")}
+        </Link>)}
+      </div>}
+      {live && !question ? <LiveActivity live={live} /> : assignment.runs?.length ? null : assignment.runId ? <Link className="inline-flex min-h-7 items-center rounded-md border border-amber/35 bg-amber/10 px-2.5 py-0.5 text-xs font-semibold text-amber hover:border-amber" to={`/runs/${assignment.runId}`}>Run #{assignment.runId}</Link> : <span className="rounded bg-channel px-2 py-0.5 text-xs font-medium first-letter:uppercase">{status}</span>}
+      {live && <button type="button" className="btn btn-ghost btn-sm" disabled={disabled}
         onClick={() => void perform(() => api.stopManager(live.id))}>
         <Square aria-hidden className="size-3 fill-current" /> Stop
       </button>}
       {!activeAssignment(assignment) && <details className="min-w-0 flex-1">
-        <summary className="flex min-h-11 w-fit cursor-pointer items-center font-medium text-amber hover:underline">
+        <summary className="inline-flex min-h-7 w-fit cursor-pointer items-center font-semibold text-amber hover:underline">
           {status === "interrupted" || status === "failed" ? "Review and continue" : "Follow up"}
         </summary>
-        <form className="space-y-2" onSubmit={e => {
+        <form className="mt-2 space-y-2" onSubmit={e => {
           e.preventDefault();
           const disclosure = e.currentTarget.closest("details")!;
           if (draft.trim()) void perform(async () => {
@@ -265,7 +287,7 @@ function AssignmentActions({ assignment, messages, offline }: {
           {(status === "interrupted" || status === "failed") && <p>Check what already ran. This sends new instructions without replaying the previous request.</p>}
           <textarea className="field text-base" aria-label={`Follow up on ${assignment.title}`} rows={2} readOnly={busy}
             placeholder="New instructions" maxLength={20000} value={draft} onChange={e => setDraft(e.target.value)} />
-          <button className="btn btn-pi" disabled={disabled || !draft.trim()}>Send follow-up</button>
+          <button className="btn btn-pi btn-sm" disabled={disabled || !draft.trim()}>Send follow-up</button>
         </form>
       </details>}
     </div>}
@@ -320,7 +342,9 @@ export function ManagerPage() {
 function Conversation({ profileKey }: { profileKey?: string }) {
   const inbox = useOutletContext<InboxContext>();
   const [params, setParams] = useSearchParams();
-  const showWork = !profileKey && !!inbox?.work;
+  const hasWorkContext = !profileKey && !!inbox?.work;
+  const wideBrief = useWideBrief();
+  const showWork = hasWorkContext && wideBrief;
   const channels = inbox?.channels ?? [];
   const view = params.get("view");
   const team = !profileKey && (!!channels.length || view === "messages");
@@ -470,8 +494,8 @@ function Conversation({ profileKey }: { profileKey?: string }) {
   const empty = !hasConversation;
   const unread = channels.reduce((n, c) => n + (c.unread ?? 0), 0);
   const waiting = channels.filter(c => c.waiting);
-  const tab = "min-h-11 cursor-pointer border-b-2 border-transparent px-1 text-sm font-medium text-fog hover:text-bone aria-pressed:border-amber aria-pressed:text-bone";
-  const switcher = team && <nav aria-label="Communication" className={`flex shrink-0 items-center gap-5 border-b border-steel/40 ${showWork ? "pb-3" : ""}`}>
+  const tab = "-mb-px min-h-10 cursor-pointer border-b-2 border-transparent px-1 text-sm font-medium text-fog hover:text-bone aria-pressed:border-amber aria-pressed:text-bone";
+  const switcher = team && <nav aria-label="Communication" className="flex shrink-0 items-center gap-5 border-b border-steel/40">
     <button className={tab} aria-pressed={!showMail} onClick={() => setParams({})}>Conversation{(question || assignments?.some(a => a.live?.question || a.decision)) && " •"}</button>
     <button className={tab} aria-pressed={showMail} onClick={() => setParams({ view: "messages" })}>
       Agent messages{" "}{(unread > 0 || waiting.length > 0) && <span className="ml-2 font-semibold text-amber">
@@ -498,7 +522,8 @@ function Conversation({ profileKey }: { profileKey?: string }) {
       </header> : <ManagerHeader data={data} busy={busy} offline={offline} />}
       {!profile && <ErrorNote error={inbox?.channelError ?? null} />}
       {switcher}
-      {!showMail && !!waiting.length && <Link to="/?view=messages" className="flex min-h-11 items-center text-sm text-amber wrap-anywhere">
+      {hasWorkContext && !wideBrief && <FactoryPulse inbox={inbox} />}
+      {!showMail && !!waiting.length && <Link to="/?view=messages" className="flex min-h-10 items-center text-sm text-amber wrap-anywhere">
         {waiting.length === 1 ? `${waiting[0].name} needs an answer` : `${waiting.length} agents need an answer`} →
       </Link>}
       {hideChat && feed}
@@ -519,12 +544,12 @@ function Conversation({ profileKey }: { profileKey?: string }) {
           })}>Earlier messages</button>}
           <div role="log" aria-label="Messages" aria-live="polite" className="space-y-6">
             {conversationThreads(data.messages, assignments).map(({ assignment, messages }) => {
-              const entries = messages.map(message => <Message key={message.id} message={message} name={name} profile={!!profile}
+              const entries = messages.map(message => <Message key={message.id} message={message} name={name} profile={!!profile} inAssignment={!!assignment}
                 queued={live?.queued?.includes(message.id)} onDraft={message.suggestions && !profileKey && !quote && !draft && !question && !working && !disabled
                   ? value => { updateDraft(value); editor.current?.focus(); } : undefined} />);
               if (!assignment) return entries[0];
               return <section key={`assignment-${assignment.id}`} id={`assignment-${assignment.id}`} data-assignment tabIndex={-1}
-                aria-label={assignment.title} className="scroll-mt-4 space-y-4 border-t border-steel/40 pt-4 first:border-0 first:pt-0">
+                aria-label={assignment.title} className="scroll-mt-4 space-y-3 rounded-xl border border-steel/45 bg-inkwell/30 p-3.5 sm:p-4">
                 {messages[0]?.role !== "user" && assignment.title !== assignment.live?.question?.title && <h2 className="font-medium wrap-anywhere">{assignment.title}</h2>}
                 {entries}
                 <AssignmentActions key={JSON.stringify([assignment.live?.id, assignment.live?.question?.id])}
@@ -551,7 +576,7 @@ function Conversation({ profileKey }: { profileKey?: string }) {
         </button>}
         <ErrorNote error={error} />
         <form onSubmit={submit} className="manager-composer rounded-xl border border-steel/65 bg-inkwell px-3 pt-3 pb-2 transition-colors focus-within:border-amber/70 sm:px-4 sm:pb-3">
-          {quote && !question && <div className="mb-2 flex items-start gap-2 border-l-2 border-amber pl-2 text-sm">
+          {quote && !question && <div className="mb-2 flex items-start gap-2 rounded-lg border border-amber/35 bg-channel/65 px-3 py-2 text-sm">
             <div className="min-w-0 flex-1 wrap-anywhere">
               <strong>Share {quote.name}’s message with {name}</strong>
               <p className="line-clamp-2 text-fog wrap-anywhere">{quote.text}</p>
@@ -582,7 +607,12 @@ function Conversation({ profileKey }: { profileKey?: string }) {
                 </button>
               )}
               {(!working || text.trim()) && (
-                <button type="submit" className="btn btn-primary" disabled={disabled || !text.trim()}>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={disabled || !text.trim()}
+                  title={question && !input && confirmation === null ? "Cancels the pending question and sends new instructions" : undefined}
+                >
                   {working ? "Steer" : confirmation !== null ? (confirmation ? decisionLabel(question!.title) : "Decline") : question && !input ? "Send instead" : "Send"} <ArrowUp aria-hidden className="size-4" />
                 </button>
               )}

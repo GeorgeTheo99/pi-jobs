@@ -86,7 +86,7 @@ export function runDelaySummary(
       return `Delayed ${durationMs(delayMs)} (scheduled ${dateTime(run.scheduledFor)}, ${why})`;
     }
     return delayMs > 120_000
-      ? `Caught up — ${why} (delayed ${durationMs(delayMs)})`
+      ? `Caught up: ${why} (delayed ${durationMs(delayMs)})`
       : `Caught up (${why})`;
   }
   if (run.delayedReason === "sleep_settle") {
@@ -118,6 +118,12 @@ export function repoName(repoPath: string): string {
   return repoPath.replace(/\/+$/, "").split("/").pop() || repoPath;
 }
 
+export function unwrapJobName(name?: string): string | undefined {
+  if (!name) return undefined;
+  const match = /^Support triage \(([^)]+)\)$/i.exec(name.trim());
+  return match ? match[1]!.trim() : name;
+}
+
 /** Compact display for a directory path: the last two segments, with the full path in `title`. */
 export function shortDirPath(fullPath: string): string {
   const parts = fullPath.split("/").filter(Boolean);
@@ -131,17 +137,57 @@ export const SCHEDULE_PRESETS: { label: string; expression: string }[] = [
   { label: "Mondays 8:00", expression: "0 8 * * 1" },
 ];
 
+const WEEKDAYS_LONG = ["Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays"];
+const WEEKDAYS_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+function ordinalDay(day: number): string {
+  const mod100 = day % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${day}th`;
+  switch (day % 10) {
+    case 1: return `${day}st`;
+    case 2: return `${day}nd`;
+    case 3: return `${day}rd`;
+    default: return `${day}th`;
+  }
+}
+
 export function describeSchedule(expression: string | null): string {
   if (!expression) return "No schedule";
-  const preset = SCHEDULE_PRESETS.find((p) => p.expression === expression)?.label;
+  const trimmed = expression.trim().replace(/\s+/g, " ");
+  const preset = SCHEDULE_PRESETS.find((p) => p.expression === trimmed)?.label;
   if (preset) return preset;
   // Common steps read as words: "*/15 * * * *" is every 15 minutes, "0 */2 * * *" every 2 hours.
-  const minutes = /^\*\/(\d+) \* \* \* \*$/.exec(expression);
+  const minutes = /^\*\/(\d+) \* \* \* \*$/.exec(trimmed);
   if (minutes) return `Every ${minutes[1]} min`;
-  const hours = /^0 \*\/(\d+) \* \* \*$/.exec(expression);
+  const hourlyAt = /^(\d{1,2}) \* \* \* \*$/.exec(trimmed);
+  if (hourlyAt && Number(hourlyAt[1]) <= 59) return `Hourly at :${hourlyAt[1]!.padStart(2, "0")}`;
+  const hours = /^0 \*\/(\d+) \* \* \*$/.exec(trimmed);
   if (hours) return `Every ${hours[1]} hours`;
-  const daily = /^(\d{1,2}) (\d{1,2}) \* \* \*$/.exec(expression);
-  if (daily) return `Daily ${daily[2]}:${daily[1]!.padStart(2, "0")}`;
+  const daily = /^(\d{1,2}) (\d{1,2}) \* \* \*$/.exec(trimmed);
+  if (daily && Number(daily[1]) <= 59 && Number(daily[2]) <= 23) {
+    return `Daily ${Number(daily[2])}:${daily[1]!.padStart(2, "0")}`;
+  }
+  const weekdays = /^(\d{1,2}) (\d{1,2}) \* \* 1-5$/.exec(trimmed);
+  if (weekdays && Number(weekdays[1]) <= 59 && Number(weekdays[2]) <= 23) {
+    return `Weekdays ${Number(weekdays[2])}:${weekdays[1]!.padStart(2, "0")}`;
+  }
+  const weekly = /^(\d{1,2}) (\d{1,2}) \* \* ([0-7](?:,[0-7])*)$/.exec(trimmed);
+  if (weekly && Number(weekly[1]) <= 59 && Number(weekly[2]) <= 23) {
+    const time = `${Number(weekly[2])}:${weekly[1]!.padStart(2, "0")}`;
+    const days = weekly[3]!.split(",").map(Number);
+    if (days.length === 1) return `${WEEKDAYS_LONG[days[0]!]} ${time}`;
+    return `${days.map((d) => WEEKDAYS_SHORT[d]).join(", ")} ${time}`;
+  }
+  const monthly = /^(\d{1,2}) (\d{1,2}) (\d{1,2}(?:,\d{1,2})*) \* \*$/.exec(trimmed);
+  if (monthly && Number(monthly[1]) <= 59 && Number(monthly[2]) <= 23) {
+    const days = monthly[3]!.split(",").map(Number);
+    if (days.every((d) => d >= 1 && d <= 31)) {
+      const time = `${Number(monthly[2])}:${monthly[1]!.padStart(2, "0")}`;
+      if (days.length === 1) return `Monthly on ${ordinalDay(days[0]!)} at ${time}`;
+      if (days.length === 2) return `${ordinalDay(days[0]!)} & ${ordinalDay(days[1]!)} at ${time}`;
+      return `Monthly on ${days.map(ordinalDay).join(", ")} at ${time}`;
+    }
+  }
   return expression;
 }
 

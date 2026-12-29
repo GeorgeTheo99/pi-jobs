@@ -16,6 +16,7 @@ import { setCachedChat } from "@/lib/chatState";
 import { relativeTime, repoName } from "@/lib/format";
 import { foldPastFailures, itemsOfRuns, sortWaiting, suggestedQuestions, withPi } from "@/lib/inbox";
 import { WAITING_STATES, canClose, isPendingRelease, itemRun, type Item, type ItemState } from "@/lib/items";
+import { inboxPages } from "@/lib/navigation";
 import { useInboxChat } from "@/lib/useInboxChat";
 import { useItemRows } from "@/lib/useItems";
 import { useNow, usePoll } from "@/lib/usePoll";
@@ -169,7 +170,6 @@ export function InboxPage() {
     return true;
   }, [selectedItems, sameRepoKey, jobs]);
   const anySelectedFailed = selectedItems.some((item) => item.state === "failed");
-  const canApply = selectedHandoffs.length > 0 || canCombineSelected || selectedApprovals.length > 0 || selectedClosable.length > 0;
   const mayAutoRelease = selectedStartable.some((item) => jobs.get(item.root.jobId)?.autoRelease);
   const pointed = useMemo(() => (pointedRuns && items ? itemsOfRuns(items, pointedRuns) : new Set<number>()), [items, pointedRuns]);
   const selection: Selection = {
@@ -347,6 +347,11 @@ export function InboxPage() {
     <>
       <PageHeader
         title="Inbox"
+        tabs={{
+          label: "Inbox views",
+          pages: inboxPages,
+          counts: !loading ? { "/inbox": ownerCount + (findings.decisions?.length ?? 0), "/work": running.length } : undefined,
+        }}
         actions={
           <>
             {!selected.size && <OpenInPi scope="inbox" />}
@@ -473,41 +478,93 @@ export function InboxPage() {
                 )}
                 {selected.size > 0 && (
                   <div id="selected-items" role="region" aria-label="Selected items" tabIndex={-1}
-                    className="save-bar @container grid max-h-[70dvh] min-w-0 grid-cols-1 gap-2 overflow-y-auto rounded-[10px] border border-steel bg-inkwell px-3 pt-1.5 pb-3 wrap-anywhere shadow-lg"
+                    className="save-bar @container grid max-h-[70dvh] min-w-0 grid-cols-1 gap-2 overflow-y-auto rounded-[10px] border border-steel bg-inkwell px-3 pt-2 pb-2.5 wrap-anywhere shadow-lg"
                     onKeyDown={(e) => {
                       if (e.key !== "Escape" || !expanded || e.defaultPrevented || e.nativeEvent.isComposing) return;
                       setExpanded(false);
                       actionsToggle.current?.focus();
                     }}>
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px]">
-                      <div className="mr-auto flex min-w-20 flex-1 flex-wrap items-center gap-x-3">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[13px]">
+                      <div className="mr-auto flex min-w-20 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
                         <span aria-live="polite" className="text-sm font-semibold whitespace-nowrap text-amber tabular-nums">{selected.size} selected</span>
                         {moreInSameRepo.length > 0 && sameRepoLabel ? (
-                          <button type="button" className="min-h-8 cursor-pointer text-left text-fog hover:text-bone hover:underline" onClick={() => selection.select(moreInSameRepo, true)}>
+                          <button type="button" className="min-h-7 cursor-pointer text-left text-fog hover:text-bone hover:underline" onClick={() => selection.select(moreInSameRepo, true)}>
                             +{moreInSameRepo.length} more in {sameRepoLabel}
                           </button>
                         ) : (
                           <span className="truncate text-fog">{sameRepoLabel ?? (selectedRepos.length > 1 ? `${selectedRepos.length} repositories` : null)}</span>
                         )}
+                        {mayAutoRelease && (
+                          <span id="auto-release-warning" className="inline-flex items-center gap-1 text-xs text-amber">
+                            <AlertTriangle aria-hidden className="size-3.5 shrink-0" /> Auto-release on
+                          </span>
+                        )}
                       </div>
-                      {!busy && selected.size <= 50 && (
-                        <Link className="btn btn-ghost btn-sm text-bone" to={outcomeView}
-                          state={{ outcomeDraft: { goal: "", success: "", itemIds: [...selected] } }}>
-                          <Target aria-hidden className="size-4" /> Track outcome
-                        </Link>
+                      <button type="button" className="btn btn-primary btn-sm"
+                        disabled={busy || liveSession} onClick={previewPi}
+                        aria-describedby={grouped || liveSession ? "pi-selection-hint" : undefined}>
+                        <Terminal aria-hidden className="size-3.5" />
+                        Open in Pi
+                      </button>
+                      {selectedHandoffs.length > 0 && (
+                        <ReturnToJobs ids={selectedHandoffs} bulk onReturned={() => void refresh()} />
+                      )}
+                      {canCombineSelected && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm text-bone"
+                          title="Start one batch run with a shared branch and checks. Review before release."
+                          disabled={busy}
+                          onClick={() => void combineSelected()}
+                        >
+                          <Layers aria-hidden className="size-3.5" />
+                          {bulkActing === "combine" ? "Combining…" : `Combine ${selectedItems.length}`}
+                        </button>
+                      )}
+                      {selectedStartable.length > 0 && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm text-bone"
+                          disabled={busy}
+                          aria-describedby={mayAutoRelease ? "auto-release-warning" : undefined}
+                          onClick={() => void bulk("approve", selectedStartable, selectedAgent, commandText)}
+                        >
+                          <Check aria-hidden className="size-3.5" />
+                          {bulkActing === "approve" ? "Starting…" : `Start ${selectedStartable.length}`}
+                        </button>
+                      )}
+                      {selectedApprovals.length > 0 && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm text-bone"
+                          disabled={busy}
+                          onClick={() => void bulk("dismiss", selectedApprovals)}
+                        >
+                          {bulkActing === "dismiss" ? "Dismissing…" : `Dismiss ${selectedApprovals.length}`}
+                        </button>
+                      )}
+                      {selectedClosable.length > 0 && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm text-bone"
+                          disabled={busy}
+                          onClick={() => void close(selectedClosable)}
+                        >
+                          {closing ? "Closing…" : `Close ${selectedClosable.length}`}
+                        </button>
                       )}
                       <button type="button" className="btn btn-sm text-fog hover:bg-channel hover:text-bone @max-sm:px-2" aria-label="Clear" title="Clear selection" onClick={() => { setTicked(new Set()); setCommandText(""); }}>
                         <X aria-hidden className="size-4" /> <span className="hidden @sm:inline">Clear</span>
                       </button>
                     </div>
-                    {selected.size > 50 && <p className="text-[13px] text-fog">Track up to 50 items per outcome.</p>}
+                    {selected.size > 50 && <p className="text-[12.5px] text-fog">Track up to 50 items per outcome.</p>}
                     <div className="flex flex-col gap-2 @4xl:flex-row">
                       <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_min(38%,11rem)] items-center gap-2">
                         <input
                           ref={commandInputRef}
                           type="text"
                           aria-label="Note for selected items"
-                          className="field min-w-0 bg-midnight"
+                          className="field min-w-0 !min-h-[34px] bg-midnight !py-1.5 !text-[13px]"
                           value={commandText}
                           disabled={busy}
                           onChange={(e) => setCommandText(e.target.value)}
@@ -522,7 +579,7 @@ export function InboxPage() {
                         />
                         <AgentSelect
                           ariaLabel="Agent for selected items"
-                          className="field bg-midnight py-1"
+                          className="field !min-h-[34px] bg-midnight !py-1 !text-[13px]"
                           value={selectedAgent}
                           defaultLabel={settings ? `Default (${agentLabel(settings.defaultAgent)})` : "Default agent"}
                           settings={settings}
@@ -531,13 +588,7 @@ export function InboxPage() {
                           onChange={setSelectedAgent}
                         />
                       </div>
-                      <div className="flex flex-wrap items-center gap-1.5 @max-[20rem]:gap-1 @max-[20rem]:[&>button]:px-1.5 @max-4xl:[&>button]:grow">
-                        <button type="button" className="btn btn-primary btn-sm"
-                          disabled={busy || liveSession} onClick={previewPi}
-                          aria-describedby={grouped || liveSession ? "pi-selection-hint" : undefined}>
-                          <Terminal aria-hidden className="hidden size-3.5 @md:block" />
-                          Open in Pi
-                        </button>
+                      <div className="flex flex-wrap items-center gap-1.5">
                         {!grouped ? (
                           <button type="button" className="btn btn-ghost btn-sm text-bone" disabled={busy} onClick={continueInItem}>
                             Continue in item
@@ -549,74 +600,25 @@ export function InboxPage() {
                             {startingIntent === "triage" ? "Asking…" : "Get suggestions"}
                           </button>
                         )}
+                        {!busy && selected.size <= 50 && (
+                          <Link className="btn btn-ghost btn-sm text-bone" to={outcomeView}
+                            state={{ outcomeDraft: { goal: "", success: "", itemIds: [...selected] } }}>
+                            <Target aria-hidden className="size-3.5" /> Track outcome
+                          </Link>
+                        )}
                         <button ref={actionsToggle} type="button" aria-expanded={expanded} aria-controls="selection-actions" className="btn btn-ghost btn-sm text-bone aria-expanded:bg-channel" onClick={() => setExpanded(!expanded)}>
-                          Actions <ChevronDown aria-hidden className={`size-3.5 @max-[20rem]:hidden ${expanded ? "rotate-180" : ""}`} />
+                          Options <ChevronDown aria-hidden className={`size-3.5 @max-[20rem]:hidden ${expanded ? "rotate-180" : ""}`} />
                         </button>
                       </div>
                     </div>
                     {(grouped || liveSession) && (
                       <div className="flex flex-wrap gap-x-3 text-xs text-fog @4xl:justify-end">
-                        <span id="pi-selection-hint" className={liveSession ? "text-amber" : undefined}>{liveSession ? "Already in Pi. Deselect held items or return them under Actions." : "One Pi session, separate items."}</span>
+                        <span id="pi-selection-hint" className={liveSession ? "text-amber" : undefined}>{liveSession ? "Already in Pi. Deselect held items or return them above." : "One Pi session, separate items."}</span>
                         {grouped && <span id="suggestions-hint">Suggestions use read-only chat.</span>}
                       </div>
                     )}
                     <div id="selection-actions" hidden={!expanded} className="[&_.btn-ghost]:text-bone">
                       <div className="grid grid-cols-1 gap-3 border-t border-steel/50 pt-3 text-[13px]">
-                        {canApply && <div role="group" aria-label="Apply directly" className="flex flex-wrap items-center gap-2">
-                          <span className="basis-full font-semibold text-fog @2xl:w-28 @2xl:basis-auto">Apply directly</span>
-                          {selectedHandoffs.length > 0 && (
-                            <ReturnToJobs ids={selectedHandoffs} bulk onReturned={() => void refresh()} />
-                          )}
-                          {canCombineSelected && (
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-sm"
-                              title="Start one batch run with a shared branch and checks. Review before release."
-                              disabled={busy}
-                              onClick={() => void combineSelected()}
-                            >
-                              <Layers aria-hidden className="size-3.5" />
-                              {bulkActing === "combine" ? "Combining…" : `Combine ${selectedItems.length} into one run`}
-                            </button>
-                          )}
-                          {mayAutoRelease && (
-                            <span id="auto-release-warning" className="flex items-center gap-1.5 text-amber">
-                              <AlertTriangle aria-hidden className="size-4 shrink-0" /> Starting work can release automatically.
-                            </span>
-                          )}
-                          {selectedStartable.length > 0 && (
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-sm"
-                              disabled={busy}
-                              aria-describedby={mayAutoRelease ? "auto-release-warning" : undefined}
-                              onClick={() => void bulk("approve", selectedStartable, selectedAgent, commandText)}
-                            >
-                              <Check aria-hidden className="size-3.5" />
-                              {bulkActing === "approve" ? "Starting…" : `Start ${selectedStartable.length}${selectedStartable.length > 1 ? " separately" : ""}`}
-                            </button>
-                          )}
-                          {selectedApprovals.length > 0 && (
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-sm"
-                              disabled={busy}
-                              onClick={() => void bulk("dismiss", selectedApprovals)}
-                            >
-                              {bulkActing === "dismiss" ? "Dismissing…" : `Dismiss ${selectedApprovals.length}`}
-                            </button>
-                          )}
-                          {selectedClosable.length > 0 && (
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-sm"
-                              disabled={busy}
-                              onClick={() => void close(selectedClosable)}
-                            >
-                              {closing ? "Closing…" : `Close ${selectedClosable.length}`}
-                            </button>
-                          )}
-                        </div>}
                         <div role="group" aria-label="Draft a note" className="flex flex-wrap items-center gap-2">
                           <span className="basis-full font-semibold text-fog @2xl:w-28 @2xl:basis-auto">Draft a note</span>
                           {sameRepoLabel && selected.size > 1 && (

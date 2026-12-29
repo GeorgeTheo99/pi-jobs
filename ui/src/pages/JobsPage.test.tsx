@@ -86,6 +86,7 @@ function renderJobs(initialEntry = "/jobs") {
       { path: "/jobs", element: <JobsPage /> },
       { path: "/jobs/new", element: <div>New job view</div> },
       { path: "/jobs/:id", element: <div>Job detail view</div> },
+      { path: "/runs/:id", element: <div>Run detail view</div> },
       { path: "/chats", element: <div>Chats view</div> },
       { path: "/chats/:id", element: <div>Chat detail view</div> },
     ],
@@ -580,6 +581,31 @@ test("P1: Jobs rows show Enabled/Paused text, label controls, separate payload n
     expect(patchSpy).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Pause job" }));
     await waitFor(() => expect(patchSpy).toHaveBeenCalledWith(1, { enabled: false }));
+  } finally {
+    unmount();
+  }
+});
+
+test("safe isolated worktree agent jobs run in one click without a second confirmation shift", async () => {
+  const safeAgent = makeJob({
+    id: 5,
+    name: "Daily review",
+    kind: "agent",
+    baseRef: "main",
+    prompt: "Check recent commits",
+    autoRelease: false,
+    approveRuns: false,
+    enabled: true,
+  });
+  vi.spyOn(api, "jobs").mockResolvedValue([safeAgent]);
+  const runSpy = vi.spyOn(api, "runJob").mockResolvedValue({ id: 105 } as Run);
+  const { unmount } = renderJobs();
+  try {
+    await screen.findByText("Daily review");
+    fireEvent.click(screen.getByRole("button", { name: "Actions for Daily review" }));
+    fireEvent.click(screen.getByRole("button", { name: "Run now" }));
+    await waitFor(() => expect(runSpy).toHaveBeenCalledWith(5));
+    await screen.findByText("Run detail view");
   } finally {
     unmount();
   }

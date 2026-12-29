@@ -9,7 +9,7 @@ import type { MarkdownFileNav } from "@/components/Markdown";
 import { RelatedChats } from "@/components/RelatedChats";
 import { SideChat } from "@/components/SideChat";
 import { useSideChat } from "@/lib/useSideChat";
-import { CopyButton, Disclosure, ErrorNote, Skeleton, StatusPill } from "@/components/ui";
+import { CopyButton, ErrorNote, Skeleton, StatusPill } from "@/components/ui";
 import { agentLabel, api, isActive, type ChangedFile, type Job, type ReleasePreview, type Run } from "@/lib/api";
 import { dateTime, relativeTime, repoName, runDelaySummary, summarizePayload } from "@/lib/format";
 import { isPendingRelease, itemFields, itemTitle, latestProposal, toItem, type Item } from "@/lib/items";
@@ -23,6 +23,29 @@ import { ReleaseBox } from "./ReleaseBox";
 import { Reply } from "./Reply";
 import { LogView, RunDetails } from "./RunDetails";
 
+type ReviewTab = "report" | "changes" | "log";
+
+function tabFromHash(hash: string): ReviewTab | null {
+  if (hash === "#changes" || hash === "#checks") return "changes";
+  if (hash === "#log") return "log";
+  if (hash === "#report" || hash === "#latest" || hash === "#submission") return "report";
+  return null;
+}
+
+/** Order runs chronologically by execution rather than raw allocation ID. */
+function sortRunsChronologically(runs: Run[]): Run[] {
+  return [...runs].sort((a, b) => {
+    if (a.mode === "propose" && b.id === a.followUpOf) return -1;
+    if (b.mode === "propose" && a.id === b.followUpOf) return 1;
+    const aWaiting = a.status === "awaiting_approval";
+    const bWaiting = b.status === "awaiting_approval";
+    if (aWaiting !== bWaiting) return aWaiting ? 1 : -1;
+    const aTime = a.startedAt ?? a.finishedAt ?? a.createdAt;
+    const bTime = b.startedAt ?? b.finishedAt ?? b.createdAt;
+    return aTime.localeCompare(bTime) || a.id - b.id;
+  });
+}
+
 export function ItemPage() {
   const runId = Number(useParams().id);
   return <RunPage key={runId} runId={runId} />;
@@ -31,6 +54,12 @@ export function ItemPage() {
 function RunPage({ runId }: { runId: number }) {
   const { hash } = useLocation();
   const panel = useSideChat();
+  const [tabState, setTabState] = useState<{ hash: string; tab: ReviewTab }>(() => ({
+    hash,
+    tab: tabFromHash(hash) ?? "report",
+  }));
+  const tab: ReviewTab = tabState.hash === hash ? tabState.tab : (tabFromHash(hash) ?? tabState.tab);
+  const selectTab = useCallback((next: ReviewTab) => setTabState({ hash, tab: next }), [hash]);
 
   const now = useNow(30_000);
   const poll = usePoll(
@@ -78,18 +107,23 @@ function RunPage({ runId }: { runId: number }) {
     };
     return {
       matchFile,
-      onOpenFile: (matchedPath) => setFocusFile((prev) => ({ path: matchedPath, seq: (prev?.seq ?? 0) + 1 })),
+      onOpenFile: (matchedPath) => {
+        selectTab("changes");
+        setFocusFile((prev) => ({ path: matchedPath, seq: (prev?.seq ?? 0) + 1 }));
+      },
     };
-  }, [changedFiles, repoPath]);
+  }, [changedFiles, repoPath, selectTab]);
+
   useEffect(() => {
     if (!loaded || !hash) return;
-    const target = document.getElementById(hash.slice(1));
-    if (target?.id === "log") {
-      const details = target.querySelector("details");
-      if (details) details.open = true;
-    }
-    target?.focus({ preventScroll: true });
-    target?.scrollIntoView?.({ block: "start" });
+    window.requestAnimationFrame(() => {
+      const target = document.getElementById(hash.slice(1));
+      if (target?.id === "submission" && target instanceof HTMLDetailsElement) {
+        target.open = true;
+      }
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView?.({ block: "start" });
+    });
   }, [loaded, hash, runId]);
 
   useEffect(() => {
@@ -135,7 +169,6 @@ function RunPage({ runId }: { runId: number }) {
     item.runs.slice(replyIndex + 1).some((r) => r.mode !== "ask" && r.mode !== "propose" && r.status === "succeeded");
 
   const selectedActive = isActive(run.status);
-  const selectedFailed = run.status === "failed" || run.status === "timed_out";
   const latestWork = item.latestWork;
   const itemFailed = latestWork.status === "failed" || latestWork.status === "timed_out";
   const failureCause = latestWork.failureSummary ?? latestWork.error;
@@ -143,18 +176,21 @@ function RunPage({ runId }: { runId: number }) {
   const fixCommand = latestWork.fixCommand ?? item.root.fixCommand ?? null;
   const autoReleaseNote = latestWork.autoReleaseNote ?? null;
   const rootDelay = runDelaySummary(item.latest, now);
-  // The work run may be allocated before its proposals. Order by execution,
-  // not ID, and anchor the active response even when it has a lower ID.
-  const turns = item.runs.filter((r) => r.status !== "awaiting_approval").sort((a, b) => {
-    if (a.mode === "propose" && b.id === a.followUpOf) return -1;
-    if (b.mode === "propose" && a.id === b.followUpOf) return 1;
-    return a.id - b.id;
-  });
+  const orderedRuns = sortRunsChronologically(item.runs);
+  const turns = orderedRuns.filter((r) => r.status !== "awaiting_approval");
+  const hasReport = turns.some((r) => Boolean(r.summary?.trim())) || Boolean(poll.data?.reports?.length);
   const timeline = [
     ...turns.map((entry, index) => ({
       key: `run-${entry.id}`,
       time: entry.startedAt ?? entry.finishedAt ?? (isActive(entry.status) ? "pending" : entry.createdAt),
-      content: <Turn run={entry} selected={entry.id === run.id} latest={index === turns.length - 1} fileNav={fileNav} />,
+      content: (
+        <Turn
+          run={entry}
+          selected={item.runs.length > 1 && entry.id === run.id}
+          latest={index === turns.length - 1}
+          fileNav={fileNav}
+        />
+      ),
     })),
     ...(poll.data?.reports ?? []).map((report) => ({
       key: `report-${report.id}`, time: report.createdAt,
@@ -186,23 +222,28 @@ function RunPage({ runId }: { runId: number }) {
   const showReviewSummary = Boolean(
     itemFinished && (showChanges || showRelease || waiting || item.state === "review" || item.state === "decision"),
   );
+  const activeTab: ReviewTab = tab === "changes" && !showChanges ? "report" : tab;
   const checkRun = item.withChanges ?? item.latestWork;
   const diffTotals = changedFiles.reduce(
     (sum, f) => ({ additions: sum.additions + (f.additions ?? 0), deletions: sum.deletions + (f.deletions ?? 0) }),
     { additions: 0, deletions: 0 },
   );
   const touchedHooks = releasePreview?.touchedHooks ?? [];
+  const submissionHeadline = summarizePayload(item.root.payload).headline;
 
   return (
-    <article className="grid max-w-[880px] grid-cols-1 gap-6">
+    <article className="grid max-w-[880px] grid-cols-1 gap-5">
       <ItemHeader
         run={run}
-        reviewNav={showReviewSummary}
         openChat={panel.setChatId}
         item={item}
         job={job}
         actions={
           <>
+            {!withPi && !activeRun && !held && <button type="button" className="btn btn-pi" onClick={() => setHandoffOpen(true)}>
+              <Terminal aria-hidden className="size-3.5" />
+              Open in Pi
+            </button>}
             <button type="button" className="btn btn-ghost" onClick={() => panel.setChatId(null)}>
               <MessagesSquare aria-hidden className="size-3.5" />
               New chat
@@ -213,13 +254,6 @@ function RunPage({ runId }: { runId: number }) {
                 {activeRun.status === "queued" ? "Cancel" : "Stop"}
               </button>
             )}
-            {!withPi && !activeRun && !held && <button type="button" className="btn btn-pi" onClick={() => setHandoffOpen(true)}>
-              <Terminal aria-hidden className="size-3.5" />
-              Open in Pi
-            </button>}
-            {!showReviewSummary && !withPi && !held && thread && <Link to="#decision" className="btn btn-ghost">
-              {waiting ? "Jump to decision" : "Latest activity"} ↓
-            </Link>}
             {!withPi && !inBatch && itemFinished && item.latestWork.mode !== "release" && item.state !== "merged" && item.state !== "released" && item.state !== "partial" && (
               <button
                 type="button"
@@ -236,11 +270,11 @@ function RunPage({ runId }: { runId: number }) {
       {showReviewSummary && (
         <section
           aria-label="Review summary"
-          className="grid gap-3 rounded-[12px] border border-steel/45 bg-inkwell/55 px-4 py-3.5 text-[13px]"
+          className="grid gap-2 rounded-[10px] border border-steel/45 bg-inkwell/50 px-3.5 py-2.5 text-[13px]"
         >
-          <div className="grid gap-2.5 sm:grid-cols-3">
-            <div className="grid content-start gap-0.5">
-              <span className="section-label">Executed check</span>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+            <span>
+              <span className="text-fog">Check: </span>
               <span
                 className={
                   checkRun.checkStatus === "passed"
@@ -258,41 +292,37 @@ function RunPage({ runId }: { runId: number }) {
                       ? "Did not run (agent report only)"
                       : "None configured (agent report only)"}
               </span>
-            </div>
-            <div className="grid content-start gap-0.5">
-              <span className="section-label">Changed files</span>
-              <span className="text-bone">
-                {changedFiles.length > 0 ? (
-                  <>
-                    {changedFiles.length} file{changedFiles.length === 1 ? "" : "s"} (
-                    <span className="text-green">+{diffTotals.additions}</span>{" "}
-                    <span className="text-red">−{diffTotals.deletions}</span>)
-                  </>
-                ) : item.withChanges ? (
-                  `${item.withChanges.commits ?? 0} commit${(item.withChanges.commits ?? 0) === 1 ? "" : "s"} on branch`
-                ) : (
-                  "No repository diff"
-                )}
-              </span>
-            </div>
-            <div className="grid content-start gap-0.5">
-              <span className="section-label">Release scope</span>
-              <span className="text-bone">
-                {showRelease
-                  ? `Manual release onto ${releasePreview?.base ?? job?.baseRef ?? "base branch"}`
-                  : item.state === "released"
-                    ? "Released"
-                    : item.state === "partial"
-                      ? "Partly released"
-                      : waiting
-                        ? "Waiting for start approval"
-                        : job?.releaseInstructions
-                          ? job.autoRelease
-                            ? "Auto-release on passing check"
-                            : `Manual release onto ${job.baseRef}`
-                          : "Branch only (no release step)"}
-              </span>
-            </div>
+            </span>
+            <span aria-hidden className="text-steel">·</span>
+            <span className="text-bone">
+              {changedFiles.length > 0 ? (
+                <>
+                  {changedFiles.length} file{changedFiles.length === 1 ? "" : "s"} (
+                  <span className="text-green">+{diffTotals.additions}</span>{" "}
+                  <span className="text-red">−{diffTotals.deletions}</span>)
+                </>
+              ) : item.withChanges ? (
+                `${item.withChanges.commits ?? 0} commit${(item.withChanges.commits ?? 0) === 1 ? "" : "s"} on branch`
+              ) : (
+                "No repository diff"
+              )}
+            </span>
+            <span aria-hidden className="text-steel">·</span>
+            <span className="text-fog">
+              {showRelease
+                ? `Manual release onto ${releasePreview?.base ?? job?.baseRef ?? "base branch"}`
+                : item.state === "released"
+                  ? "Released"
+                  : item.state === "partial"
+                    ? "Partly released"
+                    : waiting
+                      ? "Waiting for start approval"
+                      : job?.releaseInstructions
+                        ? job.autoRelease
+                          ? "Auto-release on passing check"
+                          : `Manual release onto ${job.baseRef}`
+                        : "Branch only (no release step)"}
+            </span>
           </div>
           {touchedHooks.length > 0 && (
             <p className="flex items-center gap-1.5 text-[12.5px] font-semibold text-amber">
@@ -300,36 +330,6 @@ function RunPage({ runId }: { runId: number }) {
               Touches check/hook files ({touchedHooks.join(", ")}). Review those diffs before releasing.
             </p>
           )}
-          <nav aria-label="Jump to review sections" className="flex flex-wrap items-center gap-1.5 border-t border-steel/35 pt-2.5">
-            {timeline.length > 0 && (
-              <a href="#report" className="btn btn-ghost btn-sm">
-                Agent report ↓
-              </a>
-            )}
-            {showChanges && (
-              <>
-                <a href="#checks" className="btn btn-ghost btn-sm">
-                  Executed checks ↓
-                </a>
-                <a href="#changes" className="btn btn-ghost btn-sm">
-                  Changed files{changedFiles.length > 0 ? ` (${changedFiles.length})` : ""} ↓
-                </a>
-              </>
-            )}
-            {showRelease && (
-              <a href="#release" className="btn btn-primary btn-sm">
-                Release decision ↓
-              </a>
-            )}
-            {!showRelease && !held && !withPi && thread && (
-              <a href="#decision" className="btn btn-primary btn-sm">
-                Decision ↓
-              </a>
-            )}
-            <a href="#log" className="btn btn-ghost btn-sm">
-              Details &amp; log ↓
-            </a>
-          </nav>
         </section>
       )}
 
@@ -337,35 +337,7 @@ function RunPage({ runId }: { runId: number }) {
         <SideChat key={panel.chatId ?? "new"} scope={{ runId }} suggestedDir={job?.repoPath} chatId={panel.chatId}
           setChatId={panel.setChatId} onClose={panel.onClose} onItemsChanged={poll.refresh} />
       )}
-      {(item.runs.length > 1 || !!item.chats?.length) && (
-        <section aria-label="Item history" className="grid min-w-0 grid-cols-1 gap-3 border-t border-steel/35 pt-3">
-          {item.runs.length > 1 && (
-            <nav aria-label="Runs in this item" className="grid max-h-52 gap-0.5 overflow-y-auto">
-              {item.runs.map((entry) => (
-                <Link key={entry.id} aria-current={entry.id === runId ? "page" : undefined}
-                  to={`/runs/${entry.id}${entry.status === "awaiting_approval" ? "#latest" : "#report"}`}
-                  className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md px-2 py-1.5 text-[13px] hover:bg-channel/60 aria-[current=page]:bg-channel">
-                  <span className={entry.id === runId ? "font-bold text-amber" : "font-semibold"}>Run #{entry.id}</span>
-                  <span className="grow text-fog">{runRelation(entry)}</span>
-                  <StatusPill run={entry} />
-                </Link>
-              ))}
-            </nav>
-          )}
-          {!!item.chats?.length && (
-            <div className="min-w-0">
-              <h2 className="text-[13px] font-semibold text-fog">Related chats ({item.chats.length})</h2>
-              <RelatedChats chats={item.chats} selected={panel.chatId} onOpen={panel.setChatId} />
-            </div>
-          )}
-        </section>
-      )}
 
-      {item.root.payload && (
-        <div id="submission" tabIndex={-1} className="min-w-0 border-y border-steel/30 py-5">
-          <Submission payload={item.root.payload} />
-        </div>
-      )}
       <ErrorNote error={actionError} />
       {poll.error && <p role="alert" className="text-red">Couldn't refresh this item. Showing the last known activity.</p>}
 
@@ -379,31 +351,6 @@ function RunPage({ runId }: { runId: number }) {
         </section>
       )}
 
-      {batch && (
-        <section aria-label="Batch membership" className="grid gap-2 text-[13px]">
-          <p>
-            <Link className="font-semibold text-amber hover:underline" to={`/runs/${batch.id}`}>Batch #{batch.id}</Link>
-            {` (${batch.outcome}) · Items: `}
-            {batch.members.map(({ itemId }) => (
-              <Link key={itemId} to={`/runs/${itemId}`} className="mr-2 text-amber hover:underline">#{itemId}</Link>
-            ))}
-          </p>
-          {!held && batch.id === item.id && itemFinished && !item.runs.some((r) => r.mode === "release") && (
-            <>
-              <p>Review every member before releasing. Splitting restores the originals and keeps the combined branch.</p>
-              <div className="flex flex-wrap gap-2">
-                <button type="button" className="btn btn-ghost" onClick={() => void act(() => api.decideBatch(item.id, item.latest.id, "split"))}>Split batch</button>
-                {item.latestWork.status === "succeeded" && (
-                  <button type="button" className="btn btn-ghost" onClick={() => {
-                    if (window.confirm("Resolve all members without releasing the combined branch?")) void act(() => api.decideBatch(item.id, item.latest.id, "accept"));
-                  }}>Accept without release</button>
-                )}
-              </div>
-            </>
-          )}
-        </section>
-      )}
-
       {itemFailed && itemFinished && (
         <section aria-label="Why it failed" className="grid gap-3 rounded-[12px] border border-red/45 bg-red/10 p-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
@@ -413,7 +360,7 @@ function RunPage({ runId }: { runId: number }) {
                 {resolution?.title ?? (latestWork.status === "timed_out" ? "Timed out" : "Run failed")}
               </p>
               <p className="text-[13px] leading-relaxed break-words text-bone">
-                {failureCause ?? "No error line captured; check the log below."}
+                {failureCause ?? "No error line captured; check the log tab."}
               </p>
               {isPendingRelease(item) && <ReleaseChecks item={item} job={job} now={now} />}
             </div>
@@ -436,7 +383,6 @@ function RunPage({ runId }: { runId: number }) {
                   </button>
                 </>
               )}
-
             </div>
           </div>
           {resolution && (
@@ -560,78 +506,202 @@ function RunPage({ runId }: { runId: number }) {
         </section>
       )}
 
-      {timeline.length > 0 && (
-        <section aria-label="Conversation" className="grid min-w-0 gap-7">
-          {timeline.map(({ key, content }, index) => (
-            <div key={key} id={index === timeline.length - 1 ? "latest" : undefined} tabIndex={-1} className="min-w-0 wrap-anywhere">
-              <div id={key === `run-${run.id}` ? "report" : undefined} tabIndex={-1}>{content}</div>
-            </div>
-          ))}
+      {batch && (
+        <section aria-label="Batch membership" className="grid gap-2 text-[13px]">
+          <p>
+            <Link className="font-semibold text-amber hover:underline" to={`/runs/${batch.id}`}>Batch #{batch.id}</Link>
+            {` (${batch.outcome}) · Items: `}
+            {batch.members.map(({ itemId }) => (
+              <Link key={itemId} to={`/runs/${itemId}`} className="mr-2 text-amber hover:underline">#{itemId}</Link>
+            ))}
+          </p>
+          {!held && batch.id === item.id && itemFinished && !item.runs.some((r) => r.mode === "release") && (
+            <>
+              <p>Review every member before releasing. Splitting restores the originals and keeps the combined branch.</p>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className="btn btn-ghost" onClick={() => void act(() => api.decideBatch(item.id, item.latest.id, "split"))}>Split batch</button>
+                {item.latestWork.status === "succeeded" && (
+                  <button type="button" className="btn btn-ghost" onClick={() => {
+                    if (window.confirm("Resolve all members without releasing the combined branch?")) void act(() => api.decideBatch(item.id, item.latest.id, "accept"));
+                  }}>Accept without release</button>
+                )}
+              </div>
+            </>
+          )}
         </section>
       )}
-      {!timeline.length && <div id="latest" tabIndex={-1} />}
-      {reply && replyRun && (
-        <Reply
-          reply={reply}
-          runId={replyRun.id}
-          stale={replyStale}
-          replied={item.replied}
-          onChange={(value) =>
-            void act(async () => {
-              if (value) await api.markReplied(replyRun.id, true);
-              else await Promise.all(item.runs.filter((r) => r.repliedAt).map((r) => api.markReplied(r.id, false)));
-            })
-          }
-        />
-      )}
+
+      <div role="tablist" aria-label="Item review tabs" className="flex items-center gap-1 overflow-x-auto border-b border-steel/40">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "report"}
+          onClick={() => selectTab("report")}
+          className={`inline-flex min-h-10 shrink-0 cursor-pointer items-center gap-1.5 border-b-2 px-3 py-2 text-[13.5px] font-semibold transition-colors ${
+            activeTab === "report" ? "border-amber text-bone" : "border-transparent text-fog hover:border-steel/60 hover:text-bone"
+          }`}
+        >
+          Report &amp; Thread
+          {item.runs.length > 1 && (
+            <span className={`rounded-full px-1.5 py-0.5 text-[11px] leading-none tabular-nums ${activeTab === "report" ? "bg-amber/15 text-amber" : "bg-channel text-fog"}`}>
+              {item.runs.length}
+            </span>
+          )}
+        </button>
+        {showChanges && (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "changes"}
+            onClick={() => selectTab("changes")}
+            className={`inline-flex min-h-10 shrink-0 cursor-pointer items-center gap-1.5 border-b-2 px-3 py-2 text-[13.5px] font-semibold transition-colors ${
+              activeTab === "changes" ? "border-amber text-bone" : "border-transparent text-fog hover:border-steel/60 hover:text-bone"
+            }`}
+          >
+            Changes
+            {changedFiles.length > 0 && (
+              <span className={`rounded-full px-1.5 py-0.5 text-[11px] leading-none tabular-nums ${activeTab === "changes" ? "bg-amber/15 text-amber" : "bg-channel text-fog"}`}>
+                {changedFiles.length}
+              </span>
+            )}
+          </button>
+        )}
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "log"}
+          onClick={() => selectTab("log")}
+          className={`inline-flex min-h-10 shrink-0 cursor-pointer items-center gap-1.5 border-b-2 px-3 py-2 text-[13.5px] font-semibold transition-colors ${
+            activeTab === "log" ? "border-amber text-bone" : "border-transparent text-fog hover:border-steel/60 hover:text-bone"
+          }`}
+        >
+          Checks &amp; Log
+        </button>
+      </div>
+
+      <div hidden={activeTab !== "report"} className="grid min-w-0 grid-cols-1 gap-6">
+        {(orderedRuns.length > 1 || !!item.chats?.length) && (
+          <section aria-label="Item history" className="grid min-w-0 grid-cols-1 gap-3 rounded-[10px] border border-steel/35 bg-inkwell/35 p-3">
+            {orderedRuns.length > 1 && (
+              <nav aria-label="Runs in this item" className="grid max-h-48 gap-0.5 overflow-y-auto">
+                {orderedRuns.map((entry) => (
+                  <Link key={entry.id} aria-current={entry.id === runId ? "page" : undefined}
+                    to={`/runs/${entry.id}${entry.status === "awaiting_approval" ? "#latest" : "#report"}`}
+                    onClick={() => selectTab("report")}
+                    className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md px-2 py-1.5 text-[13px] hover:bg-channel/60 aria-[current=page]:bg-channel">
+                    <span className={entry.id === runId ? "font-bold text-amber" : "font-semibold"}>Run #{entry.id}</span>
+                    <span className="grow text-fog">{runRelation(entry)}</span>
+                    <StatusPill run={entry} />
+                  </Link>
+                ))}
+              </nav>
+            )}
+            {!!item.chats?.length && (
+              <div className="min-w-0">
+                <h2 className="text-[13px] font-semibold text-fog">Related chats ({item.chats.length})</h2>
+                <RelatedChats chats={item.chats} selected={panel.chatId} onOpen={panel.setChatId} />
+              </div>
+            )}
+          </section>
+        )}
+
+        {item.root.payload && (
+          hasReport ? (
+            <details id="submission" tabIndex={-1} className="min-w-0 rounded-[10px] border border-steel/35 bg-inkwell/30 px-4 py-2.5">
+              <summary className="flex min-h-8 cursor-pointer items-center justify-between gap-3 text-[13px] font-semibold text-fog hover:text-bone">
+                <span>Original submission</span>
+                {submissionHeadline && <span className="truncate font-normal text-fog/80">{submissionHeadline}</span>}
+              </summary>
+              <div className="mt-3 border-t border-steel/30 pt-3">
+                <Submission payload={item.root.payload} />
+              </div>
+            </details>
+          ) : (
+            <div id="submission" tabIndex={-1} className="min-w-0 rounded-[10px] border border-steel/35 bg-inkwell/30 px-4 py-3.5">
+              <Submission payload={item.root.payload} />
+            </div>
+          )
+        )}
+
+        {timeline.length > 0 && (
+          <section aria-label="Conversation" className="grid min-w-0 gap-6">
+            {timeline.map(({ key, content }, index) => (
+              <div key={key} id={index === timeline.length - 1 ? "latest" : undefined} tabIndex={-1} className="min-w-0 wrap-anywhere">
+                <div id={key === `run-${run.id}` ? "report" : undefined} tabIndex={-1}>{content}</div>
+              </div>
+            ))}
+          </section>
+        )}
+        {!timeline.length && <div id="latest" tabIndex={-1} />}
+        {reply && replyRun && (
+          <Reply
+            reply={reply}
+            runId={replyRun.id}
+            stale={replyStale}
+            replied={item.replied}
+            onChange={(value) =>
+              void act(async () => {
+                if (value) await api.markReplied(replyRun.id, true);
+                else await Promise.all(item.runs.filter((r) => r.repliedAt).map((r) => api.markReplied(r.id, false)));
+              })
+            }
+          />
+        )}
+      </div>
 
       {showChanges && item.withChanges && (
-        <Changes
-          key={`changes-${item.withChanges.id}`}
-          run={item.withChanges}
-          job={job}
-          wholeBranch
-          shipped={item.state === "released" || item.state === "partial" || item.state === "merged"}
-          touchedHooks={touchedHooks}
-          focusFile={focusFile}
-          onFilesLoaded={handleFilesLoaded}
-        />
+        <div hidden={activeTab !== "changes"} className="min-w-0">
+          <Changes
+            key={`changes-${item.withChanges.id}`}
+            run={item.withChanges}
+            job={job}
+            wholeBranch
+            shipped={item.state === "released" || item.state === "partial" || item.state === "merged"}
+            touchedHooks={touchedHooks}
+            focusFile={focusFile}
+            onFilesLoaded={handleFilesLoaded}
+          />
+        </div>
+      )}
+
+      {activeTab === "log" && (
+        <div id="log" tabIndex={-1} className="grid gap-4 rounded-[12px] border border-steel/35 bg-inkwell/30 p-4">
+          <RunDetails run={run} job={job} handoff={item.handoffs?.find((h) => h.runId === run.id) ?? null} />
+          <div className="grid gap-1.5">
+            <span className="text-[12px] font-semibold text-fog">Log · Run #{run.id}</span>
+            <LogView key={run.id} runId={run.id} live={selectedActive} />
+          </div>
+        </div>
       )}
 
       {showRelease && job && (
-        <ReleaseBox
-          key={`release-${item.latest.id}`}
-          item={item}
-          job={job}
-          onReleased={() => void poll.refresh()}
-          onPreviewLoaded={handlePreviewLoaded}
-        />
-      )}
-
-      {!held && !withPi && thread && (
-        <div id="decision" tabIndex={-1} className="scroll-mt-6">
-          <Composer key={item.id} item={item} job={job} thread={thread} busy={activeRun} stale={!!poll.error}
-            onStarted={poll.refresh} onDismiss={waiting ? () => void act(() => api.cancelRun(waiting.id)) : undefined} />
+        <div className="sticky-actions">
+          <ReleaseBox
+            key={`release-${item.latest.id}`}
+            item={item}
+            job={job}
+            onReviewDiff={() => selectTab("changes")}
+            onReleased={() => void poll.refresh()}
+            onPreviewLoaded={handlePreviewLoaded}
+          />
         </div>
       )}
-      {item.root.payload && <Link to="#submission" className="justify-self-start text-[13px] text-fog hover:text-bone">↑ Original submission</Link>}
 
-      <div id="log" tabIndex={-1}>
-        <Disclosure
-          key={`inspect-${run.id}`}
-          title={`Details & log · Run #${run.id}${item.runs.length > 1 ? " (selected)" : ""}`}
-          defaultOpen={selectedActive || selectedFailed}
-        >
-          <div className="grid gap-4 px-4 py-4">
-            <RunDetails run={run} job={job} handoff={item.handoffs?.find((h) => h.runId === run.id) ?? null} />
-
-            <div className="grid gap-1.5">
-              <span className="text-[12px] font-semibold text-fog">Log</span>
-              <LogView key={run.id} runId={run.id} live={selectedActive} />
-            </div>
-          </div>
-        </Disclosure>
-      </div>
+      {!held && !withPi && thread && activeTab === "report" && (
+        <div id="decision" tabIndex={-1} className="scroll-mt-6">
+          <Composer
+            key={item.id}
+            item={item}
+            job={job}
+            thread={thread}
+            busy={activeRun}
+            stale={!!poll.error}
+            secondarySend={showRelease}
+            onStarted={poll.refresh}
+            onDismiss={waiting ? () => void act(() => api.cancelRun(waiting.id)) : undefined}
+          />
+        </div>
+      )}
 
       {handoffOpen && (
         <HandoffDialog
@@ -658,23 +728,22 @@ function RelatedOutcomes({ item }: { item: Item }) {
   if (error) return <Link className="text-sm text-fog underline" to={outcomeView}>Review outcomes</Link>;
   if (!data) return null;
   const linked = data.filter(row => row.items.some(i => i.itemId === item.id || i.batchId === item.id));
-  if (!linked.length) return <Link className="inline-flex min-h-9 items-center gap-2 justify-self-start text-sm font-medium text-fog hover:text-amber"
+  if (!linked.length) return <Link className="inline-flex min-h-8 items-center gap-1.5 justify-self-start text-[13px] font-medium text-fog hover:text-amber"
     state={{ outcomeDraft: { goal: "", success: "", itemIds: [item.id] } }} to={outcomeView}>
-    <Target aria-hidden className="size-4" />Track outcome
+    <Target aria-hidden className="size-3.5" />Track outcome
   </Link>;
-  return <section aria-label="Linked outcomes" className="grid gap-3 border-t border-steel/40 pt-3">
-    {linked.map(o => <div key={o.id} className="grid gap-1">
-      <Link className="inline-flex min-h-8 items-center gap-2 justify-self-start text-sm font-semibold text-amber hover:underline" to={`/outcomes?id=${o.id}`}>
-        <Target aria-hidden className="size-4 shrink-0" /><span className="wrap-anywhere">{o.goal}</span>
+  return <section aria-label="Linked outcomes" className="grid gap-2 border-t border-steel/35 pt-2.5">
+    {linked.map(o => <div key={o.id} className="grid gap-0.5">
+      <Link className="inline-flex min-h-7 items-center gap-1.5 justify-self-start text-[13.5px] font-semibold text-amber hover:underline" to={`/outcomes?id=${o.id}`}>
+        <Target aria-hidden className="size-3.5 shrink-0" /><span className="wrap-anywhere">{o.goal}</span>
       </Link>
-      {o.status === "open" ? <p className="max-w-prose text-sm whitespace-pre-wrap text-fog wrap-anywhere">Success criteria: {o.success}</p> :
-        <span className="text-sm text-fog">{o.status === "verified" ? "Owner verified" : "Stopped"}</span>}
+      {o.status === "open" ? <p className="max-w-prose text-[13px] whitespace-pre-wrap text-fog wrap-anywhere">Success criteria: {o.success}</p> :
+        <span className="text-[13px] text-fog">{o.status === "verified" ? "Owner verified" : "Stopped"}</span>}
     </div>)}
   </section>;
 }
 
-function ItemHeader({ run, item, job, actions, openChat, reviewNav }: {
-  reviewNav: boolean;
+function ItemHeader({ run, item, job, actions, openChat }: {
   run: Run; item: Item; job: Job | null; actions: ReactNode; openChat: (id: number) => void;
 }) {
   const { reference, kind } = itemFields(item.root);
@@ -682,7 +751,7 @@ function ItemHeader({ run, item, job, actions, openChat, reviewNav }: {
   const proposal = item.state === "approval" && (!item.latestHandoff || item.latestHandoff.returnedAt) ? latestProposal(item) : null;
   const sourceChat = run.sourceChatId;
   return (
-    <header className="grid min-w-0 gap-3">
+    <header className="grid min-w-0 gap-2.5">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-fog">
         <Link to="/inbox" className="hover:text-bone">Inbox</Link>
         <span aria-hidden>/</span>
@@ -697,14 +766,12 @@ function ItemHeader({ run, item, job, actions, openChat, reviewNav }: {
         {submission ?? job?.name ?? `Run #${run.id}`}
         {(submission || job) && <span className="ml-3 inline-block align-middle font-mono text-sm font-medium tracking-normal text-fog">Run #{run.id}</span>}
       </h1>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-[13px] text-fog">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[13px] text-fog">
         {item.runs.length === 1 && <span>{runRelation(run)}</span>}
         <span>{dateTime(run.startedAt ?? run.createdAt)}</span>
         <FlowLink run={run} />
         {sourceChat && <button type="button" onClick={() => openChat(sourceChat)} className="hover:text-bone">Started by chat #{sourceChat}</button>}
         <span>{run.mode === "command" ? "Command" : agentLabel(run.agent)}{job && ` · ${repoName(job.repoPath)}`}</span>
-        {!reviewNav && run.status !== "awaiting_approval" && <Link to="#report" className="hover:text-bone">Report ↓</Link>}
-        {!reviewNav && <Link to="#log" className="hover:text-bone">Details &amp; log ↓</Link>}
       </div>
       {proposal?.status === "succeeded" && proposal.summaryHeadline && proposal.summaryHeadline !== submission && (
         <p className="max-w-prose text-sm leading-relaxed wrap-anywhere">

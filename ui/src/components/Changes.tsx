@@ -216,17 +216,6 @@ function FileList({
     });
   };
 
-  const jumpToFile = (path: string) => {
-    setOpenSet((current) => {
-      if (current.has(path)) return current;
-      const next = new Set(current);
-      next.add(path);
-      return next;
-    });
-    setHighlighted(path);
-    scrollToFile(path);
-  };
-
   useEffect(() => {
     if (!focusFile) return;
     scrollToFile(focusFile.path);
@@ -261,107 +250,58 @@ function FileList({
   };
 
   return (
-    <div className="grid gap-3">
+    <div role="navigation" aria-label="Changed files navigator" className="grid gap-2.5">
       {files.length > 0 && (
-        <nav
-          aria-label="Changed files navigator"
-          className="grid gap-2 rounded-[12px] border border-steel/40 bg-inkwell/45 p-3"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-bone">
-              <FileCode2 aria-hidden className="size-3.5 text-amber" />
-              Changed files ({files.length})
-            </span>
-            <div className="flex flex-wrap items-center gap-2">
-              {files.length > 3 && (
-                <div className="relative">
-                  <Search aria-hidden className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-fog" />
-                  <input
-                    type="search"
-                    aria-label="Filter changed files"
-                    placeholder="Filter files…"
-                    value={filterText}
-                    onChange={(e) => setFilterText(e.target.value)}
-                    className="field !min-h-[30px] !w-[180px] !py-1 !pr-2.5 !pl-8 !text-[12.5px]"
-                  />
-                </div>
-              )}
-              {files.length > 1 && (
-                <button type="button" className="btn btn-ghost btn-sm" onClick={toggleAll}>
-                  {allOpen ? "Collapse all" : "Expand all"}
-                </button>
-              )}
-            </div>
-          </div>
-
-          {visibleFiles.length === 0 ? (
-            <p className="text-[12.5px] text-fog">
-              No changed files match “{filterText}”.{" "}
-              <button type="button" className="font-semibold text-amber hover:underline" onClick={() => setFilterText("")}>
-                Clear filter
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-bone">
+            <FileCode2 aria-hidden className="size-3.5 text-amber" />
+            Changed files ({files.length})
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {files.length > 3 && (
+              <div className="relative">
+                <Search aria-hidden className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-fog" />
+                <input
+                  type="search"
+                  aria-label="Filter changed files"
+                  placeholder="Filter files…"
+                  value={filterText}
+                  onChange={(e) => setFilterText(e.target.value)}
+                  className="field !min-h-[30px] !w-[180px] !py-1 !pr-2.5 !pl-8 !text-[12.5px]"
+                />
+              </div>
+            )}
+            {files.length > 1 && (
+              <button type="button" className="btn btn-ghost btn-sm" onClick={toggleAll}>
+                {allOpen ? "Collapse all" : "Expand all"}
               </button>
-            </p>
-          ) : (
-            <ul className="grid max-h-56 gap-1 overflow-y-auto pr-1">
-              {visibleFiles.map(({ file, index }) => {
-                const isHook = hookSet.has(file.path);
-                const isOpen = openSet.has(file.path);
-                return (
-                  <li key={`nav-${file.path}-${index}`}>
-                    <button
-                      type="button"
-                      onClick={() => jumpToFile(file.path)}
-                      className={`flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-channel ${
-                        highlighted === file.path ? "bg-channel text-bone" : "text-bone/90"
-                      }`}
-                    >
-                      <span
-                        className="w-4 shrink-0 font-mono text-[11.5px] font-bold text-fog"
-                        title={STATUS_LABELS[file.status] ?? file.status}
-                      >
-                        {file.status}
-                      </span>
-                      <span className="min-w-0 flex-1 font-mono break-all text-bone">
-                        {file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
-                      </span>
-                      {isHook && (
-                        <span className="chip border border-amber/45 text-amber" title="Touches check or hook file">
-                          check/hook
-                        </span>
-                      )}
-                      <span className="shrink-0 font-mono text-[12px] tabular-nums">
-                        {file.additions === null ? (
-                          <span className="text-fog">binary</span>
-                        ) : (
-                          <>
-                            <span className="text-green">+{file.additions}</span>{" "}
-                            <span className="text-red">−{file.deletions}</span>
-                          </>
-                        )}
-                      </span>
-                      <span className="shrink-0 text-[11.5px] text-fog">{isOpen ? "Open" : "Jump"}</span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </nav>
+            )}
+          </div>
+        </div>
       )}
 
-      <ul className="grid gap-2">
-        {visibleFiles.map(({ file, patch, index }) => (
-          <FileDiff
-            key={`${file.path}-${index}`}
-            file={file}
-            patch={patch}
-            open={openSet.has(file.path)}
-            highlighted={highlighted === file.path}
-            isHook={hookSet.has(file.path)}
-            onToggle={() => toggleOne(file.path)}
-          />
-        ))}
-      </ul>
+      {files.length > 0 && visibleFiles.length === 0 ? (
+        <p className="text-[12.5px] text-fog">
+          No changed files match “{filterText}”.{" "}
+          <button type="button" className="font-semibold text-amber hover:underline" onClick={() => setFilterText("")}>
+            Clear filter
+          </button>
+        </p>
+      ) : (
+        <ul className="grid gap-2">
+          {visibleFiles.map(({ file, patch, index }) => (
+            <FileDiff
+              key={`${file.path}-${index}`}
+              file={file}
+              patch={patch}
+              open={openSet.has(file.path)}
+              highlighted={highlighted === file.path}
+              isHook={hookSet.has(file.path)}
+              onToggle={() => toggleOne(file.path)}
+            />
+          ))}
+        </ul>
+      )}
     </div>
   );
 }

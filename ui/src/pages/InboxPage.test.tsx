@@ -277,8 +277,7 @@ test("a job's failures wait as one card; Select all and Close N close them at on
   fireEvent.click(screen.getByRole("button", { name: "Select all" }));
   expect(screen.getByRole("region", { name: "Selected items" }).textContent).toContain("4 selected");
   expect(screen.getByRole("button", { name: "Select none" })).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Close 4" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("button", { name: "Open in Pi" }).classList.contains("btn-primary")).toBe(true);
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Close 4" })));
   expect(server.posts).toEqual([{ path: "/api/items/closed", body: { runIds: [2, 4, 6, 8], value: true } }]);
   expect((await screen.findByRole("status")).textContent).toContain("Closed 3 items");
@@ -334,7 +333,7 @@ test("on a narrow screen the chat is a dialog over the Inbox: it starts closed, 
   expect(dialog.getAttribute("aria-modal")).toBe("true");
   expect(document.activeElement).toBe(dialog);
   expect(document.querySelector("main")!.hasAttribute("inert")).toBe(true);
-  expect([...document.querySelectorAll("nav")].map((nav) => nav.closest("[inert]") !== null)).toEqual([true, true]);
+  expect([...document.querySelectorAll("nav")].map((nav) => nav.closest("[inert]") !== null)).toEqual([true, true, true]);
 
   // Escape that ends an input method's composition isn't a close.
   fireEvent.keyDown(document, { key: "Escape", isComposing: true });
@@ -452,7 +451,7 @@ test("Track outcome opens a draft for the selected items without opening Actions
   render(<RouterProvider router={router} />);
   fireEvent.click(await screen.findByRole("checkbox", { name: /Select all 3 failures/ }));
   const bar = within(screen.getByRole("region", { name: "Selected items" }));
-  expect(bar.getByRole("button", { name: "Actions", expanded: false })).toBeTruthy();
+  expect(bar.getByRole("button", { name: "Options", expanded: false })).toBeTruthy();
   const track = bar.getByRole("link", { name: "Track outcome" });
   expect(track.getAttribute("href")).toBe(outcomeView);
   await act(async () => fireEvent.click(track));
@@ -470,9 +469,9 @@ test("selection limits and keyboard dismissal leave the draft and selection inta
   expect(bar.getByText(/up to 50 items/)).toBeTruthy();
   const note = bar.getByLabelText("Note for selected items");
   fireEvent.change(note, { target: { value: "Investigate" } });
-  const toggle = bar.getByRole("button", { name: "Actions" });
+  const toggle = bar.getByRole("button", { name: "Options" });
   fireEvent.click(toggle);
-  fireEvent.keyDown(bar.getByRole("button", { name: "Close 51" }), { key: "Escape" });
+  fireEvent.keyDown(bar.getByRole("button", { name: "Fix & re-run" }), { key: "Escape" });
   expect(document.activeElement).toBe(toggle);
   expect(toggle.getAttribute("aria-expanded")).toBe("false");
   expect(bar.getByDisplayValue("Investigate")).toBe(note);
@@ -488,7 +487,7 @@ test("a single selection prioritizes Pi and retains the item composer", async ()
   expect(screen.getByRole("button", { name: "Continue in item" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Open in Pi" }).classList.contains("btn-primary")).toBe(true);
   expect(screen.queryByRole("button", { name: "Get suggestions" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Actions" }));
+  fireEvent.click(screen.getByRole("button", { name: "Options" }));
   expect(screen.queryByRole("button", { name: "Run instructions now" })).toBeNull();
 });
 
@@ -499,7 +498,7 @@ test("Enter previews the group in Pi; chat execution needs explicit instructions
   expect(screen.getByRole("button", { name: "Open in Pi" }).classList.contains("btn-primary")).toBe(true);
   expect(screen.getByRole("button", { name: "Get suggestions" }).getAttribute("aria-describedby")).toBe("suggestions-hint");
   expect(screen.queryByRole("button", { name: "Run instructions now" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Actions" }));
+  fireEvent.click(screen.getByRole("button", { name: "Options" }));
   const execute = screen.getByRole("button", { name: "Run instructions now" });
   const note = screen.getByLabelText("Note for selected items");
   fireEvent.change(note, { target: { value: "  " } });
@@ -571,9 +570,8 @@ test("handed-off items stay out of single, selected and all starts until explici
   expect(screen.getAllByRole("button", { name: "Start" })).toHaveLength(1);
   expect(screen.queryByRole("button", { name: "Start all 2" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Select all" }));
-  fireEvent.click(screen.getByRole("button", { name: "Actions" }));
   expect(screen.getByRole("button", { name: "Start 1" })).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Combine 2 into one run" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Combine 2" })).toBeNull();
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Return 1 item to Inbox" })));
   expect(server.posts).toEqual([{ path: "/api/handoffs/return", body: { handoffIds: [15] } }]);
@@ -612,9 +610,8 @@ test("selecting multiple items lets you pick an agent/model (e.g. pi:agy), give 
     const bar = screen.getByRole("region", { name: "Selected items" });
     expect(bar.textContent).toContain("2 selected");
     expect(bar.textContent).toContain("my-ai");
-    fireEvent.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("button", { name: "Combine 2 into one run" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Start 2 separately" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Combine 2" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Start 2" })).toBeTruthy();
 
     // Pick Pi · agy carbon from the dropdown and type a natural-language note.
     const agentSelect = await screen.findByRole("combobox", { name: "Agent for selected items" });
@@ -644,8 +641,7 @@ test("selecting multiple items lets you pick an agent/model (e.g. pi:agy), give 
     fireEvent.click(screen.getByRole("button", { name: "+1 more in my-ai" }));
     const noteInput2 = screen.getByRole("textbox", { name: "Note for selected items" });
     fireEvent.change(noteInput2, { target: { value: "Ship both Myai fixes in one branch" } });
-    fireEvent.click(screen.getByRole("button", { name: "Actions" }));
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Combine 2 into one run" })));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Combine 2" })));
     expect(server.posts[1]).toEqual({
       path: "/api/items/batch",
       body: {
@@ -660,7 +656,7 @@ test("selecting multiple items lets you pick an agent/model (e.g. pi:agy), give 
     fireEvent.click(screen.getByRole("checkbox", { name: "Select all 3 failures of Site sync" }));
     const noteInput3 = screen.getByRole("textbox", { name: "Note for selected items" });
     fireEvent.change(noteInput3, { target: { value: "Check why Site sync failed and fix the script" } });
-    fireEvent.click(screen.getByRole("button", { name: "Actions" }));
+    fireEvent.click(screen.getByRole("button", { name: "Options" }));
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Run instructions now" })));
     expect(server.posts[2]).toEqual({
       path: "/api/chats",

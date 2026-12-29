@@ -10,7 +10,7 @@ import { api } from "@/lib/api";
 import { dateTime, queuedBehind, relativeTime, runDelaySummary } from "@/lib/format";
 import { failureText, withPi } from "@/lib/inbox";
 import { isWaitingState, itemTitle, type Item } from "@/lib/items";
-import { workPages } from "@/lib/navigation";
+import { inboxPages } from "@/lib/navigation";
 import { useItemRows } from "@/lib/useItems";
 import { ManagerName } from "@/lib/useManager";
 import { useNow, usePoll, useRefreshOnChange } from "@/lib/usePoll";
@@ -58,7 +58,9 @@ function itemRow(item: Item, task: string | undefined, now: number): Row {
       : <ItemPill item={item} />,
     detail: active ? active.live?.headline ?? queuedBehind(active) ?? runDelaySummary(active, now)
       : state === "failed" ? failureText(item) : state === "partial" ? latestWork.stillToShip : null,
-    handoff: !held && !heldByBatch && !active && state !== "running" ? { kind: "item", runId: item.latest.id, title } : undefined,
+    handoff: stage === "attention" && !held && !heldByBatch && !active && state !== "running"
+      ? { kind: "item", runId: item.latest.id, title }
+      : undefined,
   };
 }
 
@@ -146,9 +148,18 @@ export function WorkPage() {
     if (findings.error) void findings.refresh();
   }
 
+  const runningTotal = groups.find(group => group.key === "running")?.entries.length ?? 0;
+  const attentionTotal = groups.find(group => group.key === "attention")?.entries.length ?? 0;
+
   return <>
-    <PageHeader title="Work" actions={workPages.map(({ label, to }) =>
-      <Link key={to} className="btn btn-ghost btn-sm" to={to}>{label}</Link>)} />
+    <PageHeader
+      title="Work"
+      tabs={{
+        label: "Inbox views",
+        pages: inboxPages,
+        counts: !loading && !error ? { "/inbox": attentionTotal, "/work": runningTotal } : undefined,
+      }}
+    />
     <div className="grid min-w-0 grid-cols-1 gap-4">
       <div role="group" aria-label="Filter work" className="segmented max-w-full flex-wrap justify-self-start">
         {groups.map(({ key, label, entries }) => <button type="button" key={key} aria-pressed={filter === key}

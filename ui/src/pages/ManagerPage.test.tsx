@@ -648,3 +648,33 @@ test("follow-up and reply cards collapse branch metadata and worker prompts by d
   expect(replyDetails.open).toBe(false);
   expect(replyDetails.textContent).toContain("Please revise the proposal to search timeouts only.");
 });
+
+test("narrow viewports show a Factory Pulse bar that expands folded per-job failures and unwrapped product names", async () => {
+  vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  try {
+    vi.spyOn(api, "jobs").mockResolvedValue([
+      { id: 27, name: "Support triage (Ktima)" },
+      { id: 31, name: "Ktima Scout daily performance" },
+    ] as Awaited<ReturnType<typeof api.jobs>>);
+    vi.spyOn(api, "outcomes").mockResolvedValue([]);
+    const rows = [
+      { id: 1, state: "running", latestWorkId: 1, runs: [{ id: 1, jobId: 27, mode: "change", status: "running", live: { headline: "Running verification" }, payload: null }] },
+      { id: 2, state: "failed", latestWorkId: 2, runs: [{ id: 2, jobId: 31, mode: "command", status: "failed", error: "Timeout", payload: null }] },
+      { id: 3, state: "failed", latestWorkId: 3, runs: [{ id: 3, jobId: 31, mode: "command", status: "failed", error: "Timeout", payload: null }] },
+    ];
+    render(<MemoryRouter><Routes>
+      <Route element={<Outlet context={{ data: [], work: { data: rows } }} />}><Route path="/" element={<Manager />} /></Route>
+    </Routes></MemoryRouter>);
+    await act(async () => frame());
+    const pulse = screen.getByRole("button", { name: /1 running.*2 waiting/ });
+    expect(pulse.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(pulse);
+    expect(pulse.getAttribute("aria-expanded")).toBe("true");
+    const summary = await screen.findByRole("complementary", { name: "Work summary" });
+    expect(summary.textContent).toContain("Ktima");
+    expect(summary.textContent).not.toContain("Support triage (Ktima)");
+    expect(summary.textContent).toContain("2 failures");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

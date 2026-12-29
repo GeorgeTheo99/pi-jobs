@@ -109,6 +109,7 @@ export function Turn({
           <Link to={`/runs/${run.id}#report`} className="text-[15px] font-bold text-bone hover:text-amber" title="Select this run for details and log">
             Run #{run.id}
           </Link>
+          {selected && <span className="rounded bg-amber/15 px-1.5 py-0.5 text-[11px] font-semibold text-amber">Selected</span>}
           <RunPill run={run} />
           <span className="chip" title="Written by the agent; compare with Executed checks and Changed files below">
             Agent-reported
@@ -192,6 +193,7 @@ function CommandTurn({ run, selected }: { run: Run; selected: boolean }) {
           <Link to={`/runs/${run.id}#report`} className="text-[15px] font-bold text-bone hover:text-amber" title="Select this run for details and log">
             Run #{run.id}
           </Link>
+          {selected && <span className="rounded bg-amber/15 px-1.5 py-0.5 text-[11px] font-semibold text-amber">Selected</span>}
           <RunPill run={run} />
           <span>Command</span>
           {run.startedAt && <span className={dur.slept ? "text-amber" : undefined}>{dur.text}</span>}

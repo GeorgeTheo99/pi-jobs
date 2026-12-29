@@ -7,12 +7,13 @@ import { agentLabel, api, type AgentId, type ItemThread, type Job, type Run } fr
 import type { Item } from "@/lib/items";
 import { Approval } from "./Approval";
 
-export function Composer({ item, thread, job, busy, stale, onStarted, onDismiss }: {
+export function Composer({ item, thread, job, busy, stale, secondarySend = false, onStarted, onDismiss }: {
   item: Item;
   thread: ItemThread;
   job: Job | null;
   busy: Run | null;
   stale: boolean;
+  secondarySend?: boolean;
   onStarted: () => Promise<unknown>;
   onDismiss?: () => void;
 }) {
@@ -74,7 +75,7 @@ export function Composer({ item, thread, job, busy, stale, onStarted, onDismiss 
           <AgentSelect ariaLabel="Model for next message" className="field min-w-0 max-w-full text-[12px] sm:max-w-64"
             value={agent === undefined ? item.latest.agentOverride ? item.latest.agent : null : agent}
             defaultLabel={agentLabel(job?.effectiveAgent ?? item.latest.agent)} disabled={disabled} onChange={setAgent} />
-          <button type="submit" className="btn btn-primary" disabled={disabled || changed || !text.trim()}>
+          <button type="submit" className={`btn ${secondarySend && !text.trim() ? "btn-pi" : "btn-primary"}`} disabled={disabled || changed || !text.trim()}>
             <SendHorizontal aria-hidden className="size-3.5" />{starting ? "Sending…" : "Send"}
           </button>
         </div>

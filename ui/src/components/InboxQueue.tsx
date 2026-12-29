@@ -51,8 +51,8 @@ export function InboxQueue({ waiting, jobs, selection, onChanged, onClose }: {
   const [split, setSplit] = useState<boolean | null>(typeof ResizeObserver === "undefined" ? false : null);
   useLayoutEffect(() => {
     if (typeof ResizeObserver === "undefined") return;
-    setSplit(container.current!.clientWidth >= 720);
-    const observer = new ResizeObserver(([entry]) => setSplit(entry.contentRect.width >= 720));
+    setSplit(container.current!.clientWidth >= 560);
+    const observer = new ResizeObserver(([entry]) => setSplit(entry.contentRect.width >= 560));
     observer.observe(container.current!);
     return () => observer.disconnect();
   }, []);
@@ -80,7 +80,7 @@ export function InboxQueue({ waiting, jobs, selection, onChanged, onClose }: {
   return (
     <div ref={container} className="min-w-0">
       {split === null ? null : split ? (
-        <div className={`grid grid-cols-[35%_minmax(0,1fr)] overflow-hidden rounded-[10px] border border-steel/50 bg-inkwell/40 ${selection.selected.size ? "[--pane:clamp(18rem,100dvh-21rem,54rem)]" : "[--pane:clamp(22rem,100dvh-12rem,60rem)]"}`}>
+        <div className={`grid grid-cols-[minmax(14.5rem,36%)_minmax(0,1fr)] overflow-hidden rounded-[10px] border border-steel/50 bg-inkwell/40 ${selection.selected.size ? "[--pane:clamp(18rem,100dvh-21rem,54rem)]" : "[--pane:clamp(22rem,100dvh-12rem,60rem)]"}`}>
           <ul aria-label="Waiting items" ref={list} className="max-h-(--pane) divide-y divide-steel/40 overflow-y-auto border-r border-steel/50 bg-midnight/60">
             {entries.map((entry, i) => {
               const items = isGroup(entry) ? entry.items : [entry];
@@ -124,7 +124,7 @@ export function InboxQueue({ waiting, jobs, selection, onChanged, onClose }: {
             })}
           </ul>
           <ul id="inbox-detail" aria-label="Item details" ref={detail} tabIndex={-1}
-            className="max-h-(--pane) overflow-y-auto wrap-anywhere outline-offset-[-2px]"
+            className="flex max-h-(--pane) flex-col overflow-y-auto wrap-anywhere outline-offset-[-2px]"
             onKeyDown={(event) => {
               if (event.key === "Escape" && !event.defaultPrevented) list.current?.querySelector<HTMLButtonElement>('[aria-current="true"]')?.focus();
             }}>

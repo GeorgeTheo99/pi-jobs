@@ -334,7 +334,7 @@ export function SideChat({
               }
               hint={
                 isJobs
-                  ? "Read-only — proposes folder cards; nothing changes until you click Apply."
+                  ? "Read-only: proposes folder cards; nothing changes until you click Apply."
                   : allowedDirs.length > 0
                     ? "Has pi-jobs CLI access and direct folder access; can also propose action cards."
                     : "Has pi-jobs CLI access and proposes action cards; grant folder access above to edit repo files."
@@ -351,7 +351,7 @@ export function SideChat({
             questions={isJobs ? [] : questions}
             intent={isJobs ? "triage" : undefined}
             placeholder={isJobs ? "Ask to adjust folders or moves…" : undefined}
-            readOnlyHint={isJobs ? "Read-only — proposes updated folder cards; nothing changes until you click Apply." : undefined}
+            readOnlyHint={isJobs ? "Read-only: proposes updated folder cards; nothing changes until you click Apply." : undefined}
             onGone={itemScope ? onClose : forget}
             openChat={itemScope ? setChatId : undefined}
             suggestedDir={suggestedDir}

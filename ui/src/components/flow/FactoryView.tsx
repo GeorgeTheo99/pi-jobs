@@ -10,6 +10,7 @@ import { useItems } from "@/lib/useItems";
 import { ManagerName } from "@/lib/useManager";
 import { usePoll } from "@/lib/usePoll";
 import { flowUrl, repoName } from "@/lib/format";
+import { jobPages } from "@/lib/navigation";
 import { ConnectionSummary, FactoryJobs, FactoryNetwork } from "./FactoryNetwork";
 import { FactoryPlanEditor, type PlanDraft } from "./FactoryPlanEditor";
 import { FactoryWork } from "./FactoryWork";
@@ -99,7 +100,7 @@ export function FactoryView({ onAsk }: { onAsk?: (prompt: string) => void }) {
   const findings = useOutletContext<InboxContext>();
   const manager = useContext(ManagerName);
   const [params, setParams] = useSearchParams();
-  const header = <PageHeader title="Factory" />;
+  const header = <PageHeader title="Factory" tabs={{ label: "Jobs views", pages: jobPages }} />;
   const [draft, setDraft] = useState<PlanDraft | null>(null);
   const [notice, setNotice] = useState("");
   const [jobQuery, setJobQuery] = useState("");

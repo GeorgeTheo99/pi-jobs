@@ -30,6 +30,7 @@ import { ErrorNote, PageHeader, Skeleton, StatusPill, Switch } from "@/component
 import { agentLabel, api, type AgentId, type Job } from "@/lib/api";
 import { setCachedChat } from "@/lib/chatState";
 import { dateTime, describeSchedule, flowUrl, relativeTime, repoName } from "@/lib/format";
+import { jobPages } from "@/lib/navigation";
 import {
   AI_ORGANIZE_PRESETS,
   VALID_KIND_FILTERS,
@@ -697,15 +698,19 @@ function JobList() {
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
-                aria-expanded={pendingConfirm === "run"}
+                aria-expanded={job.kind === "agent" && !job.autoRelease && !job.approveRuns && job.enabled ? undefined : pendingConfirm === "run"}
                 disabled={rowBusy}
                 onClick={() => {
                   setMovingJobId(null);
-                  setConfirmRowAction(pendingConfirm === "run" ? null : { jobId: job.id, kind: "run" });
+                  if (job.kind === "agent" && !job.autoRelease && !job.approveRuns && job.enabled) {
+                    void runNow(job);
+                  } else {
+                    setConfirmRowAction(pendingConfirm === "run" ? null : { jobId: job.id, kind: "run" });
+                  }
                 }}
               >
                 <Play aria-hidden className="size-3.5" />
-                Run now
+                {actingJobId === job.id ? "Starting…" : "Run now"}
               </button>
             )}
 
@@ -873,7 +878,8 @@ function JobList() {
   return (
     <>
       <PageHeader
-        title="Tasks"
+        title="Jobs"
+        tabs={{ label: "Jobs views", pages: jobPages }}
         actions={
           <>
             {!selectedJobs.length && jobs && (!hasAnyFilter || !!visibleJobs.length) &&
@@ -1247,7 +1253,7 @@ function JobList() {
                   onDrop={(e) => onDropIntoFolder(e, group.name)}
                   className={`border-y border-steel/35 transition-colors ${targeted ? "bg-amber/5" : ""}`}
                 >
-                  <div className="flex flex-wrap items-center gap-3 bg-inkwell/60 px-4 py-2">
+                  <div className="folder-header flex flex-wrap items-center gap-3 bg-inkwell/60 px-4 py-2">
                     {selectionBox(group.jobs, `Select ${group.name ?? "Unfiled"} folder`)}
                     {isRenaming ? (
                       <form

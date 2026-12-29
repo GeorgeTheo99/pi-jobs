@@ -5,6 +5,7 @@ import { OpenInPi } from "@/components/OpenInPi";
 import { RunList } from "@/components/RunList";
 import { ErrorNote, PageHeader, Skeleton } from "@/components/ui";
 import { api, type Run } from "@/lib/api";
+import { inboxPages } from "@/lib/navigation";
 import { usePoll } from "@/lib/usePoll";
 
 const FILTERS: { id: string; label: string; match: (run: Run) => boolean }[] = [
@@ -28,11 +29,12 @@ export function RunsPage() {
   return (
     <>
       <PageHeader
-        title="Activity"
+        title="Runs"
         meta={runs.data?.length === 200 ? "Latest 200 runs" : undefined}
+        tabs={{ label: "Inbox views", pages: inboxPages }}
         actions={(filter === "all" || !!visible?.length) && <OpenInPi scope="activity"
           runIds={visible?.length && filter !== "all" ? visible.map(({ id }) => id) : undefined}
-          title={visible?.length && filter !== "all" ? `${visible.length} ${visible.length === 1 ? "run" : "runs"} · ${FILTERS.find((f) => f.id === filter)?.label}` : "Activity"} />}
+          title={visible?.length && filter !== "all" ? `${visible.length} ${visible.length === 1 ? "run" : "runs"} · ${FILTERS.find((f) => f.id === filter)?.label}` : "Runs"} />}
       />
       <div className="grid min-w-0 gap-4">
           <div role="group" aria-label="Filter runs" className="segmented max-w-full flex-wrap justify-self-start">

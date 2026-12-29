@@ -16,14 +16,19 @@ test("duration formats running and finished runs", () => {
   expect(duration("2026-11-09T09:30:00Z", null, NOW)).toBe("2h 30m");
 });
 
-test("describeSchedule names presets and common steps, and passes other cron through", () => {
+test("describeSchedule names presets, hourly, weekly and monthly schedules, and passes custom crons through", () => {
   expect(describeSchedule(null)).toBe("No schedule");
   expect(describeSchedule("0 6 * * *")).toBe("Daily 6:00");
   expect(describeSchedule("*/10 * * * *")).toBe("Every 10 min");
+  expect(describeSchedule("17 * * * *")).toBe("Hourly at :17");
   expect(describeSchedule("0 */2 * * *")).toBe("Every 2 hours");
   expect(describeSchedule("30 7 * * *")).toBe("Daily 7:30");
   expect(describeSchedule("0 9 * * 1-5")).toBe("Weekdays 9:00");
-  expect(describeSchedule("5 4 1 * *")).toBe("5 4 1 * *");
+  expect(describeSchedule("30 8 * * 1")).toBe("Mondays 8:30");
+  expect(describeSchedule("0 9 * * 1,3,5")).toBe("Mon, Wed, Fri 9:00");
+  expect(describeSchedule("5 4 1 * *")).toBe("Monthly on 1st at 4:05");
+  expect(describeSchedule("0 9 1,15 * *")).toBe("1st & 15th at 9:00");
+  expect(describeSchedule("5 4 1 6 *")).toBe("5 4 1 6 *");
 });
 
 test("repoName uses the last path segment", () => {
