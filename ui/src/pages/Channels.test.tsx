@@ -124,7 +124,7 @@ test("the rail and phone bar share four primary destinations and keep Inbox sele
   expect(navs).toHaveLength(2);
   for (const nav of navs) {
     const links = within(nav).getAllByRole("link");
-    expect(links.slice(0, 4).map(link => link.getAttribute("href"))).toEqual(["/", "/inbox", "/jobs", "/team"]);
+    expect(links.slice(0, 4).map(link => link.getAttribute("href"))).toEqual(["/", "/inbox", "/team", "/jobs"]);
     expect(within(nav).getByRole("link", { name: "Inbox", current: "page" })).toBeTruthy();
     expect(within(nav).getByRole("link", { name: "Jobs" })).toBeTruthy();
     expect(within(nav).queryByRole("link", { name: /Sessions|Runs|History|Outcomes|Factory|Projects|Work/ })).toBeNull();
@@ -173,6 +173,8 @@ test("profile history, streaming, send, stop and answer are scoped; notification
   const text = "**Update** [Run #1](/runs/1)";
   await server.frame({ hasEarlier: true, messages: [{ id: 12, role: "notification", text, at: 20 }] });
   expect(screen.getByRole("heading", { name: "Ellis" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Open in Pi for Ellis" })).toBeTruthy();
+  expect(within(screen.getByRole("main")).getByRole("link", { name: "Agents" }).getAttribute("href")).toBe("/team#agent-ellis");
   expect(screen.getByText(text)).toBeTruthy();
   expect(screen.queryByRole("link", { name: "Run #1" })).toBeNull();
   fireEvent.click(screen.getByText("Earlier messages"));

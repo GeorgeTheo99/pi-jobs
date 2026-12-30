@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
-import { api, type ChatWithTurns, type Job, type Run } from "@/lib/api";
+import { api, ApiError, type ChatWithTurns, type Job, type Run } from "@/lib/api";
+import type { TeamView } from "../../../shared/team";
 import { DockContext } from "@/lib/dock";
 import { toItem } from "@/lib/items";
 import { JobOverview, JobPage, JobTaskHistory } from "./JobPage";
@@ -611,7 +612,16 @@ test("safe isolated worktree agent jobs run in one click without a second confir
   }
 });
 
-test("P1 & P2: New job clarifies trigger gate, timezone, approval modes, Preflight effects, and Task history leads with time/outcome/duration", async () => {
+const repoAgent = { key: "studio", name: "Studio", repoPath: "/repos/studio", launcher: "pi:atlas", products: [], remit: "Build" };
+const team: TeamView = {
+  revision: "r1",
+  config: { schemaVersion: 1, products: [], jobs: [], profiles: [repoAgent,
+    { key: "editor", name: "Editor", launcher: "pi", products: [], remit: "Edit across repositories" },
+    { ...repoAgent, key: "lead", name: "Lead", repoPath: "/repos/lead", permissions: { messages: "owner", approve: true, release: false } },
+  ] },
+};
+
+function mockEditor() {
   vi.spyOn(api, "settings").mockResolvedValue({
     defaultAgent: "pi",
     maxConcurrent: 2,
@@ -623,7 +633,207 @@ test("P1 & P2: New job clarifies trigger gate, timezone, approval modes, Preflig
     agentInfo: [],
   });
   vi.spyOn(api, "jobs").mockResolvedValue([]);
-  vi.spyOn(api, "piModels").mockResolvedValue({ models: [], error: null });
+  vi.spyOn(api, "piModels").mockResolvedValue({ models: [{ alias: "other", name: "Other", aliases: [], group: "local", default: false }], error: null });
+  return vi.spyOn(api, "team").mockResolvedValue(team);
+}
+
+function newJob(search = "") {
+  const create = vi.spyOn(api, "createJob").mockResolvedValue(makeJob({ kind: "agent" }));
+  const router = createMemoryRouter([
+    { path: "/jobs/new", element: <JobPage /> }, { path: "/jobs/:id", element: <p>Created</p> },
+  ], { initialEntries: [`/jobs/new${search}`] });
+  render(<RouterProvider router={router} />);
+  return create;
+}
+
+const changeOwner = (value: string) => fireEvent.change(screen.getByLabelText("Responsible agent"), { target: { value } });
+const changeRepo = (value: string) => fireEvent.change(screen.getByLabelText("Repository"), { target: { value } });
+const createButton = () => screen.getByRole<HTMLButtonElement>("button", { name: "Create job" });
+
+test("Add responsibility locks the repository and uses the profile launcher unless overridden", async () => {
+  mockEditor();
+  const preflight = vi.spyOn(api, "preflightDraft").mockResolvedValue({ ok: true, warnings: [], steps: [] });
+  const create = newJob("?profile=studio&folder=Build");
+  expect((await screen.findByDisplayValue<HTMLTextAreaElement>(repoAgent.repoPath)).readOnly).toBe(true);
+  expect(document.activeElement).toBe(screen.getByLabelText("Name"));
+  expect(screen.getByRole("link", { name: /Studio/ }).getAttribute("href")).toBe("/team#agent-studio");
+  expect(screen.queryByRole("link", { name: /Jobs/ })).toBeNull();
+  const select = screen.getByLabelText<HTMLSelectElement>("Responsible agent");
+  expect(select.value).toBe("studio");
+  expect(select.selectedOptions[0].textContent).toBe("Studio");
+  expect(select.textContent).not.toContain("/repos/");
+  fireEvent.click(screen.getByText("Preflight"));
+  await screen.findByText(/Preflight passed/);
+  expect(preflight.mock.calls[0][0]).toMatchObject({ agent: "pi:atlas", repoPath: repoAgent.repoPath });
+  expect(preflight.mock.calls[0][0]).not.toHaveProperty("responsibility");
+  fireEvent.click(screen.getByText("Advanced"));
+  fireEvent.change(screen.getByLabelText("Pi model"), { target: { value: "other" } });
+  expect(screen.queryByText(/Preflight passed/)).toBeNull();
+  fireEvent.click(createButton());
+  await screen.findByText("Created");
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({ folder: "Build", agent: "pi:other", repoPath: repoAgent.repoPath,
+    responsibility: { profile: "studio", revision: "r1" } }));
+});
+
+test("late preflight results and errors cannot replace checks for a different agent, repository or launcher", async () => {
+  mockEditor();
+  const passed = { ok: true, warnings: [], steps: [] };
+  let finish!: (value: typeof passed) => void;
+  let fail!: (error: ApiError) => void;
+  const check = vi.spyOn(api, "preflightDraft")
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }))
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValue({ ...passed, ok: false });
+  newJob("?profile=studio");
+  await screen.findByDisplayValue(repoAgent.repoPath);
+  fireEvent.click(screen.getByText("Preflight"));
+  changeOwner("editor");
+  expect(screen.getByRole("link", { name: /Studio/ }).getAttribute("href")).toBe("/team#agent-studio");
+  await act(async () => finish(passed));
+  expect(screen.queryByText(/Preflight passed/)).toBeNull();
+
+  fireEvent.click(screen.getByText("Preflight"));
+  changeRepo("/repos/other");
+  await act(async () => fail(new ApiError(400, "Stale error", { repoPath: "Stale path" })));
+  expect(screen.queryByText(/Stale/)).toBeNull();
+
+  fireEvent.click(screen.getByText("Preflight"));
+  fireEvent.click(screen.getByText("Advanced"));
+  fireEvent.change(screen.getByLabelText("Pi model"), { target: { value: "other" } });
+  fireEvent.click(screen.getByText("Preflight"));
+  await screen.findByText(/Preflight found issues/);
+  expect(check.mock.lastCall?.[0]).toMatchObject({ agent: "pi:other", repoPath: "/repos/other" });
+  await act(async () => finish(passed));
+  expect(screen.queryByText(/Preflight passed/)).toBeNull();
+  expect(screen.getByText(/Preflight found issues/)).toBeTruthy();
+});
+
+test("only exact repository matches default to an agent, and explicit opt-out survives path changes", async () => {
+  mockEditor();
+  const create = newJob();
+  await screen.findByRole("option", { name: /Studio/ });
+  const select = screen.getByLabelText<HTMLSelectElement>("Responsible agent");
+  expect(screen.getByRole("link", { name: /Jobs/ }).getAttribute("href")).toBe("/jobs");
+  expect(select.selectedOptions[0].textContent).toBe("Match by repository");
+  changeRepo("/another/studio");
+  expect(screen.getByText(/No match.*unassigned/)).toBeTruthy();
+  changeRepo(repoAgent.repoPath);
+  expect(select.selectedOptions[0].textContent).toBe("Match by repository");
+  expect(screen.getByRole("combobox", { name: "Responsible agent", description: "Matched Studio." })).toBe(select);
+  changeRepo("/repos/studio-copy");
+  expect(screen.getByText(/No match.*unassigned/)).toBeTruthy();
+  changeRepo(repoAgent.repoPath);
+  changeOwner("");
+  changeRepo("/repos/lead");
+  expect(select.value).toBe("");
+  fireEvent.click(createButton());
+  await screen.findByText("Created");
+  expect(create.mock.calls[0][0]).not.toHaveProperty("responsibility");
+});
+
+test.each(["", "?profile=studio"])("a stale assignment preserves the original checkout and requires a new choice (%s)", async search => {
+  const load = mockEditor();
+  const create = newJob(search);
+  await screen.findByRole("option", { name: "Studio" });
+  if (!search) changeRepo(repoAgent.repoPath);
+  create.mockRejectedValueOnce(new ApiError(409, "Agents changed"));
+  const profiles = team.config.profiles.map(p => p.key === "studio" ? { ...p, repoPath: "/repos/moved" } : p);
+  load.mockResolvedValue({ ...team, config: { ...team.config, profiles }, revision: "r2" });
+  fireEvent.click(createButton());
+  await screen.findByText(/Choose an available agent/);
+  expect(createButton().disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Check the responsible agent" }));
+  expect(document.activeElement).toBe(screen.getByLabelText("Responsible agent"));
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(create.mock.calls[0][0]).toMatchObject({ agent: null, responsibility: { profile: "studio", revision: "r1" } });
+  changeOwner("editor");
+  fireEvent.click(createButton());
+  await screen.findByText("Created");
+  expect(create.mock.calls[1][0]).toMatchObject({ repoPath: repoAgent.repoPath, responsibility: { profile: "editor", revision: "r2" } });
+});
+
+test("an unavailable profile link can return to Agents or explicitly resume repository matching", async () => {
+  mockEditor();
+  const create = newJob("?profile=removed");
+  await screen.findByText(/Choose an available agent/);
+  expect(screen.getByRole("link", { name: /Agents/ }).getAttribute("href")).toBe("/team");
+  changeRepo(repoAgent.repoPath);
+  expect(createButton().disabled).toBe(true);
+  const match = screen.getByRole<HTMLOptionElement>("option", { name: "Match by repository" });
+  expect(match.disabled).toBe(false);
+  changeOwner(match.value);
+  expect(screen.getByText(/Matched Studio/)).toBeTruthy();
+  fireEvent.click(createButton());
+  await screen.findByText("Created");
+  expect(create.mock.calls[0][0]).toMatchObject({ repoPath: repoAgent.repoPath, responsibility: { profile: "studio", revision: "r1" } });
+});
+
+test("missing and delegated agents require an explicit choice before creating a paused unassigned job", async () => {
+  mockEditor();
+  const create = newJob("?profile=removed");
+  await screen.findByText(/Choose an available agent/);
+  changeRepo(repoAgent.repoPath);
+  expect(createButton().disabled).toBe(true);
+  changeOwner("lead");
+  expect(createButton().disabled).toBe(true);
+  expect(screen.getByLabelText<HTMLTextAreaElement>("Repository").readOnly).toBe(true);
+  fireEvent.click(screen.getByText("Leave unassigned and start paused"));
+  expect(screen.getByLabelText<HTMLInputElement>("Start paused").checked).toBe(true);
+  expect(create).not.toHaveBeenCalled();
+  fireEvent.click(createButton());
+  await screen.findByText("Created");
+  expect(create.mock.calls[0][0]).toMatchObject({ repoPath: "/repos/lead", enabled: false });
+  expect(create.mock.calls[0][0]).not.toHaveProperty("responsibility");
+});
+
+test.each([true, false])("command creation ignores the profile and paused setting (team available: %s)", async available => {
+  const load = mockEditor();
+  if (!available) load.mockRejectedValue(new Error("Offline"));
+  const create = newJob("?profile=studio");
+  if (available) await screen.findByDisplayValue(repoAgent.repoPath);
+  else {
+    await screen.findByText(/Couldn’t load agents/);
+    expect(createButton().disabled).toBe(true);
+  }
+  fireEvent.click(screen.getByLabelText("Start paused"));
+  fireEvent.click(screen.getByRole("radio", { name: "Command" }));
+  expect(screen.queryByLabelText("Responsible agent")).toBeNull();
+  fireEvent.click(createButton());
+  await screen.findByText("Created");
+  expect(create.mock.calls[0][0]).toMatchObject({ agent: null, kind: "command", enabled: true });
+  expect(create.mock.calls[0][0]).not.toHaveProperty("responsibility");
+});
+
+test("the list and detail link the owner separately from the launcher; editing cannot reassign", async () => {
+  const job = makeJob({ kind: "agent", schedule: null, agent: "pi:other", effectiveAgent: "pi:other", repoPath: repoAgent.repoPath,
+    profile: { profile: "studio", profileName: "Studio", product: null, productName: null, scope: "demo", version: 1, launcher: repoAgent.launcher, repoPath: repoAgent.repoPath } });
+  const load = mockEditor();
+  vi.mocked(api.jobs).mockResolvedValue([job]);
+  vi.spyOn(api, "job").mockResolvedValue(job);
+  vi.spyOn(api, "items").mockResolvedValue([]);
+  vi.spyOn(api, "workspace").mockRejectedValue(new Error("Unavailable"));
+  const patch = vi.spyOn(api, "patchJob").mockResolvedValue(job);
+  const list = renderJobs();
+  const owner = await screen.findByRole("link", { name: "Studio" });
+  expect(owner.getAttribute("href")).toBe("/team#agent-studio");
+  expect(owner.parentElement?.textContent).toContain("Pi · other");
+  list.unmount();
+  const router = createMemoryRouter([{ path: "/jobs/:id", element: <JobPage /> }], { initialEntries: ["/jobs/1?profile=editor"] });
+  render(<RouterProvider router={router} />);
+  expect((await screen.findByRole("link", { name: "Studio" })).getAttribute("href")).toBe("/team#agent-studio");
+  fireEvent.click(screen.getByText("Edit job"));
+  expect(screen.queryByLabelText("Responsible agent")).toBeNull();
+  expect(screen.getByLabelText<HTMLTextAreaElement>("Repository").readOnly).toBe(true);
+  fireEvent.click(screen.getByText("Save changes"));
+  await screen.findByText("Changes saved.");
+  expect(load).not.toHaveBeenCalled();
+  expect(patch.mock.calls[0][1]).toMatchObject({ expectedUpdatedAt: job.updatedAt, agent: "pi:other" });
+  expect(patch.mock.calls[0][1]).not.toHaveProperty("responsibility");
+});
+
+test("P1 & P2: New job clarifies trigger gate, timezone, approval modes, Preflight effects, and Task history leads with time/outcome/duration", async () => {
+  mockEditor();
   vi.spyOn(api, "schedulePreview").mockResolvedValue({
     valid: true,
     error: null,

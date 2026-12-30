@@ -64,12 +64,13 @@ function jobLabel(job: Job | null | undefined, jobId: number): string {
 
 /** Don't silently drop work older than the newest 500 items. Narrow the candidates before reading
  * whole runs (especially payloads). The Inbox's itemView still decides what actually needs attention. */
-export function managerRuns(store: Store): Run[] {
+export function managerRuns(store: Store, jobIds?: number[]): Run[] {
   const candidates = store.db.prepare(`
     WITH items AS (
       SELECT item_id, max(id) AS latest, max(CASE WHEN mode NOT IN ('ask','propose') THEN id END) AS work,
         max(status = 'awaiting_approval') AS approval, max(coalesce(commits,0)) AS commits
-      FROM runs GROUP BY item_id HAVING max(status IN ('queued','running')) = 0
+      FROM runs ${jobIds ? "WHERE job_id IN (SELECT value FROM json_each(?))" : ""}
+      GROUP BY item_id HAVING max(status IN ('queued','running')) = 0
     )
     SELECT i.item_id AS id, i.approval, i.commits, r.mode, r.status, r.summary, r.result_json AS result,
       EXISTS (SELECT 1 FROM batch_members WHERE batch_id=i.item_id AND outcome='active') AS batch
@@ -78,7 +79,7 @@ export function managerRuns(store: Store): Run[] {
        OR (r.mode IN ('release','ship') AND (r.status IN ('failed','timed_out') OR r.still_to_ship IS NOT NULL))
        OR (r.mode NOT IN ('release','ship') AND r.closed_at IS NULL AND
            (r.status IN ('failed','timed_out') OR i.commits OR (r.mode='change' AND r.status='succeeded')))
-    ORDER BY i.item_id`).all();
+    ORDER BY i.item_id`).all(...(jobIds ? [JSON.stringify(jobIds)] : []));
   const ids: number[] = [];
   for (const row of candidates) {
     if (!row.batch && !row.approval && !row.commits && row.mode === "change" && row.status === "succeeded") {

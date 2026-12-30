@@ -506,6 +506,7 @@ export interface Workspace extends WorkspaceSettings {
 }
 
 export interface JobDraft {
+  responsibility?: { profile: string; revision: string };
   name: string;
   description: string;
   folder: string;
@@ -816,10 +817,10 @@ function conversation(path: string) {
 
 export const api = {
   team: () => request<TeamView>("GET", "/api/team"),
-  reviewTeam: (config: TeamConfig, base: string, revision?: string) =>
-    request<TeamPreview>("POST", "/api/team", { config, base, revision }),
-  openTopic: (product: string | null, profile: string, topic: string) =>
-    request<HandoffRecord>("POST", "/api/team/open", { product, profile, topic }),
+  reviewTeam: (config: TeamConfig, base: string, revision?: string, reconnect?: string) =>
+    request<TeamPreview>("POST", "/api/team", { config, base, revision, reconnect }),
+  openTopic: (product: string | null, profile: string, topic: string, retry?: { freshHome: string; revision: string }) =>
+    request<HandoffRecord>("POST", "/api/team/open", { ...retry, product, profile, topic }),
   health: () => request<HealthInfo>("GET", "/api/health"),
   /** Checks a token without storing it. */
   session: (token?: string) => request<{ token: ApiToken }>("GET", "/api/session", undefined, token ?? tokenStore.get()),

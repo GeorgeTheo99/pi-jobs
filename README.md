@@ -10,9 +10,9 @@ the same triggers, in place of cron or launchd jobs.
 
 [**Main Chat**](#main-chat) is the home page: one shared conversation with live replies
 and clickable decisions. The [**Inbox**](#the-inbox) is still the queue, available with or
-without Pi. [**Agents**](#agent-profiles) gives each person on your team a reusable
-role, a dedicated Pi conversation and optional messaging, approval and release permissions.
-Grant these per profile, independently of the launcher or model.
+without Pi. [**Agents**](#agent-profiles) is where you talk to a repository’s Pi agent or
+a specialist. Each can own several responsibilities or none. **Jobs** is the shared list
+of those responsibilities, plus standalone tasks and commands.
 
 Each run works in a fresh git worktree, runs your check command, and leaves its changes on a
 branch for review, like a pull request. **Approve & release** then has the agent release it the
@@ -627,8 +627,8 @@ not the chat history. Role or permission changes invalidate the grant.
 
 The server can use an extra tool-free Pi review for one message every ten minutes. It can
 ask **only the sender** for read-only evidence, bring a decision to you, or leave an
-informational update alone. An internal request does not wake the recipient. Their next eligible
-turn can answer. Sent requests, read receipts and substantive replies are tracked separately
+informational update alone. [Agent wake settings](#agent-check-ins) determine whether a request
+starts a background check-in or waits for the next turn. Sent requests, read receipts and substantive replies are tracked separately
 from your unread badge, including across restarts. Unanswered requests remain in the Chief’s
 brief and are flagged after a day. Replies are not proof of completion and cannot authorize
 work or releases. Pausing autonomous work pauses follow-up. Unchecking an agent stops tracking
@@ -1017,30 +1017,75 @@ Main Chat is the conversation, not a specialist. A Chief of Staff is an ordinary
 optional agent like any other. Names confer no authority. The coordinator's peer
 address remains `@manager`; its existing permissions never transfer to a profile.
 
-Open **Agents → Add agent**. Give the agent a stable key, responsibilities and a Pi launcher.
-Choose **Messages**, review and save. Select an agent’s name to open its conversation, or
-enter a topic and select **Open in Pi** for a separate terminal conversation. Neither
-requires a project, scheduled job or outcome. Opening the same topic focuses the live tmux window or resumes the saved Pi
-session after exit. Use **Sessions** to find previous conversations.
+- **Agents → Add repository**: choose a trusted local Git checkout, review the suggested
+  name, key, launcher and check-in settings, then save. One agent per checkout. No job or
+  project is required. Scanning for repositories never enables an agent.
+- **Agents → Add agent**: create a specialist with its own workspace. Specialists can work
+  across repositories. Both kinds have a continuing identity, a mailbox and optional check-ins.
+- **Message** opens the agent's continuing web conversation. **Open in Pi** on an agent
+  or in its chat opens its separate **Home** topic in tmux. Select **Custom topic** for another
+  discussion. Reopening a topic focuses its live window or resumes the saved Pi session.
+  A changed role or launcher can require a fresh Home. Exit the old writer first and confirm
+  the new one. Previous topics remain in **Sessions**. Opening a topic does not reserve a job.
+
+Repository chats, terminal topics and background check-ins launch real Pi in the registered
+checkout with that folder's instructions and your launcher’s normal project trust settings.
+Pi reads context files such as `AGENTS.md`; for protected project skills, extensions or MCP
+settings, use Pi’s `/trust` interactively if appropriate. pi-jobs does not override trust.
+An unavailable, redirected or replaced checkout will not silently fall back to another directory.
+Restore the original, or pause assigned jobs, finish pending work, remove delegated approvals
+and releases, then **Edit** the agent to review a replacement at the same path.
+
+Persistence does not require keeping a process open. Pi resumes compatible sessions on demand.
+Web, terminal, check-in and item work use separate transcripts and writers. Agents share their
+remit, repository context and current work status, not private conversations or job memory.
+A job run still works in its own worktree. Interactive Pi runs as the server user: these are
+coordination rules, **not a sandbox**. Keep secrets out of briefs and topics.
 
 **Projects are optional context.** Add a project to share a brief, then choose which agents may
-use it. Each agent can work generally and on several projects. Select a project for a particular
-conversation or leave **No project** selected. General conversations get no project brief, not
-all of them. Even with the same topic, project and general sessions have separate transcripts
-and working directories under the state directory, not in a checkout. Pi receives the agent's
-responsibilities and the names and IDs of jobs assigned in that context, not private job memories.
-Changing a brief, role or launcher can make a conversation incompatible. Choose a new topic;
-pi-jobs never replays the old prompt. This is context separation, **not a sandbox**. Interactive
-Pi runs as the server user. Keep secrets out of briefs and topics.
+use it. Select a project for a topic or leave **No project** selected. General conversations
+receive no project brief. Projects keep distinct topic histories, even with the same name.
 
-**Assign an existing job.** Pause the agent job and finish pending runs, then edit the agent's
-**Job assignments**. Pick **Assigned · No project** or a specific project. **Not assigned** removes
-the profile but keeps the job. Save, review the job and resume it separately.
-A per-run override wins, then an explicit job launcher, then the profile's launcher, then the server
-default. The job keeps its own repository, history, workspace, checks and gates. A new profile starts
-a fresh Pi transcript, but still receives the item's job history. Use a separate job for unrelated
-projects. Reassigning a profile is not an item handoff. Use **Open in Pi** on the item to reserve it
-and **Return to pi-jobs** when finished. Command jobs and unassigned jobs need no changes.
+### Responsibilities
+
+Use **Add responsibility** on an agent, or choose **Responsible agent** in **Jobs → New job**.
+A matching checkout suggests its agent. A specialist can own jobs in several checkouts.
+Choose **Unassigned** for a standalone job. Command jobs never need an agent.
+The owner and the execution launcher are separate: a per-run override wins, then an explicit
+job launcher, the agent's launcher and finally the server default.
+
+To assign an **existing** job or delegate decision rights, pause the job and finish pending
+runs first. In **Agents → Edit → Job assignments** pick a project or **Assigned · No project**.
+**Not assigned** keeps the job but removes the assignment. Review, save, then resume separately.
+The job keeps its history, workspace, checks and gates. Only a new job with no delegated
+approval or release rights can be assigned directly on creation. Reassignment is not an item
+handoff. Use **Open in Pi** on an item to reserve it and **Return to pi-jobs** when finished.
+
+### Agent check-ins
+
+Both controls are per agent, independent of Main Chat’s own check-ins. They require messaging
+with the owner so the agent can raise a blocker. A check-in uses real Pi tools and model quota.
+
+- **Wake on events** delivers new permitted peer messages and operational updates: approval
+  requests, failed watches, failures after retries, reviewable changes, incomplete releases
+  and decisions. A repository agent also gets status alerts for unassigned agent jobs in its
+  exact checkout. Those jobs keep their own launcher and permissions. Explicit assignments win.
+  Commands and other agents’ assignments are not forwarded. New runnable work goes directly to
+  the assigned worker, not to two competing implementations.
+- **Heartbeat** is an optional periodic review of outstanding work, even without a new message.
+  Set 5–10,080 minutes; leave blank for off. Missed intervals coalesce. A check-in may answer
+  peer questions, investigate read-only, file a new finding in Inbox, or ask you directly in
+  the agent conversation. It cannot approve or release through the API. The read-only brief is
+  not OS isolation. Actual changes go through the existing job and release workflows.
+- The server checks for due work about every 15 seconds without a model. It batches updates,
+  waits for a busy owner conversation and runs at most two of these check-ins at once.
+  A background reply does not wake another profile. Routine results stay quiet.
+  If Pi finishes without handling a peer message, the original stays unread and you see a
+  notice. The Agents tab shows pending messages, recent check-ins and failures. Undelivered work survives a
+  restart; an interrupted dispatch is flagged for review, not blindly replayed.
+- Upgrades never enroll repositories or enable heartbeats. Older specialist profiles with
+  no event setting retain Main Chat’s existing Full Auto peer wake behavior. Explicitly
+  turning event wake-ups off also stops those wakes. Pausing check-ins does not pause jobs.
 
 ### Messages and delegated decisions
 
@@ -1063,8 +1108,8 @@ get no new access on upgrade. The form suggests **Me only** for a new profile.
   This is in-app messaging, not a new external notification service. **Open in Pi**
   stays available for owner-initiated terminal topics regardless of messaging settings.
 - Both agents must allow peer messages. For Main Chat, use **Main Chat settings** in Agents.
-  Messages wait in the recipient's mailbox and the next eligible turn sees an unread count.
-  A peer message never starts a job, answers a dialog, or transfers permission. The optional
+  Messages wait in the recipient's mailbox until read. A permitted wake can start a check-in,
+  not an implementation, approval or release. The optional
   Main Chat follow-up review runs on the regular check-in clock.
   If either side opts out, their messages are unavailable until both opt back in.
   Old notifications and mail are not fed to a replacement role or launcher.
@@ -1140,11 +1185,18 @@ pi-jobs team open orchard ellis "Checkout accessibility"
 Imports cover the full team. Use `none`, `owner`, `agents` or `both` for `messages`.
 Omitted permissions are off. Omitting an assignment unassigns the job without deleting it.
 Removing a project membership leaves general conversations available. Existing project and
-profile keys cannot be deleted.
+profile keys cannot be deleted. Optional profile fields: `repoPath` (absolute, canonical Git
+checkout root, fixed on creation), `wakeOnEvents` (boolean) and `heartbeatMinutes` (integer).
+A profile without a repository is a specialist. Local checkout identities are not exported.
+
 Launchers and numeric job IDs refer to this server. Preview the exact document again if it, the
 server or the relevant settings change. The API is `GET /api/team`, `POST /api/team` with
-`{config, base?, revision?}` (omit `revision` to preview; `base` is the GET revision), and
-`POST /api/team/open` with `{profile, topic, product?}`. `GET /api/channels` lists your enabled
+`{config, base?, revision?, reconnect?}` (omit `revision` to preview; `base` is the GET revision;
+`reconnect` is a specific agent key for a replacement checkout), and `POST /api/team/open` with
+`{profile, topic, product?}`. A personal `POST /api/jobs` can include
+`responsibility: {profile, revision}` with the team GET revision to create and assign atomically.
+`pi-jobs agent status` includes current responsibility and outstanding item status, independent
+of decision grants. `GET /api/channels` lists your enabled
 agent conversations. Each `/api/channels/<key>` supports the same history, stream, messages, answer
 and cancel routes as Main Chat, without its settings. Personal tokens can use
 `GET /api/manager/mail` (optional `before` cursor and `limit`), `POST /api/manager/mail/read`

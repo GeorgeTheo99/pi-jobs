@@ -19,7 +19,7 @@ import { NETWORK_TIMEOUT_MS, REMOTE, baseBranch, directoryKey, git, gitRaw, isFe
 import { Wakefulness, awakeTimeout } from "./awake.ts";
 import { headlessEnv, runInGroup, terminate, type ProcessHandle } from "./process.ts";
 import { outcomeContext } from "./outcomes.ts";
-import { executionScope, launcherFor, profileBrief, registry, selectsSession } from "./team.ts";
+import { agentHome, checkJobHome, executionScope, launcherFor, profileBrief, profileRef, registry, selectsSession } from "./team.ts";
 import { PI_NEW_SESSION, agentOutput, buildBatchInstructions, buildPrompt, mergeStillToShip, releaseOutcome, stillToShip, type PreviousRun } from "./prompt.ts";
 import { WAITING_STATES, alreadyReleased, autoReleaseBlocker, checkedAgain, listItems, type Wait } from "./items.ts";
 import { explicitVerdict, extractFailureReason, onlyTimedOut, summarizePayload } from "./report.ts";
@@ -420,6 +420,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     const job = this.store.getJob(of.jobId);
     if (job?.kind === "command") throw new ReleaseRefusedError("A command job's runs have nothing to release");
     if (!job?.releaseInstructions) throw new ReleaseRefusedError("This job has no release instructions");
+    checkJobHome(job);
     const runs = this.store.itemRuns(of.itemId);
     if (runs.some((run) => ACTIVE_STATUSES.includes(run.status))) throw new ReleaseRefusedError("Wait for the item's runs to finish");
     const work = runs.filter((run) => !NON_WORK_MODES.includes(run.mode)).at(-1);
@@ -505,6 +506,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
   async releasePreview(of: Run, strict = false) {
     const job = this.store.getJob(of.jobId);
     if (!job?.releaseInstructions) return null;
+    checkJobHome(job);
     const runs = this.store.itemRuns(of.itemId);
     if (alreadyReleased(runs)) return null;
     const head = await this.itemHead(job, runs.at(-1)!);
@@ -842,6 +844,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     let attempts = 1;
     let durationMs = 0;
     try {
+      checkJobHome(job);
       const exec = await this.withWatchCwd(job, (cwd, watchEnv) =>
         executeWatchCommand(job.watchCommand!, cwd, watchEnv, {
           retries: this.watchRetries,
@@ -1184,6 +1187,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     this.live.set(run.id, tracker);
     let workspace: ReturnType<typeof prepareWorkspace> = null;
     try {
+      checkJobHome(job);
       workspace = prepareWorkspace(this.store, path.dirname(this.logDir), job, run);
       if (run.mode === "command") {
         await this.executeCommand(job, run, active, tracker, workspace, () => timeoutError, () => Math.round(timer.elapsedAwakeMs()));
@@ -1796,6 +1800,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     for (const run of this.store.interruptedReleases(since)) {
       const job = this.store.getJob(run.jobId);
       if (!job || !run.baseCommit) continue;
+      try { checkJobHome(job); } catch { continue; } // leave the original interruption for owner review
       if ((await this.releasedCheck(job, run.id, run.baseCommit)) !== null) continue;
       this.store.updateRun(run.id, {
         error: `${INTERRUPTED}, but the item's result is on ${baseBranch(job.baseRef)}: it may have gone out. Check it before releasing again`,
@@ -1836,6 +1841,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
   ): Promise<{ error: string | null; stillToShip: string[] }> {
     const command = job.verifyCommand;
     if (!command || active.stopReason) return { error: null, stillToShip: [] };
+    checkJobHome(job);
     const dir = path.join(this.worktreeDir, `job-${job.id}`, `verify-${run.id}`);
     await git(job.repoPath, ["worktree", "remove", "--force", dir]).catch(() => undefined);
     if (existsSync(dir)) await rm(dir, { recursive: true, force: true });
@@ -1882,6 +1888,8 @@ export class Runner extends EventEmitter<RunnerEvents> {
       throw new ReleaseRefusedError("Only a finished release can be checked again");
     }
     const job = this.store.getJob(run.jobId);
+    checkJobHome(job);
+    if (run.profileSnapshot?.repoPath) agentHome(run.profileSnapshot, "");
     if (failed) {
       const runs = this.store.itemRuns(run.itemId);
       if (runs.some((r) => ACTIVE_STATUSES.includes(r.status))) throw new ReleaseRefusedError("Wait for the item's runs to finish");
@@ -2123,6 +2131,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     const rights = access(registry(this.store.db).config, ref.profile);
     if (rights.messages === "none" && !rights.approve && !rights.release) return;
     const actor = actorFor(this.store, ref, "run");
+    actor.runId = run.id;
     if (run.mode === "release" || run.decision) actor.messagesOnly = true;
     return actor;
   }
@@ -2155,6 +2164,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     if (!job || job.kind !== "agent" || !job.enabled || !job.releaseInstructions || !job.checkCommand || !job.verifyCommand || workspacePolicy(this.store, job.id).archived) {
       return null;
     }
+    try { checkJobHome(job); } catch { return null; }
     if (this.store.batchFor(currentWork.itemId)) return null;
     if (this.store.handoffsForItem(currentWork.itemId, 1).some(h => !h.returnedAt)) return null;
     const runs = this.store.itemRuns(currentWork.itemId);
@@ -2583,6 +2593,12 @@ export class Runner extends EventEmitter<RunnerEvents> {
     options: { checkWatch?: boolean; runCheck?: boolean; checkTimeoutMs?: number } = {},
   ): Promise<JobPreflightResult> {
     if (job.id && workspacePolicy(this.store, job.id).archived) throw new JobPausedError("Archived jobs cannot run preflight");
+    if (job.id) checkJobHome(this.store.getJob(job.id));
+    else if (job.kind === "agent") {
+      const team = registry(this.store.db);
+      const owner = team.config.profiles.find(p => p.repoPath === job.repoPath);
+      if (owner) agentHome(profileRef(team, { profile: owner.key, product: null }), "");
+    }
     const steps: PreflightStep[] = [];
     const warnings: string[] = [];
 

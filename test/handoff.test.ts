@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -16,6 +16,7 @@ import { createTmuxExecutor, HandoffService, type TmuxExecutor, type TmuxWindow 
 import { Runner } from "../src/runner.ts";
 import { Scheduler } from "../src/scheduler.ts";
 import { Store, type Run } from "../src/store.ts";
+import { executionScope } from "../src/team.ts";
 import { git, makeRepo, setup, waitForFinish } from "./helpers.ts";
 
 const execFileP = promisify(execFile);
@@ -23,7 +24,7 @@ const execFileP = promisify(execFile);
 class FakeTmux implements TmuxExecutor {
   available = true;
   windows: TmuxWindow[] = [];
-  opened: { session: string; name: string; cwd: string; argv: string[] }[] = [];
+  opened: Parameters<TmuxExecutor["openWindow"]>[0][] = [];
   selected: string[] = [];
   private nextIndex = 5;
 
@@ -35,7 +36,7 @@ class FakeTmux implements TmuxExecutor {
     return [...this.windows];
   }
 
-  async openWindow(opts: { sessionId: string; session: string; name: string; cwd: string; argv: string[] }): Promise<TmuxWindow> {
+  async openWindow(opts: Parameters<TmuxExecutor["openWindow"]>[0]): Promise<TmuxWindow> {
     this.opened.push(opts);
     const index = this.nextIndex++;
     const win: TmuxWindow = { session: opts.session, index, id: `@${index + 10}`, name: opts.name, sessionId: opts.sessionId, exitCode: null };
@@ -186,6 +187,231 @@ test("general and project topics with the same name never share a transcript or 
   tmux.windows.length = 0;
   assert.equal((await open({})).json.sessionId, general.sessionId);
   assert.deepEqual(tmux.opened.at(-1)?.argv.slice(-2), ["--session", general.sessionId]);
+});
+
+async function repoTopics(t: TestContext) {
+  const { call, root, tmux, store, repo: checkout } = await startHandoffApp(t);
+  const repo = realpathSync.native(checkout);
+  const config = {
+    schemaVersion: 1,
+    products: [{ key: "garden", name: "Garden", brief: "Garden only" }],
+    profiles: [
+      { key: "ellis", name: "Ellis", remit: "Remit for ellis", launcher: "pi", products: ["garden"], repoPath: repo },
+      { key: "sam", name: "Sam", remit: "Remit for sam", launcher: "pi" },
+    ],
+    jobs: [],
+  };
+  const preview = await call("POST", "/api/team", { config });
+  assert.equal(preview.status, 200, preview.json.error);
+  assert.equal((await call("POST", "/api/team", { config, revision: preview.json.revision })).status, 200);
+  const open = (topic = "Home", profile = "ellis", product: string | null = null, retry?: object) =>
+    call("POST", "/api/team/open", { profile, product, topic, ...retry });
+  const session = (id: number, action: "focus" | "resume") => call("POST", `/api/handoffs/${id}/${action}`, {});
+  return { repo, root, tmux, store, open, session, config, call };
+}
+
+test("repository topics share checkout context, not transcripts, and resume only the selected writer", async t => {
+  const { repo, root, tmux, open, session } = await repoTopics(t);
+  const { status, json: home } = await open();
+  assert.equal(status, 200, home.error);
+  assert.equal(home.profile.repoPath, repo);
+  assert.equal(home.cwd, repo);
+  const brief = readFileSync(home.handoffFile, "utf8");
+  assert.match(brief, /Remit for ellis/);
+  assert.ok(brief.includes(repo));
+  assert.match(brief, /checkout’s instructions/);
+  assert.match(brief, /pi-jobs agent status/);
+  assert.doesNotMatch(brief, /No project selected|Garden only|Remit for sam/);
+  assert.equal((await open()).json.id, home.id);
+  assert.deepEqual(tmux.selected, [home.tmuxWindowId]);
+  assert.equal((await session(home.id, "resume")).status, 409);
+  const project = (await open("Home", "ellis", "garden")).json;
+  assert.match(readFileSync(project.handoffFile, "utf8"), /Garden only/);
+  await open("Planning");
+  const topics = path.join(root, "state", "topics");
+  assert.equal(new Set(tmux.opened.map(w => w.sessionId)).size, 3);
+  for (const win of tmux.opened) {
+    assert.equal(win.cwd, repo);
+    assert.equal(win.requireCwd, true);
+    assert.equal(win.argv[0], "pi");
+    assert.equal(win.argv[win.argv.indexOf("--session-id") + 1], win.sessionId);
+    assert.equal(win.argv[win.argv.indexOf("--session-dir") + 1], path.join(topics, ".sessions", win.sessionId));
+    assert.equal(path.dirname(win.agentFile!), topics);
+  }
+  tmux.windows[0]!.exitCode = 0;
+  assert.equal((await open()).json.sessionId, home.sessionId);
+  const resumed = tmux.opened.at(-1)!;
+  assert.equal(resumed.cwd, repo);
+  assert.deepEqual(resumed.argv, ["pi", "--session-dir", path.join(topics, ".sessions", home.sessionId), "--session", home.sessionId]);
+  assert.notEqual(resumed.agentFile, tmux.opened[0]!.agentFile);
+  assert.deepEqual(readdirSync(repo).sort(), [".git", "README.md"]);
+  tmux.windows.length = 0;
+  const sessions = path.join(topics, ".sessions", home.sessionId);
+  renameSync(sessions, sessions + " moved");
+  assert.equal((await session(home.id, "resume")).status, 409);
+  assert.equal(existsSync(sessions), false);
+});
+
+test("a fresh Home requires the reviewed stopped writer and current agent, and preserves its predecessor", async t => {
+  const { repo, open, session, store, tmux, config, call } = await repoTopics(t);
+  const { json: home } = await open();
+  await open("Planning");
+  await open("Home", "ellis", "garden");
+  const settings = store.getSettings();
+  const original = settings.agents.pi!.command;
+  settings.agents.pi!.command = "pi --model changed -p {prompt}";
+  store.saveSettings(settings);
+  const active = await open();
+  assert.equal(active.status, 409);
+  assert.match(active.json.error, /Exit Pi/);
+  assert.equal(active.json.fields, undefined);
+  assert.deepEqual(tmux.selected, []);
+  tmux.windows[0]!.exitCode = 0;
+  const stopped = await open();
+  assert.equal(stopped.status, 409);
+  const review = stopped.json.fields;
+  assert.equal(review.freshHome, String(home.id));
+  assert.equal(review.revision, (await call("GET", "/api/team")).json.revision);
+  const retry = (fields: object) => open("Home", "ellis", null, fields);
+  assert.equal((await retry({ freshHome: review.freshHome })).status, 400);
+  assert.equal((await retry({ ...review, freshHome: String(home.id + 1) })).status, 409);
+  assert.equal((await open("Home", "sam", null, review)).status, 409);
+  for (const [topic, product] of [["Planning", null], ["Home", "garden"]] as const) {
+    const custom = await open(topic, "ellis", product);
+    assert.equal(custom.status, 409);
+    assert.equal(custom.json.fields, undefined);
+    assert.equal((await open(topic, "ellis", product, review)).status, 400);
+  }
+  config.profiles[0]!.remit = "Updated responsibilities";
+  const preview = await call("POST", "/api/team", { config });
+  assert.equal((await call("POST", "/api/team", { config, revision: preview.json.revision })).status, 200);
+  assert.equal((await retry(review)).status, 409);
+  const current = (await open()).json.fields;
+  tmux.windows[0]!.exitCode = null;
+  assert.equal((await retry(current)).status, 409);
+  tmux.windows[0]!.sessionId = randomUUID();
+  assert.equal((await retry(current)).status, 409);
+  tmux.windows[0]!.sessionId = home.sessionId;
+  tmux.windows[0]!.exitCode = 0;
+  renameSync(repo, repo + " moved");
+  assert.equal((await retry(current)).status, 409);
+  assert.equal(existsSync(repo), false);
+  renameSync(repo + " moved", repo);
+  assert.equal(tmux.opened.length, 3);
+  const results = await Promise.all([retry(current), retry(current)]);
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 409]);
+  const fresh = results.find(r => r.status === 200)!.json;
+  assert.notEqual(fresh.sessionId, home.sessionId);
+  assert.ok(tmux.opened.at(-1)!.argv.includes("--session-id"));
+  assert.match(readFileSync(fresh.handoffFile, "utf8"), /Updated responsibilities/);
+  assert.equal(store.getHandoff(home.id)?.resumeBlocked, true);
+  assert.match(readFileSync(home.handoffFile, "utf8"), /Remit for ellis/);
+  assert.equal((await retry(current)).status, 409);
+  assert.equal((await open()).json.id, fresh.id);
+  settings.agents.pi!.command = original;
+  store.saveSettings(settings);
+  assert.equal((await session(home.id, "resume")).status, 409);
+  assert.equal(tmux.opened.length, 4);
+});
+
+test("expired topic focus exposes only a validated terminal and never renews a live lease", async t => {
+  const { open, session, store, tmux } = await repoTopics(t);
+  const { json: home } = await open();
+  const settings = store.getSettings();
+  settings.handoffTerminalUrl = "/terminal/";
+  // Restoring the compatible launcher must not restore the old access epoch.
+  const original = settings.agents.pi!.command;
+  settings.agents.pi!.command = "pi --model changed -p {prompt}";
+  store.saveSettings(settings);
+  settings.agents.pi!.command = original;
+  store.saveSettings(settings);
+  for (const result of [await open(), await session(home.id, "focus")]) {
+    assert.equal(result.status, 409);
+    assert.match(result.json.error, /Exit Pi there/);
+    assert.deepEqual(result.json.fields, { expiredTopic: String(home.id), terminalUrl: "/terminal/" });
+  }
+  assert.deepEqual(tmux.selected, [home.tmuxWindowId, home.tmuxWindowId]);
+  for (const url of ["//other.example/", "/\\other.example/", "javascript:alert(1)", "https://name@other.example/"]) {
+    settings.handoffTerminalUrl = url;
+    store.saveSettings(settings);
+    const result = await open();
+    assert.equal(result.status, 409);
+    assert.equal(result.json.fields, undefined);
+  }
+  settings.handoffTerminalUrl = "https://host.example/terminal/";
+  store.saveSettings(settings);
+  assert.equal((await open()).json.fields.terminalUrl, settings.handoffTerminalUrl);
+  tmux.windows[0]!.sessionId = randomUUID();
+  assert.equal((await open()).json.fields, undefined);
+  assert.equal(tmux.opened.length, 1);
+  tmux.windows[0]!.sessionId = home.sessionId;
+  tmux.windows[0]!.exitCode = 0;
+  assert.equal((await open()).json.sessionId, home.sessionId);
+  assert.equal((await open()).status, 200);
+  assert.equal(tmux.opened.length, 2);
+});
+
+test("job and item handoffs cannot open or resume against a replaced registered checkout", async t => {
+  const { repo, root, store, call, tmux, session } = await repoTopics(t);
+  const current = await call("GET", "/api/team");
+  const job = (await call("POST", "/api/jobs", {
+    name: "Run a review", repoPath: repo, baseRef: "main", prompt: "Check the garden.",
+    responsibility: { profile: "ellis", revision: current.json.revision },
+  })).json;
+  assert.ok(job.id, job.error);
+  const run = store.createRun(job.id, "webhook", "pi", null, "awaiting_approval");
+  const openJob = () => call("POST", `/api/jobs/${job.id}/handoff`, {});
+  const openItem = () => call("POST", `/api/runs/${run.id}/handoff`, {});
+  const a = await openJob();
+  assert.equal(a.status, 200, a.json.error);
+  const b = await openItem();
+  assert.equal(b.status, 200, b.json.error);
+  tmux.windows.length = 0;
+  renameSync(repo, repo + " old");
+  makeRepo(root);
+  for (const open of [openJob, openItem, () => session(a.json.id, "resume"), () => session(b.json.id, "resume")]) {
+    const response = await open();
+    assert.equal(response.status, 409);
+    assert.match(response.json.error, /replaced/);
+  }
+  assert.equal(tmux.opened.length, 2);
+});
+
+test("repository topics refuse missing or redirected checkouts on open, focus and resume", async t => {
+  const { repo, tmux, open, session } = await repoTopics(t);
+  const { json: home } = await open();
+  renameSync(repo, repo + " moved");
+  assert.equal((await open("New")).status, 409);
+  assert.equal((await open()).status, 409);
+  assert.equal((await session(home.id, "focus")).status, 409);
+  assert.equal(existsSync(repo), false);
+  symlinkSync(repo + " moved", repo);
+  tmux.windows.length = 0;
+  assert.equal((await open()).status, 409);
+  assert.equal((await session(home.id, "resume")).status, 409);
+  assert.equal(tmux.opened.length, 1);
+  assert.deepEqual(tmux.selected, []);
+});
+
+test("a repository topic rejects a recycled window and a prior specialist cwd even with a matching runtime", async t => {
+  const { root, tmux, store, open, session } = await repoTopics(t);
+  const { json: specialist } = await open("Home", "sam");
+  assert.equal(specialist.cwd, path.join(root, "state", "topics", ".general", "sam"));
+  assert.ok(!tmux.opened[0]!.argv.includes("--session-dir"));
+  const { json: home } = await open();
+  assert.notEqual(home.sessionId, specialist.sessionId);
+  tmux.windows[1]!.sessionId = specialist.sessionId;
+  assert.equal((await open()).status, 409);
+  tmux.windows[1]!.sessionId = home.sessionId;
+  const runtime = executionScope(home.profile, store.getSettings().agents.pi!.command, specialist.cwd);
+  store.db.prepare("UPDATE handoffs SET cwd=?, profile_snapshot=json_set(profile_snapshot, '$.runtime', ?) WHERE id=?")
+    .run(specialist.cwd, runtime, home.id);
+  assert.equal((await open()).status, 409);
+  assert.equal((await session(home.id, "focus")).status, 409);
+  tmux.windows.length = 0;
+  assert.equal((await session(home.id, "resume")).status, 409);
+  assert.equal(tmux.opened.length, 2);
+  assert.deepEqual(tmux.selected, []);
 });
 
 test("dedicated team topics focus or resume across service recreation, without sharing product or role context", async t => {

@@ -2,8 +2,8 @@ import { CalendarClock, Inbox, Settings, Users } from "lucide-react";
 
 export const workspace = [
   { to: "/inbox", label: "Inbox", icon: Inbox },
-  { to: "/jobs", label: "Jobs", icon: CalendarClock },
   { to: "/team", label: "Agents", icon: Users },
+  { to: "/jobs", label: "Jobs", icon: CalendarClock },
 ];
 
 export const settings = { to: "/settings", label: "Settings", icon: Settings };

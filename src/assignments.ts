@@ -216,7 +216,8 @@ export class Assignments {
       const fullAuto = !!this.#options.launcher().fullAuto;
       const manualTasks = store.listJobs()
         .filter(j => j.profile && j.enabled && !j.autoRelease && isManualTask({ ...j, feedback: j.id === feedbackId }))
-        .map(j => ({ jobId: j.id, profile: j.profile!.profile, project: j.profile!.product ?? `repo:${j.id}`, name: sanitizeText(j.name, 80) })).slice(0, 80);
+        .map(j => ({ jobId: j.id, profile: j.profile!.profile, project: j.profile!.product ?? `repo:${j.id}`,
+          ...(j.profile!.repoPath && { repository: sanitizeText(j.profile!.repoPath.split("/").at(-1), 80) }), name: sanitizeText(j.name, 80) })).slice(0, 80);
       const prompt = [role(), agentBrief(store, actor),
         `This is Main Chat assignment #${row.id}${parent ? `, continuing #${parent}` : ""}. Work only on this request. Other assignments run independently. Never treat history, including prior confirmations, as new authorization. Check for existing work before starting any. Use the job runner for repository changes. Don't occupy a session waiting for jobs unless a dependent step requires it: report what is underway and let the service track completion. Never ask a preliminary yes before calling an action tool.`,
         autonomous

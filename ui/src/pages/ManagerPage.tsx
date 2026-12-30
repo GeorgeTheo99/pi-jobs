@@ -21,6 +21,7 @@ import { getChatDraft, setChatDraft } from "@/lib/chatState";
 import { dateTime } from "@/lib/format";
 import { usePoll, useRefreshOnChange } from "@/lib/usePoll";
 import { ManagerName, useManager } from "@/lib/useManager";
+import { useAgentTerminal } from "@/lib/useAgentTerminal";
 import { activeAssignment, conversationThreads, useAssignmentSender } from "@/lib/managerAssignments";
 
 function useWideBrief() {
@@ -352,6 +353,7 @@ function Conversation({ profileKey }: { profileKey?: string }) {
   const { client, data, offline, unavailable, checkAccess, loadEarlier } = useManager(profileKey, !hideChat);
   const profile = profileKey ? data?.channel?.name ?? profileKey : undefined;
   const name = profile ?? data?.name ?? DEFAULT_MANAGER_NAME;
+  const terminal = useAgentTerminal(profileKey ?? "", name, data?.channel?.hasTerminal);
   const { state } = useLocation();
   const draftKey = profileKey ? `channel:${profileKey}` : "job-manager";
   const [draft, setDraft] = useState(() => getChatDraft(draftKey));
@@ -513,9 +515,13 @@ function Conversation({ profileKey }: { profileKey?: string }) {
       {profile ? <header className="shrink-0 border-b border-steel/40 pt-1 pb-2 sm:pb-3">
         <nav className="flex items-center justify-between text-sm text-fog">
           <Link to="/?view=messages" className="py-2 hover:text-amber">← Agent messages</Link>
-          <Link to="/team" className="py-2 hover:text-amber">Agents</Link>
+          <Link to={`/team#agent-${profileKey}`} className="py-2 hover:text-amber">Agents</Link>
         </nav>
-        <h1 className="page-heading line-clamp-2 wrap-anywhere" title={profile}>{profile}</h1>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h1 className="page-heading line-clamp-2 min-w-0 wrap-anywhere" title={profile}>{profile}</h1>
+          {data.channel?.key === profileKey && terminal.button}
+        </div>
+        {terminal.feedback}
         {offline && <p role="alert" className="text-sm text-coral">Disconnected. Reconnecting…</p>}
       </header> : <ManagerHeader data={data} busy={busy} offline={offline} />}
       {!profile && <ErrorNote error={inbox?.channelError ?? null} />}

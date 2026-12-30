@@ -1,6 +1,7 @@
 import { readFile, rm } from "node:fs/promises";
 import { privateDir, workspacePolicy } from "../workspace.ts";
 import { flowHistory } from "../flow-history.ts";
+import { assignNewJob } from "../team.ts";
 import { HttpError, bearerToken, newToken, prettyPayload, readBody, readJson, safeEqual } from "../http.ts";
 import { ACTIVE_STATUSES, type Job, type Run } from "../store.ts";
 import { agentError, checkJobUpdate, normalizeFolder, validateJob } from "../validate.ts";
@@ -14,6 +15,7 @@ export function jobRoutes(ctx: AppContext): Route[] {
   const update: Route[2] = async (req, [id]) => {
     const existing = findJob(id);
     const body = await readJson(req);
+    if (body.responsibility !== undefined) throw new HttpError(400, "Change existing responsibilities in Agents.");
     if (body.expectedUpdatedAt !== undefined && body.expectedUpdatedAt !== existing.updatedAt) {
       throw new HttpError(409, "This job changed elsewhere. Reload its settings before saving.");
     }
@@ -48,7 +50,13 @@ export function jobRoutes(ctx: AppContext): Route[] {
         const body = await readJson(req);
         if (ctx.sessions.get(req)?.id === 0 && body.flow != null) throw new HttpError(403, "Propose this flow for review.");
         const input = await validateJob(body, store.getSettings(), null, runner.piModels);
-        const job = store.createJob(input, body.webhookEnabled === true ? newToken() : null);
+        const job = store.transaction(() => {
+          const created = store.createJob(input, body.webhookEnabled === true ? newToken() : null);
+          if (body.responsibility === undefined) return created;
+          if (!ctx.sessions.get(req)?.id) throw new HttpError(403, "Use a personal token to assign a responsibility.");
+          return assignNewJob(store, created, body.responsibility);
+        });
+        if (job.profile) ctx.manager?.channels.reconcile();
         scheduler.sync(job);
         let initialRun: Run | null = null;
         let initialWatch = null;

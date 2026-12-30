@@ -10,7 +10,7 @@ People managing agent and command jobs from a desktop keyboard or a phone. They 
 
 ## Product purpose
 
-Make recurring work understandable and controllable. A person should be able to explain a job and review its history without opening the editor. A selection should make the next action and its scope obvious.
+Make it easy to contact the agent responsible for a repository, understand its work and decide what needs you. Main Chat coordinates across repositories. Agents own responsibilities; Jobs shows them together with standalone commands. A person should be able to explain a job and review its history without opening the editor. A selection should make the next action and its scope obvious.
 
 ## Brand personality
 

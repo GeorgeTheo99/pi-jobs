@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import path from "node:path";
 import { ownerChannel, peerChannel, type AgentChannel, type AgentMail, type AgentMailPage, type Profile } from "../shared/team.ts";
 import { actorFor, agentBrief, appendChannel, epoch, mailboxScope, MANAGER, type AgentActor } from "./agent-access.ts";
+import { AgentCheckIns } from "./agent-checkins.ts";
 import { agentCommand, supportsSessions } from "./agents.ts";
 import { HttpError } from "./http.ts";
 import { ManagerTurn } from "./manager-rpc.ts";
@@ -10,11 +11,11 @@ import type { ManagerAnswer, ManagerHistory, ManagerMessage, ManagerState } from
 import { sanitizeText } from "./manager-inbox.ts";
 import { plainLine } from "./report.ts";
 import type { Run, Store } from "./store.ts";
-import { executionScope, profileBrief, profileRef, registry } from "./team.ts";
+import { agentHome, executionScope, profileBrief, profileRef, registry } from "./team.ts";
 
 export const MESSAGE_PAGE = 30;
 const INCOMING = "role IN ('assistant', 'notification', 'report', 'notice')";
-interface Options { store: Store; stateDir: string; serverOrigin: string; env?: NodeJS.ProcessEnv }
+interface Options { store: Store; stateDir: string; serverOrigin: string; env?: NodeJS.ProcessEnv; now?: () => number }
 interface Binding { sessionId: string; scope: string; interrupted: boolean; lastNote: number }
 interface PeerBinding { sessionId: string; scope: string; lastWokenId: number }
 
@@ -52,7 +53,7 @@ export class Channel extends EventEmitter<{ change: []; close: [] }> {
 
   state(): ManagerState {
     const { key, name, launcher } = this.#profile();
-    return { channel: { key, name }, agent: launcher, defaultAgent: launcher, heartbeat: false,
+    return { channel: { key, name, hasTerminal: !!this.#store.getSettings().handoffTerminalUrl }, agent: launcher, defaultAgent: launcher, heartbeat: false,
       lastCheck: null, lastReview: null, reviewError: null, live: this.#active?.turn.live ?? null };
   }
   history(before = Number.MAX_SAFE_INTEGER): ManagerHistory {
@@ -131,7 +132,7 @@ export class Channel extends EventEmitter<{ change: []; close: [] }> {
     const actor = actorFor(this.#store, ref, "channel");
     const command = agentCommand(this.#store.getSettings().agents, launcher);
     if (!command || !supportsSessions(command)) throw new HttpError(409, "Choose an available Pi launcher in Agents.");
-    const scope = executionScope(ref, command, this.#options.stateDir);
+    const scope = executionScope(ref, command, agentHome(ref, this.#options.stateDir));
     const row = this.#store.db.prepare("SELECT value FROM settings WHERE key = ?").get(`agentSession:${key}`);
     const previous: Binding | null = row ? JSON.parse(String(row.value)) : null;
     const binding: Binding = previous?.scope === scope ? previous : { sessionId: randomUUID(), scope, interrupted: false, lastNote: 0 };
@@ -145,7 +146,7 @@ export class Channel extends EventEmitter<{ change: []; close: [] }> {
       `Owner message:\n${message}`,
     ].join("\n\n");
     const turn = new ManagerTurn({ ...this.#options, command, sessionId: binding.sessionId, review: false,
-      profile: { key, name }, env: this.#options.env ?? process.env, onChange: () => this.emit("change"),
+      profile: { key, name, repoPath: ref.repoPath, repoIdentity: ref.repoIdentity }, env: this.#options.env ?? process.env, onChange: () => this.emit("change"),
       onMessage: text => this.#append("assistant", text), onNotice: text => this.#append("notice", text) });
     this.#store.transaction(() => {
       if (previous && previous.scope !== scope) this.#append("notice", "The agent or launcher changed. Starting a new Pi session.");
@@ -176,10 +177,12 @@ export class Channel extends EventEmitter<{ change: []; close: [] }> {
 export class AgentChannels {
   readonly #options: Options;
   readonly #sessions = new Map<string, Channel>();
+  readonly #checkIns: AgentCheckIns;
   readonly #peerTurns = new Map<string, { turn: ManagerTurn; actor: AgentActor; valid: () => boolean; done: Promise<void> }>();
   #closing = false;
-  constructor(options: Options) {
+  constructor(options: Options, changed?: () => void) {
     this.#options = options;
+    this.#checkIns = new AgentCheckIns(options, key => { this.notify(key); changed?.(); });
     const { store } = options;
     // Never replay an interrupted turn or its approval request after a restart.
     const interrupted = store.db.prepare("SELECT key, value FROM settings WHERE key GLOB 'agentSession:*'").all();
@@ -202,15 +205,15 @@ export class AgentChannels {
         ref.version < epoch(store, ref.profile) || !ownerChannel(ref.permissions?.messages ?? "none") ||
         !this.enabled(ref.profile)) return;
     const at = Date.parse(run.finishedAt);
-    // Prefer a personal note the agent already sent while doing this work.
+    // Multiple worktrees, heartbeats and chats can all be speaking at once.
     const previous = store.db.prepare(`SELECT 1 FROM agent_messages WHERE profile=? AND
-      ((role='notification' AND at BETWEEN ? AND ?) OR (role='report' AND text LIKE ?)) LIMIT 1`)
-      .get(ref.profile, Date.parse(run.startedAt ?? run.createdAt), at, `Run #${run.id} · %`);
+      (source_run=? OR (role='report' AND source_run IS NULL AND text LIKE ?)) LIMIT 1`)
+      .get(ref.profile, run.id, `Run #${run.id} · %`);
     if (previous) return;
     const summary = run.structuredResult?.headline || run.error || run.summary;
     const detail = sanitizeText(summary?.slice(0, 1500).split("\n").map(plainLine).join(" "), 420);
     const title = `Run #${run.id} · ${sanitizeText(job.name, 90)} · ${run.status.replace("_", " ")}`;
-    appendChannel(store, ref.profile, "report", detail ? title + "\n" + detail : title, at);
+    appendChannel(store, ref.profile, "report", detail ? title + "\n" + detail : title, at, run.id);
     this.notify(ref.profile);
   }
 
@@ -245,10 +248,13 @@ export class AgentChannels {
     const { db } = this.#options.store;
     const latest = db.prepare("SELECT coalesce(max(id), 0) AS id FROM agent_messages WHERE profile = ?");
     const unread = db.prepare(`SELECT count(*) AS n FROM agent_messages WHERE profile = ? AND owner_read = 0 AND ${INCOMING}`);
-    return this.#ownerProfiles().map(({ key, name }) => {
+    return this.#ownerProfiles().map(profile => {
+      const { key, name } = profile;
       const session = this.#sessions.get(key);
+      const background = this.#checkIns.status(profile);
       return { key, name, latest: Number(latest.get(key)!.id), unread: Number(unread.get(key)!.n),
-        waiting: session?.waiting ?? false, question: session?.questionTitle, busy: session?.busy ?? false };
+        waiting: session?.waiting ?? false, question: session?.questionTitle, busy: session?.busy ?? false,
+        ...(background && { background }) };
     });
   }
   mail(limit = MESSAGE_PAGE, before = Number.MAX_SAFE_INTEGER): AgentMailPage {
@@ -283,6 +289,10 @@ export class AgentChannels {
   }
   notify(key: string) { this.#sessions.get(key)?.emit("change"); }
 
+  check() {
+    if (!this.#closing) this.#checkIns.check(key => !!this.#sessions.get(key)?.busy || this.#peerTurns.has(key));
+  }
+
   /**
    * Wakes at most one dormant peer agent at a time when `@manager` has unread peer question(s) waiting for it.
    * Uses an isolated, messages-only background session so it cannot approve/release runs or pollute the owner's channel.
@@ -295,7 +305,9 @@ export class AgentChannels {
     const settings = store.getSettings();
     for (const profile of team.config.profiles) {
       if (!peerChannel(profile.permissions?.messages ?? "none")) continue;
-      if (this.#sessions.get(profile.key)?.busy) continue;
+      // Existing profiles without a setting keep the historical Main Chat wake policy.
+      // Explicit off always wins; explicit on uses the durable event queue instead.
+      if (profile.repoPath || profile.wakeOnEvents !== undefined || this.#checkIns.busy(profile.key) || this.#sessions.get(profile.key)?.busy) continue;
       const mScope = mailboxScope(store, profile.key);
       const maxUnread = Number(store.db.prepare(`SELECT coalesce(max(id), 0) AS id FROM peer_messages
         WHERE recipient = ? AND recipient_scope = ? AND sender = ? AND read_at IS NULL`)
@@ -308,7 +320,7 @@ export class AgentChannels {
       const command = agentCommand(settings.agents, profile.launcher);
       if (!command || !supportsSessions(command)) continue;
       const ref = profileRef(team, { profile: profile.key, product: null });
-      const actor: AgentActor = { ...actorFor(store, ref, "run"), messagesOnly: true };
+      const actor: AgentActor = { ...actorFor(store, ref, "run"), messagesOnly: true, background: true };
       const binding: PeerBinding = prev?.scope === mScope
         ? { ...prev, lastWokenId: maxUnread }
         : { sessionId: randomUUID(), scope: mScope, lastWokenId: maxUnread };
@@ -332,7 +344,7 @@ export class AgentChannels {
         sessionDir: path.join(stateDir, "channels", profile.key, "peer-sessions"),
         review: false,
         unattended: true,
-        profile: { key: profile.key, name: profile.name },
+        profile: { ...profile, repoIdentity: ref.repoIdentity },
         env: this.#options.env ?? process.env,
         onChange: () => {},
         onMessage: () => {},
@@ -348,12 +360,13 @@ export class AgentChannels {
   }
 
   reconcile() {
+    this.#checkIns.reconcile();
     const enabled = new Set(this.list().map(p => p.key));
     for (const [key, session] of this.#sessions) session.changed(enabled.has(key));
     const team = registry(this.#options.store.db).config;
     for (const [key, peer] of this.#peerTurns) {
       const profile = team.profiles.find(p => p.key === key);
-      if (!team.managerPeers || !peerChannel(profile?.permissions?.messages ?? "none") || peer.actor.epoch !== epoch(this.#options.store, key) || !peer.valid()) {
+      if (!team.managerPeers || profile?.wakeOnEvents !== undefined || !peerChannel(profile?.permissions?.messages ?? "none") || peer.actor.epoch !== epoch(this.#options.store, key) || !peer.valid()) {
         peer.turn.stop();
       }
     }
@@ -368,13 +381,14 @@ export class AgentChannels {
         return peer.actor;
       }
     }
-    return null;
+    return this.#checkIns.authenticate(secret);
   }
-  busy() { return [...this.#sessions.values()].some(session => session.busy) || this.#peerTurns.size > 0; }
+  busy() { return this.#checkIns.busy() || [...this.#sessions.values()].some(session => session.busy) || this.#peerTurns.size > 0; }
   async shutdown() {
     this.#closing = true;
     for (const peer of this.#peerTurns.values()) peer.turn.stop();
     await Promise.all([
+      this.#checkIns.shutdown(),
       ...[...this.#sessions.values()].map(session => session.shutdown()),
       ...[...this.#peerTurns.values()].map(peer => peer.done),
     ]);

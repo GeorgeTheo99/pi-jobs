@@ -617,7 +617,10 @@ function JobList() {
               {job.autoRelease && <span className="text-xs font-medium text-amber">Auto-release</span>}
             </div>
             <p className="truncate text-xs text-fog" title={job.repoPath}>
-              {job.kind === "command" ? "Command" : job.profile?.profileName ?? agentLabel(job.effectiveAgent)} · {repoName(job.repoPath)}
+              {job.kind === "command" ? "Command" : <>
+                {job.profile && <><Link className="underline decoration-steel underline-offset-4 hover:text-amber" to={`/team#agent-${job.profile.profile}`}>{job.profile.profileName}</Link> · </>}
+                {agentLabel(job.effectiveAgent)}
+              </>} · {repoName(job.repoPath)}
               {job.kind === "agent" && job.baseRef && ` · ${job.baseRef}`}
             </p>
             {job.lastRun?.failureSummary && (job.lastRun.status === "failed" || job.lastRun.status === "timed_out")

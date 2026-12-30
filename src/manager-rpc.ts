@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { interactivePiArgv, withSession } from "./agents.ts";
+import { agentHome } from "./team.ts";
 import { HttpError, newToken, safeEqual } from "./http.ts";
 import { sanitizeText } from "./manager-inbox.ts";
 import type { ManagerAnswer, ManagerLive, ManagerQuestion } from "./manager-types.ts";
@@ -27,7 +28,7 @@ export interface TurnOptions {
   sessionId: string;
   /** Optional override for background sessions (e.g. peer wakeups or unattended triage) to avoid touching owner sessions. */
   sessionDir?: string;
-  profile?: { key: string; name: string };
+  profile?: { key: string; name: string; repoPath?: string; repoIdentity?: string };
   command: string;
   env: NodeJS.ProcessEnv;
   review: boolean;
@@ -162,10 +163,11 @@ export class ManagerTurn {
   async #launch() {
     const { stateDir, command, sessionId, serverOrigin, review } = this.#options;
     const { profile } = this.#options;
-    const cwd = profile ? path.join(stateDir, "channels", profile.key) : path.join(stateDir, "manager");
-    const sessions = this.#options.sessionDir ?? path.join(cwd, "sessions");
+    const home = profile ? path.join(stateDir, "channels", profile.key) : path.join(stateDir, "manager");
+    const sessions = this.#options.sessionDir ?? path.join(home, "sessions");
     const token = randomUUID();
     try {
+      const cwd = profile ? agentHome(profile, home) : home;
       mkdirSync(sessions, { recursive: true, mode: 0o700 });
       const args = interactivePiArgv(command, { name: profile ? `Agent: ${profile.name}` : "Job Manager" });
       if (args.some(a => a === "--" || a.startsWith("@") || /^(?:--(?:session(?:-id|-dir)?|no-session|resume|continue|fork)|-[cr])(?:=|$)/.test(a))) {

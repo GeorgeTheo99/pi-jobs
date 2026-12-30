@@ -5,6 +5,7 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { checkLaunchers, jobProfile, recordTeam, registry } from "./team.ts";
 import type { ProfileRef, SessionProfile } from "../shared/team.ts";
 import { HttpError } from "./http.ts";
+import { initAgentEvents } from "./agent-events.ts";
 import { initReports } from "./workspace-reports.ts";
 import { initWorkspaces } from "./workspace.ts";
 import { AGENT_ID_PATTERN, AGENT_PRESETS, BUILTIN_AGENT_IDS, agentCommand, type AgentId } from "./agents.ts";
@@ -681,6 +682,8 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ["manager_assignments", "declined_run", "INTEGER"],
   ["manager_assignments", "connect_retries", "INTEGER NOT NULL DEFAULT 0"],
   ["agent_messages", "owner_read", "INTEGER NOT NULL DEFAULT 0"],
+  ["agent_messages", "source_run", "INTEGER"],
+  ["team_revisions", "homes", "TEXT NOT NULL DEFAULT '{}'"],
 ];
 
 type Row = Record<string, SQLInputValue>;
@@ -1014,6 +1017,7 @@ export class Store {
         UPDATE runs SET mode = 'release' WHERE mode = 'ship';
       `);
     });
+    initAgentEvents(this.db);
     // After the columns exist: databases from before items get item_id from ALTER TABLE above.
     this.db.exec(`
       CREATE INDEX IF NOT EXISTS agent_unread ON agent_messages(profile, role) WHERE owner_read = 0;

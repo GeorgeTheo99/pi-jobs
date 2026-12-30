@@ -100,6 +100,32 @@ for await (const line of createInterface({ input: process.stdin })) {
       done(process.env.FIXTURE_TRIAGE_REPLY ?? "NO_UPDATE");
       continue;
     }
+    if (message.includes("You are the continuing agent on an unattended responsibility check-in.")) {
+      const agent = (...a) => JSON.parse(execFileSync("pi-jobs", ["agent", ...a], { encoding: "utf8", timeout: 10_000 }));
+      const env = process.env;
+      if (env.FIXTURE_CHECKIN === "busy") continue;
+      if (env.FIXTURE_CHECKIN === "error") process.exit(3);
+      const status = agent("status");
+      if (status.permissions.approve || status.permissions.release || env.PI_JOBS_MANAGER) process.exit(4);
+      if (env.FIXTURE_CHECKIN_LOG) appendFileSync(env.FIXTURE_CHECKIN_LOG, JSON.stringify({
+        prompt: command.message, cwd: process.cwd(), id: arg("--session-id"), dir: arg("--session-dir"),
+        profile: status.profile, jobs: status.responsibilities, work: status.work,
+      }) + "\n");
+      if (env.FIXTURE_CHECKIN === "peer") {
+        for (const mail of agent("inbox")) {
+          if (mail.readAt) continue;
+          agent("send", mail.sender, "Verified, not approved.");
+          agent("read", String(mail.id));
+        }
+      }
+      if (env.FIXTURE_CHECKIN === "slow") await delay(100);
+      done(env.FIXTURE_CHECKIN_REPLY || "NO_UPDATE");
+      continue;
+    }
+    if (message.includes("[agent-context]")) {
+      done(JSON.stringify({ cwd: process.cwd(), sessions: arg("--session-dir"), id: arg("--session-id"), prompt: message }));
+      continue;
+    }
     if (message.includes("[agent-mail]")) {
       const agent = (...args) => JSON.parse(execFileSync("pi-jobs", ["agent", ...args], { encoding: "utf8", timeout: 10_000 }));
       const { profile, peers } = agent("status");

@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.68.1",
+  "version": "0.69.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Remove outer card boxes around Main Chat assignment turns and automated check-ins so the conversation flows as one clean, unboxed stream, reserving bordered cards strictly for interactive decisions."
+    "releaseNotes": "Add a repository to get a persistent Pi agent in that checkout, or keep a specialist across projects. Message the agent, open its Home topic in Pi, assign jobs as responsibilities, and opt into event wake-ups or a periodic heartbeat. Existing jobs, release gates and specialist settings are preserved."
   },
   "private": true,
   "license": "Apache-2.0",

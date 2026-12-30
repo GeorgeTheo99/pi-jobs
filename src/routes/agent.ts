@@ -1,5 +1,5 @@
 import type { IncomingMessage } from "node:http";
-import { authorized, deliver, eligibleInboxTargets, fileAgentItem, OWNER, peerInbox, peers, readPeerMessage, type AgentActor } from "../agent-access.ts";
+import { authorized, deliver, eligibleInboxTargets, fileAgentItem, OWNER, peerInbox, peers, readPeerMessage, responsibilities, type AgentActor } from "../agent-access.ts";
 import { assigned, checkReceipt, reviewDecision } from "../agent-decisions.ts";
 import { bearerToken, HttpError, intParam, readJson } from "../http.ts";
 import { BatchRefusedError, ItemHandedOffError } from "../store.ts";
@@ -48,6 +48,7 @@ export function agentRoutes({ manager, runner, store }: AppContext): Route[] {
         jobId: j.id, name: j.name, product: j.profile?.product ?? null,
       }));
       return { profile: identity.profile, permissions: rights, peers: peers(config, identity.profile), jobs, targets, work,
+        responsibilities: responsibilities(store, identity),
         nextBefore: candidates.length > 50 ? candidates[49]!.runId : null };
     }],
     ["GET", /^\/api\/agent\/inbox$/, async (req, _, url) => {

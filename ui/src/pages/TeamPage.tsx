@@ -1,19 +1,37 @@
-import { MessageSquare, Terminal } from "lucide-react";
+import { MessageSquare, Plus } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useOutletContext } from "react-router-dom";
 import { isManualTask, managerName, noPermissions, ownerChannel, type AgentPermissions, type Communication, type Product, type Profile, type TeamConfig, type TeamPreview, type TeamView } from "../../../shared/team";
 import { AgentSelect } from "@/components/AgentSelect";
 import type { TeamContext } from "@/components/Layout";
+import { PathPicker } from "@/components/PathPicker";
 import { CopyButton, ErrorNote, Field, PageHeader, Skeleton, StatusPill } from "@/components/ui";
-import { agentLabel, api, type Job, type Run } from "@/lib/api";
-import { dateTime, relativeTime } from "@/lib/format";
+import { agentLabel, api, settingsAgentOf, type Job, type Run } from "@/lib/api";
+import { dateTime, describeSchedule, relativeTime, repoName } from "@/lib/format";
+import { useAgentTerminal } from "@/lib/useAgentTerminal";
 import { teamPages } from "@/lib/navigation";
 import { usePoll } from "@/lib/usePoll";
 import { JobOverview } from "./JobPage";
 
-type Edit = { type: "product"; product?: Product } | { type: "agent"; profile?: Profile } | { type: "manager" } | { type: "file" };
+type Edit = { type: "product"; product?: Product } | { type: "agent"; profile?: Profile; repository?: boolean } | { type: "manager" } | { type: "file" };
 const message = (e: unknown) => e instanceof Error ? e.message : String(e);
 const audiences = { owner: "Me only", agents: "Agents only", both: "Me and agents", none: "Neither" };
+
+const repoRemit = "Follow this repository’s instructions, resolve assigned work, verify outcomes and ask me when you need a decision.";
+const checkoutPath = (path: string) => path.trim().replace(/\/+$/, "");
+
+function suggestedKey(name: string, profiles: Profile[]) {
+  if (!name) return "";
+  const slug = name.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^[-_]+|[-_]+$/g, "");
+  const base = !slug ? "repo" : /^[a-z]/.test(slug) ? slug : `repo-${slug}`;
+  const used = new Set(profiles.map(p => p.key));
+  let key = base.slice(0, 48);
+  for (let i = 2; used.has(key); i++) {
+    const suffix = `-${i}`;
+    key = base.slice(0, 48 - suffix.length) + suffix;
+  }
+  return key;
+}
 
 function Editor({ team: snapshot, edit, jobs, close }: { team: TeamView; edit: Edit; jobs: Job[]; close: (saved: boolean) => void }) {
   // Background refreshes must not rebase an unsaved change onto a newer revision.
@@ -22,11 +40,29 @@ function Editor({ team: snapshot, edit, jobs, close }: { team: TeamView; edit: E
   useEffect(() => { heading.current?.focus(); }, []);
   const { config } = team;
   const original = edit.type === "agent" ? edit.profile : edit.type === "product" ? edit.product : null;
-  const [name, setName] = useState(edit.type === "manager" ? managerName(config) : original?.name ?? "");
-  const [key, setKey] = useState(original?.key ?? "");
-  const [brief, setBrief] = useState(original ? "brief" in original ? original.brief : original.remit : "");
-  const existingAgent = edit.type === "agent" ? edit.profile : undefined;
-  const [launcher, setLauncher] = useState(existingAgent?.launcher ?? "pi");
+  const agent = edit.type === "agent";
+  const existingAgent = agent ? edit.profile : undefined;
+  const repository = agent && !!(edit.repository || existingAgent?.repoPath);
+  const [path, setPath] = useState(existingAgent?.repoPath ?? "");
+  const [reconnect, setReconnect] = useState(false);
+  const repoPath = existingAgent?.repoPath ?? checkoutPath(path);
+  const bound = repository && !existingAgent && repoPath ? config.profiles.find(p => p.repoPath === repoPath) : undefined;
+  const pathError = bound ? `${displayName(bound, config.profiles)} already works in this checkout. Choose a different repository.`
+    : path && !repoPath.startsWith("/") ? "Enter the absolute path to a Git checkout." : undefined;
+  const suggestedName = repoName(repoPath).slice(0, 80);
+  const [customName, setName] = useState(edit.type === "manager" ? managerName(config) : original?.name);
+  const [customKey, setKey] = useState(original?.key);
+  const name = customName ?? suggestedName;
+  const key = customKey ?? suggestedKey(suggestedName, config.profiles);
+  const [brief, setBrief] = useState(original ? "brief" in original ? original.brief : original.remit : repository ? repoRemit : "");
+  const settings = usePoll(async () => agent ? api.settings() : null, null);
+  const [chosenLauncher, setLauncher] = useState(existingAgent?.launcher);
+  const preferred = settings.data?.defaultAgent ?? "pi";
+  const compatible = settings.data?.agentInfo?.some(a => a.id === settingsAgentOf(preferred) && a.sessions);
+  const launcher = chosenLauncher ?? (repository && compatible ? preferred : "pi");
+  const loadingLauncher = repository && !existingAgent && !settings.data && !settings.error;
+  const [wake, setWake] = useState(existingAgent ? existingAgent.wakeOnEvents : repository);
+  const [heartbeat, setHeartbeat] = useState(existingAgent?.heartbeatMinutes?.toString() ?? "");
   const [products, setProducts] = useState(existingAgent?.products ?? []);
   const [managerPeers, setManagerPeers] = useState(!!config.managerPeers);
   const [permissions, setPermissions] = useState<AgentPermissions>(existingAgent
@@ -36,9 +72,11 @@ function Editor({ team: snapshot, edit, jobs, close }: { team: TeamView; edit: E
   const [preview, setPreview] = useState<TeamPreview | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const agent = edit.type === "agent";
+  const canMessage = ownerChannel(permissions.messages);
+  const assignable = agent ? jobs.filter(j => j.kind === "agent" && (!repository || (repoPath && j.repoPath === repoPath))
+    && !config.jobs.some(a => a.jobId === j.id && a.profile !== original?.key)) : [];
   const title = edit.type === "file" ? "Team configuration" : edit.type === "manager" ? "Main Chat settings"
-    : `${original ? "Edit" : "Add"} ${agent ? "agent" : "project"}`;
+    : repository && !original ? "Add repository" : `${original ? "Edit" : "Add"} ${agent ? "agent" : "project"}`;
 
   function draft(): TeamConfig {
     if (edit.type === "file") return JSON.parse(file);
@@ -48,7 +86,11 @@ function Editor({ team: snapshot, edit, jobs, close }: { team: TeamView; edit: E
       const product = { name, key, brief };
       return { ...config, products: original ? config.products.map(p => p.key === key ? product : p) : [...config.products, product] };
     }
+    if (repository && (pathError || !repoPath)) throw new Error(pathError ?? "Choose a repository or enter its absolute path.");
     const profile: Profile = { name, key, launcher, remit: brief, products };
+    if (repository) profile.repoPath = repoPath;
+    if (wake !== undefined) profile.wakeOnEvents = wake;
+    if (heartbeat) profile.heartbeatMinutes = Number(heartbeat);
     if (edit.profile?.permissions || permissions.messages !== "none" || permissions.approve || permissions.release) profile.permissions = permissions;
     return { ...config, profiles: original ? config.profiles.map(p => p.key === key ? profile : p) : [...config.profiles, profile],
       jobs: [...config.jobs.filter(j => j.profile !== key), ...assignments.map(j => ({ ...j, profile: key }))] };
@@ -57,15 +99,17 @@ function Editor({ team: snapshot, edit, jobs, close }: { team: TeamView; edit: E
     setBusy(true);
     setError(null);
     try {
-      const result = await api.reviewTeam(preview?.config ?? draft(), team.revision, preview?.revision);
+      const payload = preview?.config ?? draft();
+      const result = reconnect ? await api.reviewTeam(payload, team.revision, preview?.revision, key)
+        : await api.reviewTeam(payload, team.revision, preview?.revision);
       if (result.applied) close(true);
       else setPreview(result);
     } catch (e) { setError(message(e)); }
     finally { setBusy(false); }
   }
-  return <form className="grid max-w-2xl gap-5 py-3" onSubmit={e => { e.preventDefault(); void submit(); }}>
+  return <form className="grid max-w-2xl grid-cols-1 gap-5 py-3" onSubmit={e => { e.preventDefault(); void submit(); }}>
     <h2 tabIndex={-1} ref={heading} className="text-lg font-semibold">{title}</h2>
-    <fieldset className="grid min-w-0 gap-4" disabled={busy || !!preview}>
+    <fieldset className="grid min-w-0 grid-cols-1 gap-4" disabled={busy || !!preview}>
       {edit.type === "manager" ? <>
         <Field label="Name">{p => <input {...p} className="field" required maxLength={80} value={name} onChange={e => setName(e.target.value)} />}</Field>
         <label className="flex min-h-11 items-center gap-2 text-sm">
@@ -78,37 +122,77 @@ function Editor({ team: snapshot, edit, jobs, close }: { team: TeamView; edit: E
         <textarea className="field font-mono text-sm" id="team-json" rows={15} spellCheck={false} value={file} onChange={e => setFile(e.target.value)} />
         <p className="text-sm text-fog">This replaces the full configuration. Omitted assignments and permissions are removed. Jobs and history are kept.</p>
       </> : <>
+        {repository && <Field label="Repository" error={pathError} hint={existingAgent ? undefined : "Pi works in this checkout. You can’t change the path after saving."}>
+          {p => existingAgent ? <input {...p} value={path} readOnly className="field font-mono text-sm" />
+            : <PathPicker {...p} mode="repo" placeholder="/path/to/repository" value={path} onChange={value => {
+              setPath(value);
+              if (assignments.length && checkoutPath(value) !== repoPath) setAssignments([]);
+            }} />}
+        </Field>}
+        {existingAgent?.repoPath && team.unavailableHomes?.includes(key) && <div className="grid gap-1 text-sm">
+          <p role="alert" className="text-amber">This checkout is missing or has changed. Restore the original, or pause its jobs before reviewing the replacement.</p>
+          <label className="flex min-h-11 items-center gap-2">
+            <input type="checkbox" checked={reconnect} onChange={e => setReconnect(e.target.checked)} />
+            Trust the replacement checkout and start fresh Pi sessions
+          </label>
+        </div>}
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Name">{p => <input {...p} className="field" required maxLength={80} value={name} onChange={e => setName(e.target.value)} />}</Field>
           <Field label="Key" hint={original ? undefined : "Lowercase, for configuration and Pi commands."}>{p => <input {...p} className="field" required readOnly={!!original} maxLength={48} value={key} onChange={e => setKey(e.target.value)} />}</Field>
         </div>
         <Field label={agent ? "Responsibilities" : "Shared project brief"}>{p => <textarea {...p} className="field" rows={4} required={agent} maxLength={4000} value={brief} onChange={e => setBrief(e.target.value)} />}</Field>
         {agent && <>
-          <Field label="Pi launcher">{p => <AgentSelect id={p.id} ariaLabel="Pi launcher" piOnly value={launcher} defaultLabel="Choose launcher" onChange={v => setLauncher(v ?? "")} />}</Field>
-          <Field label="Messages" hint="Include me to enable chat and notifications. Agents can exchange messages only if both allow it.">
-            {p => <select {...p} className="field" value={permissions.messages} onChange={e => setPermissions({ ...permissions, messages: e.target.value as Communication })}>
-              {Object.entries(audiences).map(([mode, label]) => <option key={mode} value={mode}>{label}</option>)}
-            </select>}
-          </Field>
-          <fieldset className="flex min-w-0 flex-wrap gap-x-5 text-sm" aria-describedby="decision-scope">
+          <div className="grid min-w-0 items-start gap-3 sm:grid-cols-2">
+            <Field label="Pi launcher">{p => <AgentSelect id={p.id} ariaLabel="Pi launcher" piOnly settings={settings.data} value={launcher} defaultLabel="Choose launcher" onChange={v => setLauncher(v ?? "")} />}</Field>
+            <Field label="Messages">
+              {p => <select {...p} className="field" value={permissions.messages} onChange={e => {
+                const messages = e.target.value as Communication;
+                setPermissions({ ...permissions, messages });
+                if (!ownerChannel(messages)) { setWake(false); setHeartbeat(""); }
+              }}>
+                {Object.entries(audiences).map(([mode, label]) => <option key={mode} value={mode}>{label}</option>)}
+              </select>}
+            </Field>
+          </div>
+          {wake === undefined && (permissions.messages === "agents" || permissions.messages === "both") && config.managerPeers &&
+            <p className="text-sm text-fog">Full Auto can wake this agent for Main Chat requests.{" "}
+              <button type="button" className={linkStyle} onClick={() => setWake(false)}>Stop these wake-ups</button>
+            </p>}
+          <fieldset className="grid min-w-0 gap-1 text-sm" disabled={!canMessage} aria-describedby="background-scope">
+            <legend className="font-semibold">Background check-ins</legend>
+            <p id="background-scope" className="max-w-prose text-fog">{canMessage
+              ? "Each check-in runs Pi without asking, with local tools and model quota. Approval and release rules still apply."
+              : "Include me in Messages to enable check-ins."}</p>
+            <label className="flex min-h-11 items-center gap-2"><input type="checkbox" checked={!!wake}
+              onChange={e => setWake(e.target.checked)} />Wake on events</label>
+            {wake && <p className="-mt-2 mb-2 text-xs text-fog">
+              {repository ? "Includes assigned work, permitted messages and status alerts from unassigned agent jobs in this checkout."
+                : "Includes assigned work and permitted messages."}
+            </p>}
+            <Field label="Heartbeat (minutes)" hint="Optional review of outstanding work. Leave blank for off.">
+              {p => <input {...p} type="number" min={5} max={10080} step={1} placeholder="Off" className="field max-w-36"
+                value={heartbeat} onChange={e => setHeartbeat(e.target.value)} />}
+            </Field>
+          </fieldset>
+          {(!repository || !!existingAgent) && <fieldset className="flex min-w-0 flex-wrap gap-x-5 text-sm" aria-describedby="decision-scope">
             <legend className="font-semibold">Without asking me</legend>
             <label className="flex min-h-11 items-center gap-2"><input type="checkbox" checked={permissions.approve}
               onChange={e => setPermissions({ ...permissions, approve: e.target.checked })} />Approve runs</label>
             <label className="flex min-h-11 items-center gap-2"><input type="checkbox" checked={permissions.release}
               onChange={e => setPermissions({ ...permissions, release: e.target.checked })} />Release changes</label>
             <p id="decision-scope" className="w-full text-fog">Assigned jobs only. Approving a run can’t trigger an automatic release without release permission.</p>
-          </fieldset>
-          {!!config.products.length && <fieldset className="flex flex-wrap gap-x-5"><legend className="text-sm font-semibold">Projects (optional)</legend>
+          </fieldset>}
+          {!!config.products.length && (!repository || !!existingAgent) && <fieldset className="flex flex-wrap gap-x-5"><legend className="text-sm font-semibold">Projects (optional)</legend>
             {config.products.map(p => <label className="flex min-h-11 items-center gap-2 text-sm wrap-anywhere" key={p.key}>
               <input type="checkbox" checked={products.includes(p.key)} onChange={e => {
                 setProducts(e.target.checked ? [...products, p.key] : products.filter(k => k !== p.key));
                 if (!e.target.checked) setAssignments(assignments.filter(j => j.product !== p.key));
               }} />{displayName(p, config.products)}</label>)}
           </fieldset>}
-          {jobs.some(j => j.kind === "agent") && <details>
+          {!!assignable.length && <details>
             <summary className="cursor-pointer py-2 text-sm font-semibold">Job assignments ({assignments.length})</summary>
             <p className="mb-2 text-sm text-fog">Pause jobs before reassigning them. An explicit job launcher overrides the profile.</p>
-            {jobs.filter(j => j.kind === "agent" && !config.jobs.some(a => a.jobId === j.id && a.profile !== original?.key)).map(j => {
+            {assignable.map(j => {
               const assignment = assignments.find(a => a.jobId === j.id);
               return <label key={j.id} className="grid min-w-0 items-center gap-2 py-2 text-sm sm:grid-cols-2">
                 <span className="wrap-anywhere">{j.name} #{j.id}<span className="block text-xs text-fog">{j.repoPath}</span></span>
@@ -131,7 +215,7 @@ function Editor({ team: snapshot, edit, jobs, close }: { team: TeamView; edit: E
     </div>}
     <ErrorNote error={error} />
     <div className="flex flex-wrap gap-2">
-      {(!preview || !!preview.changes.length) && <button className="btn btn-primary" disabled={busy}>{preview ? "Save changes" : "Review changes"}</button>}
+      {(!preview || !!preview.changes.length) && <button className="btn btn-primary" disabled={busy || !!pathError || loadingLauncher}>{preview ? "Save changes" : "Review changes"}</button>}
       {preview && <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => { setPreview(null); setError(null); }}>Back to edit</button>}
       <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => close(false)}>Cancel</button>
     </div>
@@ -141,7 +225,7 @@ function Editor({ team: snapshot, edit, jobs, close }: { team: TeamView; edit: E
 function ChatLink({ to, name, notice, busy }: { to: string; name: string; notice?: TeamContext["managerNotice"]; busy?: boolean }) {
   return <Link to={to} className="group inline-flex min-h-11 max-w-full flex-wrap items-center gap-x-2 rounded-md hover:text-amber">
     <span className="inline-flex min-w-0 items-center gap-2 underline decoration-steel underline-offset-4 group-hover:decoration-current">
-      <MessageSquare aria-hidden className="size-4 shrink-0" />{name}
+      {name}
     </span>{" "}
     {notice && <span className="text-sm text-amber">{notice === "question" ? "Needs an answer" : "New message"}</span>}{" "}
     {busy && notice !== "question" && <span className="text-sm font-normal text-fog">Working in chat</span>}
@@ -153,8 +237,8 @@ function AgentHeading({ name, to, detail, messages, busy, notice, edit }: {
 }) {
   return <div className="flex items-center justify-between gap-3">
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 text-sm text-fog wrap-anywhere">
-      <h2 className="min-w-0 text-base font-semibold text-bone">{to
-        ? <ChatLink to={to} name={name} notice={notice} busy={busy} /> : name}</h2>
+      <h3 className="min-w-0 text-base font-semibold text-bone">{to
+        ? <ChatLink to={to} name={name} notice={notice} busy={busy} /> : name}</h3>
       {detail && <span>{detail}</span>}
       <span>Messages: {messages === "none" ? "Off" : audiences[messages]}</span>
     </div>
@@ -191,7 +275,10 @@ function JobActivity({ job, runs }: { job: Job; runs: Run[] }) {
   if (latest && !recent.some(run => run.id === latest.id)) recent.push(latest);
   const finished = recent.reduce<Run | null>((last, run) =>
     run.finishedAt && run.finishedAt > (last?.finishedAt ?? "") ? run : last, null);
+  const trigger = [job.watchCommand && "Watch", job.schedule && describeSchedule(job.schedule),
+    job.feedback && "Feedback", job.webhookToken && "Webhook"].filter(Boolean).join(" · ");
   return <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-[13px]">
+    <span>{trigger || "On demand"}</span>
     {(["running", "queued", "awaiting_approval"] as const).map(status => {
       const group = recent.filter(run => run.status === status);
       if (!group.length) return null;
@@ -203,9 +290,26 @@ function JobActivity({ job, runs }: { job: Job; runs: Run[] }) {
       <span className="sr-only">Last result:</span> <StatusPill run={finished} />{" "}
       <time dateTime={finished.finishedAt} title={dateTime(finished.finishedAt)}>{relativeTime(finished.finishedAt)}</time>
     </Link> : !recent.length && <span>Never run</span>}
-    <span>{job.archived ? "Archived" : !job.enabled ? "Paused" : job.nextRunAt ? <>
+    {job.archived ? <span>Archived</span> : !job.enabled ? <span>Paused</span> : job.nextRunAt ? <span>
       {job.watchCommand ? "Next check" : "Next"} <time dateTime={job.nextRunAt}>{dateTime(job.nextRunAt)}</time>
-    </> : job.schedule ? "Next time unavailable" : "On demand"}</span>
+    </span> : job.schedule && <span>Next time unavailable</span>}
+    <Link className="underline underline-offset-4 hover:text-amber" to={`/jobs/${job.id}?view=history`} aria-label={`History for job #${job.id}`}>History</Link>
+  </div>;
+}
+
+function BackgroundActivity({ profile, activity }: { profile: Profile; activity?: TeamContext["channels"][number] }) {
+  const bg = activity?.background;
+  if (!profile.wakeOnEvents && !profile.heartbeatMinutes && !bg) return null;
+  const last = bg?.lastAt != null ? new Date(bg.lastAt).toISOString() : null;
+  const next = bg?.nextAt != null ? new Date(bg.nextAt).toISOString() : null;
+  return <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-fog wrap-anywhere">
+    {profile.wakeOnEvents && <span>Wakes on events</span>}
+    {profile.heartbeatMinutes && <span>Heartbeat every {profile.heartbeatMinutes} min</span>}
+    {bg?.running && <span className="text-bone">Checking in</span>}
+    {!!bg?.pending && <span>{bg.pending} pending</span>}
+    {last && <span>Last check-in <time dateTime={last} title={dateTime(last)}>{relativeTime(last)}</time></span>}
+    {next && <span>Next check-in <time dateTime={next}>{dateTime(next)}</time></span>}
+    {bg?.error && <span className="text-red">Check-in failed: {bg.error}</span>}
   </div>;
 }
 
@@ -214,79 +318,74 @@ function AgentRow({ profile, team, jobs, runs, edit }: { profile: Profile; team:
   const [topicOpen, setTopicOpen] = useState(false);
   const [product, setProduct] = useState<string | null>(null);
   const [topic, setTopic] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  async function open() {
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    // Mobile browsers need a synchronous window open during the user gesture.
-    const popup = team.hasTerminal ? window.open("", "_blank") : null;
-    if (popup) popup.opener = null;
-    try {
-      const session = await api.openTopic(product, profile.key, topic.trim());
-      const focused = await api.focusHandoff(session.id);
-      setNotice(`Focused ${focused.currentTarget ?? focused.tmuxTarget} in tmux.`);
-      if (focused.terminalUrl && popup) popup.location.href = focused.terminalUrl;
-      else {
-        popup?.close();
-        if (focused.terminalUrl) setNotice("Pop-up blocked. Open this conversation from Sessions.");
-      }
-    } catch (e) { popup?.close(); setError(message(e)); }
-    finally { setBusy(false); }
-  }
   const activity = useOutletContext<TeamContext | null>()?.channels.find(c => c.key === profile.key);
   const name = displayName(profile, config.profiles);
+  const { open, clear, busy, button, feedback } = useAgentTerminal(profile.key, name, team.hasTerminal);
   const missingProject = !!product && !profile.products.includes(product);
   const { messages, approve, release } = profile.permissions ?? noPermissions;
+  const channel = ownerChannel(messages) ? `/channels/${profile.key}` : undefined;
+  const alerts = profile.repoPath && profile.wakeOnEvents ? jobs.filter(j => j.repoPath === profile.repoPath &&
+    j.enabled && j.kind === "agent" && !j.archived && !config.jobs.some(link => link.jobId === j.id)) : [];
   const tasks: ReactNode[] = [], other: ReactNode[] = [];
   for (const link of config.jobs) {
     if (link.profile !== profile.key) continue;
     const job = jobs.find(j => j.id === link.jobId);
     const project = config.products.find(p => p.key === link.product);
-    const group = job && isManualTask(job) ? tasks : other;
+    const group = job && !profile.repoPath && isManualTask(job) ? tasks : other;
     group.push(<li key={link.jobId} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 wrap-anywhere">
       <span>{project ? <><Link className={linkStyle} to={`/projects#project-${project.key}`}>{displayName(project, config.products)}</Link> · </>
-        : job && isManualTask(job) && <><Link className={linkStyle} to={`/projects#task-${job.id}`}>{job.repoPath.split("/").pop()}</Link> · </>}
+        : job && !profile.repoPath && isManualTask(job) && <><Link className={linkStyle} to={`/projects#task-${job.id}`}>{job.repoPath.split("/").pop()}</Link> · </>}
         <JobLink id={link.jobId} job={job} /></span>
       {job && <JobActivity job={job} runs={runs} />}
     </li>);
   }
   const visible = tasks.length > 1 ? other : [...tasks, ...other];
   return <li id={`agent-${profile.key}`} tabIndex={-1} className="grid grid-cols-1 gap-3 py-5">
-    <AgentHeading name={name} to={ownerChannel(messages) ? `/channels/${profile.key}` : undefined} detail={agentLabel(profile.launcher)}
+    <AgentHeading name={name} to={channel} detail={agentLabel(profile.launcher)}
       messages={messages} notice={activity?.notice} busy={activity?.busy} edit={edit} />
-    <Brief text={profile.remit} />
+    <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
+      <div className="grid min-w-0 flex-[1_1_18rem] gap-1.5">
+        {profile.repoPath && <code className="text-[13px] wrap-anywhere">{profile.repoPath}</code>}
+        {team.unavailableHomes?.includes(profile.key) && <p className="text-sm text-amber">Checkout unavailable. Restore the original or edit this agent to review a replacement.</p>}
+        {(!profile.repoPath || profile.remit !== repoRemit) && <Brief text={profile.remit} />}
+        <BackgroundActivity profile={profile} activity={activity} />
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        {channel && <Link to={channel} className="btn btn-ghost" aria-label={`Message ${name}`}>
+          <MessageSquare aria-hidden className="size-4" /> Message
+        </Link>}
+        {button}
+        <button className="btn btn-ghost" disabled={busy} aria-expanded={topicOpen} aria-label={`Custom topic for ${name}`}
+          onClick={() => setTopicOpen(!topicOpen)}>Custom topic…</button>
+      </div>
+    </div>
+    {topicOpen && <form className="flex min-w-0 flex-wrap items-center gap-2" onSubmit={e => { e.preventDefault(); void open(product, topic.trim()); }}>
+      {(!!profile.products.length || missingProject) && <select className="field min-w-0 flex-[1_1_10rem]" aria-label={`Project for ${name}`} value={product ?? ""} disabled={busy} onChange={e => { setProduct(e.target.value || null); setTopic(""); clear(); }}>
+        <option value="">No project</option>
+        {missingProject && <option value={product!} disabled>Project unavailable</option>}
+        {config.products.filter(p => profile.products.includes(p.key)).map(p => <option key={p.key} value={p.key}>{displayName(p, config.products)}</option>)}
+      </select>}
+      <input className="field min-w-0 flex-[2_1_14rem]" aria-label={`Topic for ${name}`} placeholder="New or existing topic" autoFocus required maxLength={120} disabled={busy} value={topic} onChange={e => { setTopic(e.target.value); clear(); }} />
+      <button className="btn btn-pi" disabled={busy || missingProject || !topic.trim()}>Open topic in Pi</button>
+    </form>}
+    {feedback}
     {(approve || release) && <p className="text-sm">Can {[approve && "approve runs", release && "release changes"].filter(Boolean).join(" and ")} on assigned jobs without asking.</p>}
+    <div className="flex flex-wrap items-center justify-between gap-x-3 text-sm">
+      {(tasks.length > 0 || other.length > 0) && <h4 className="font-semibold">Responsibilities</h4>}
+      <Link className="inline-flex min-h-9 items-center gap-1 text-fog hover:text-amber" to={`/jobs/new?profile=${profile.key}`} aria-label={`Add responsibility for ${name}`}>
+        <Plus aria-hidden className="size-4" /> Add responsibility
+      </Link>
+    </div>
     {tasks.length > 1 && <details className="text-sm text-fog">
       <summary className="cursor-pointer py-2 font-medium text-bone">Project tasks ({tasks.length})</summary>
       <ul aria-label={`Project tasks for ${name}`} className="grid grid-cols-1 gap-2">{tasks}</ul>
     </details>}
     {visible.length > 0 && <ul aria-label={`Jobs assigned to ${name}`} className="grid grid-cols-1 gap-2 text-sm text-fog">{visible}</ul>}
-    {topicOpen || topic || product || error || notice ? (
-      <form className="flex min-w-0 flex-wrap items-center gap-2" onSubmit={e => { e.preventDefault(); void open(); }}>
-        {(!!profile.products.length || missingProject) && <select className="field min-w-0 flex-[1_1_10rem]" aria-label={`Project for ${name}`} value={product ?? ""} disabled={busy} onChange={e => { setProduct(e.target.value || null); setTopic(""); setNotice(null); setError(null); }}>
-          <option value="">No project</option>
-          {missingProject && <option value={product!} disabled>Project unavailable</option>}
-          {config.products.filter(p => profile.products.includes(p.key)).map(p => <option key={p.key} value={p.key}>{displayName(p, config.products)}</option>)}
-        </select>}
-        <input className="field min-w-0 flex-[2_1_14rem]" aria-label={`Topic for ${name}`} placeholder="New or existing topic" autoFocus={topicOpen && !topic} required maxLength={120} disabled={busy} value={topic} onChange={e => { setTopic(e.target.value); setError(null); setNotice(null); }} />
-        <button className="btn btn-pi" disabled={busy || missingProject || !topic.trim()}>{busy ? "Opening…" : "Open in Pi"}</button>
-        {!busy && !topic && !product && <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setTopicOpen(false); setError(null); }}>Cancel</button>}
-      </form>
-    ) : (
-      <button
-        type="button"
-        className="btn btn-pi btn-sm justify-self-start"
-        aria-label={`Open ${name} topic in Pi`}
-        onClick={() => setTopicOpen(true)}
-      >
-        <Terminal aria-hidden className="size-3.5" /> Start Pi topic…
-      </button>
-    )}
-    {notice && <p role="status" className="text-sm text-fog">{notice} <Link className="underline" to="/sessions">Sessions</Link></p>}
-    <ErrorNote error={error} />
+    {!!alerts.length && <details className="text-sm text-fog">
+      <summary className="cursor-pointer py-2 font-medium text-bone">Repository alerts ({alerts.length})</summary>
+      <p className="mb-2">These jobs send status alerts only. They keep their own launchers and permissions.</p>
+      <ul className="grid gap-2">{alerts.map(job => <li key={job.id}><JobLink job={job} id={job.id} /></li>)}</ul>
+    </details>}
   </li>;
 }
 
@@ -358,6 +457,24 @@ function Repositories({ jobs, config }: { jobs: Job[]; config: TeamConfig }) {
   </section>;
 }
 
+function AgentGroup({ repository, team, jobs, runs, start }: {
+  repository: boolean; team: TeamView; jobs: Job[]; runs: Run[]; start: (edit: Edit) => void;
+}) {
+  const group = repository ? "Repositories" : "Specialists";
+  const profiles = team.config.profiles.filter(profile => !!profile.repoPath === repository);
+  return <section aria-label={group} className="mb-6">
+    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-steel/40 pb-3">
+      <h2 className="text-lg font-semibold">{group}</h2>
+      <button className={`btn ${repository ? "btn-primary" : "btn-ghost"}`} onClick={() => start({ type: "agent", repository })}>
+        {repository ? "Add repository" : "Add agent"}
+      </button>
+    </div>
+    {profiles.length ? <ul aria-label={group} className="divide-y divide-steel/40">
+      {profiles.map(profile => <AgentRow key={profile.key} profile={profile} team={team} jobs={jobs} runs={runs} edit={() => start({ type: "agent", profile })} />)}
+    </ul> : <p className="py-4 text-sm text-fog">{repository ? "No repository agents yet." : "No specialists yet."}</p>}
+  </section>;
+}
+
 function Directory({ projects }: { projects: boolean }) {
   const context = useOutletContext<TeamContext | null>();
   const activity = projects ? null : context;
@@ -392,7 +509,6 @@ function Directory({ projects }: { projects: boolean }) {
         <Link to="/sessions" className="btn btn-ghost">Sessions</Link>
         <button className="btn btn-ghost" onClick={() => start({ type: "manager" })}>Main Chat settings</button>
         <button className="btn btn-ghost" onClick={() => start({ type: "file" })}>Import / export</button>
-        <button className="btn btn-primary" onClick={() => start({ type: "agent" })}>Add agent</button>
       </>}
     </div>} />
     <ErrorNote error={team.error ?? jobs.error ?? activity?.error ?? activity?.work?.error ?? null} />
@@ -403,12 +519,16 @@ function Directory({ projects }: { projects: boolean }) {
         if (saved) void jobs.refresh();
       }} />}
       <div hidden={!!edit}>
-        {!(projects ? config.products : config.profiles).length && !(projects && jobs.data?.length) && <p className="text-sm text-fog">No {title.toLowerCase()} yet.</p>}
-        <ul aria-label={title} className="divide-y divide-steel/40">
-          {projects ? config.products.map(product => <ProjectRow key={product.key} config={config} product={product} jobs={jobs.data ?? []} edit={() => start({ type: "product", product })} />)
-            : config.profiles.map(profile => <AgentRow key={profile.key} profile={profile} team={team.data!} jobs={jobs.data ?? []} runs={runs} edit={() => start({ type: "agent", profile })} />)}
-        </ul>
-        {projects && <Repositories config={config} jobs={jobs.data ?? []} />}
+        {projects ? <>
+          {!config.products.length && !jobs.data?.length && <p className="text-sm text-fog">No projects yet.</p>}
+          <ul aria-label={title} className="divide-y divide-steel/40">
+            {config.products.map(product => <ProjectRow key={product.key} config={config} product={product} jobs={jobs.data ?? []} edit={() => start({ type: "product", product })} />)}
+          </ul>
+          <Repositories config={config} jobs={jobs.data ?? []} />
+        </> : <>
+          <AgentGroup repository team={team.data} jobs={jobs.data ?? []} runs={runs} start={start} />
+          <AgentGroup repository={false} team={team.data} jobs={jobs.data ?? []} runs={runs} start={start} />
+        </>}
       </div>
     </> : !team.error && <Skeleton />}
   </>;

@@ -7,10 +7,19 @@ export function ownerChannel(messages: Communication) { return messages === "own
 export function peerChannel(messages: Communication) { return messages === "agents" || messages === "both"; }
 export interface Profile {
   key: string; name: string; remit: string; launcher: string; products: string[];
+  /** Repo agents use a reviewed checkout. Specialists have their own state directory. */
+  repoPath?: string;
+  /** Opt-in unattended work; neither setting confers decision or release rights. */
+  wakeOnEvents?: boolean;
+  heartbeatMinutes?: number;
   /** Omitted on older profiles: no delegated decisions or messaging. */
   permissions?: AgentPermissions;
 }
+export interface AgentBackground {
+  running: boolean; pending: number; lastAt?: number; nextAt?: number; error?: string;
+}
 export interface AgentChannel {
+  background?: AgentBackground;
   key: string; name: string; latest: number; waiting: boolean; busy?: boolean; unread?: number; question?: string;
 }
 export interface AgentMail {
@@ -44,9 +53,12 @@ export const DEFAULT_MANAGER_NAME = "Main Chat";
 export function managerName(config: TeamConfig): string {
   return config.managerName ?? DEFAULT_MANAGER_NAME;
 }
-export interface TeamView { config: TeamConfig; revision: string; hasTerminal?: boolean }
+export interface TeamView { config: TeamConfig; revision: string; hasTerminal?: boolean; unavailableHomes?: string[] }
 export interface TeamPreview extends TeamView { changes: string[]; applied: boolean }
 export interface ProfileRef extends Assignment {
+  repoPath?: string;
+  /** Local checkout identity, never accepted from a team import. */
+  repoIdentity?: string;
   /** Display snapshot only. Decisions must check the current registry and revocation epoch. */
   permissions?: AgentPermissions;
   profileName: string;

@@ -1,5 +1,5 @@
 import { AlertTriangle, ChevronRight, Folder, MessagesSquare, Play, Plus, RadioTower, RefreshCw, ShieldCheck, Terminal, Trash2 } from "lucide-react";
-import { useEffect, useId, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { HandoffDialog, JobHandoffs } from "@/components/Handoff";
 import { ItemPill, ReleaseChecks } from "@/components/Items";
@@ -85,7 +85,7 @@ export function JobPage() {
     () => jobId === null ? Promise.resolve(null) : api.job(jobId), jobId === null ? null : 8000, [jobId],
   );
 
-  if (jobId === null) return <JobEditor key={`new:${initialFolder}`} job={null} initialFolder={initialFolder} onSaved={setJob} />;
+  if (jobId === null) return <JobEditor key={JSON.stringify([initialFolder, params.get("profile")])} job={null} initialFolder={initialFolder} onSaved={setJob} />;
   if (loadError && job?.id !== jobId) return <ErrorNote error={loadError} />;
   if (!job || job.id !== jobId) return <Skeleton rows={6} />;
   const reviewKey = location.state?.flowProposal ? location.key : location.state?.reviewKey;
@@ -103,7 +103,7 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
     const candidate = readFlowProposal(location.state?.flowProposal);
     return job && job.kind === "agent" && !job.archived && candidate?.jobId === job.id ? candidate : null;
   });
-  const [draft, setDraft] = useState<JobDraft>(() => job ? { ...jobToDraft(job), flow: proposal?.flow ?? job.flow ?? null }
+  const [draft, updateDraft] = useState<JobDraft>(() => job ? { ...jobToDraft(job), flow: proposal?.flow ?? job.flow ?? null }
     : { ...EMPTY_DRAFT, folder: initialFolder });
   const [fields, setFields] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
@@ -122,12 +122,47 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
   const [watchBanner, setWatchBanner] = useState<string | null>(null);
   const [showPayloadBox, setShowPayloadBox] = useState(false);
   const [manualPayload, setManualPayload] = useState("");
+  const preflightVersion = useRef(0);
   const [preflighting, setPreflighting] = useState(false);
   const [preflight, setPreflight] = useState<JobPreflightResult | null>(null);
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [watchExpanded, setWatchExpanded] = useState(() => Boolean(job?.watchCommand));
   const [releaseExpanded, setReleaseExpanded] = useState(() => Boolean(job?.releaseInstructions || job?.verifyCommand));
   const settings = usePoll(api.settings, null);
+  // Keep the team snapshot the owner chose from. Never silently rebase a responsibility.
+  const team = usePoll(() => job ? Promise.resolve(null) : api.team(), null);
+  const ownerSelect = useRef<HTMLSelectElement>(null);
+  const fromAgent = !job && params.has("profile");
+  const [choice, setChoice] = useState(() => fromAgent ? params.get("profile") || ":review" : null);
+  const [startPaused, setStartPaused] = useState(false);
+  const isCommand = draft.kind === "command";
+  const creatingAgent = !job && !isCommand;
+  const profiles = team.data?.config.profiles ?? [];
+  const origin = profiles.find(p => p.key === params.get("profile"));
+  const agentName = (profile: typeof profiles[number]) => profiles.some(p => p.key !== profile.key && p.name === profile.name)
+    ? `${profile.name} (${profile.key})` : profile.name;
+  // null follows the repository as it is typed; "" explicitly opts out of matching.
+  const matches = profiles.filter(p => choice === null ? !!draft.repoPath && p.repoPath === draft.repoPath : p.key === choice);
+  const owner = creatingAgent && matches.length === 1 ? matches[0] : undefined;
+  const lockedRepo = job?.profile?.repoPath ?? (choice ? owner?.repoPath : undefined);
+  const repoPath = creatingAgent && lockedRepo ? lockedRepo : draft.repoPath;
+  const delegated = [owner?.permissions?.approve && "approve runs", owner?.permissions?.release && "release changes"].filter(Boolean).join(" and ");
+  const loadingAgents = !team.data && !team.error;
+  const ownerError = !creatingAgent || choice === "" ? undefined
+    : team.error ? "Couldn’t load agents. Retry or choose Unassigned."
+    : !team.data ? undefined
+    : !team.data.revision ? "Missing agent revision. Reload agents or choose Unassigned."
+    : choice && !owner ? "Choose an available agent, match by repository or select Unassigned."
+    : matches.length > 1 ? "Several agents use this repository. Choose one or select Unassigned."
+    : delegated && owner ? `${agentName(owner)} can ${delegated}. Create the job paused and unassigned, then review the assignment in Agents.`
+    : undefined;
+  const listener = choice === "" && profiles.find(p => p.repoPath === repoPath && p.wakeOnEvents);
+  const matchHint = listener ? `${agentName(listener)} will receive status alerts only.`
+    : choice === null && draft.repoPath && !loadingAgents
+      ? <span className="wrap-anywhere">{owner ? `Matched ${agentName(owner)}.` : "No match. This job will be unassigned."}</span>
+      : undefined;
+  const ownerBlocked = !!ownerError || (creatingAgent && choice !== "" && loadingAgents);
+  const responsibility = owner && team.data ? { profile: owner.key, revision: team.data.revision } : undefined;
   const allJobs = usePoll(api.jobs, null);
   const existingFolders = useMemo(
     () =>
@@ -137,9 +172,28 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
     [allJobs.data],
   );
 
+  const clearPreflight = () => {
+    preflightVersion.current++;
+    setPreflighting(false);
+    setPreflight(null);
+  };
+
+  const setDraft = (next: Parameters<typeof updateDraft>[0]) => {
+    clearPreflight();
+    updateDraft(next);
+  };
+
   const set = <K extends keyof JobDraft>(key: K, value: JobDraft[K]) => {
     setDraft((d) => ({ ...d, [key]: value }));
     setSavedAt(null);
+  };
+
+  const chooseOwner = (key: string | null) => {
+    // Keep the current checkout when unlocking it for a specialist or a standalone job.
+    set("repoPath", repoPath);
+    setChoice(key);
+    setError(null);
+    setFields(current => ({ ...current, responsibility: "" }));
   };
 
   const setStartGate = (gate: StartGate) => {
@@ -153,7 +207,8 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (outdated || saving || invalidFlow) return;
+    if (outdated || saving || invalidFlow || ownerBlocked) return;
+    clearPreflight();
     setSaving(true);
     setError(null);
     setFields({});
@@ -183,7 +238,11 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
         if (!(error instanceof ApiError && error.status === 409 && error.message.includes("reviewWorkspace"))) throw error;
         if (!window.confirm("Keep this job’s private memory, specification and history for the changed task? Cancel and clone for a different responsibility.")) throw error;
         return api.patchJob(job.id, { ...changes, expectedUpdatedAt: editBase, reviewWorkspace: true });
-      }) : await api.createJob({ ...draft, ...changes });
+      }) : await api.createJob({
+        ...draft, ...changes, repoPath,
+        ...(creatingAgent && startPaused ? { enabled: false } : {}),
+        ...(responsibility ? { responsibility } : {}),
+      });
       onSaved(saved);
       setSavedAt(Date.now());
       if (job) {
@@ -194,7 +253,14 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
       setDraft(jobToDraft(saved));
       if (!job) navigate(`/jobs/${saved.id}`, { replace: true });
     } catch (err) {
-      if (err instanceof ApiError) setFields(err.fields);
+      if (err instanceof ApiError) {
+        setFields(err.fields);
+        if (responsibility && err.status === 409) {
+          chooseOwner(":review");
+          team.setData(null);
+          void team.refresh();
+        }
+      }
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
@@ -243,17 +309,22 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
   };
 
   const runPreflight = async () => {
+    const version = ++preflightVersion.current;
+    setPreflight(null);
     setPreflighting(true);
     setError(null);
     setFields({});
     try {
-      const res = job ? await api.preflightJob(job.id) : await api.preflightDraft(draft);
-      setPreflight(res);
+      const res = job ? await api.preflightJob(job.id) : await api.preflightDraft({
+        ...draft, repoPath, agent: draft.agent ?? owner?.launcher ?? null,
+      });
+      if (version === preflightVersion.current) setPreflight(res);
     } catch (err) {
+      if (version !== preflightVersion.current) return;
       if (err instanceof ApiError) setFields(err.fields);
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setPreflighting(false);
+      if (version === preflightVersion.current) setPreflighting(false);
     }
   };
 
@@ -273,13 +344,13 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
     }
   };
 
-  const isCommand = draft.kind === "command";
   let invalidFlow = false;
   if (!isCommand && editing && draft.flow) {
     try { parseJobFlow(draft.flow); } catch { invalidFlow = true; }
   }
   const gate = startGateOf(draft);
-  const defaultAgent = job?.profile?.launcher ?? settings.data?.defaultAgent;
+  const profileName = job?.profile?.profileName ?? owner?.name;
+  const defaultAgent = job?.profile?.launcher ?? owner?.launcher ?? settings.data?.defaultAgent;
   const agentIds = Object.keys(settings.data?.agents ?? { pi: null, claude: null, codex: null });
   const chosen = draft.agent === null ? null : settingsAgentOf(draft.agent);
   if (chosen && !agentIds.includes(chosen)) agentIds.push(chosen);
@@ -290,7 +361,7 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
   const effectiveAgentLabel = isCommand
     ? null
     : draft.agent === null
-      ? `Default (${agentLabel(defaultAgent ?? "pi")})`
+      ? `${profileName ? "Agent default" : "Default"} (${agentLabel(defaultAgent ?? "pi")})`
       : agentLabel(draft.agent);
   const advancedSummary = [
     effectiveAgentLabel,
@@ -304,6 +375,7 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
 
   const cancelEditing = job && <button type="button" className="btn btn-ghost" disabled={saving} onClick={() => {
     if (JSON.stringify(draft) !== JSON.stringify(jobToDraft(job)) && !window.confirm("Discard your unsaved job changes?")) return;
+    clearPreflight();
     setEditing(false);
     if (reviewing) navigate("?view=flow", { replace: true, state: null });
     setReviewing(false);
@@ -317,10 +389,12 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
         title={job ? job.name : "New job"}
         meta={
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-            <Link to="/jobs" className="hover:text-bone">
-              ← Jobs
-            </Link>
-            {job?.profile && <Link className="hover:text-bone" to="/team">{[job.profile.productName, job.profile.profileName].filter(Boolean).join(" / ")}</Link>}
+            {fromAgent ? <Link to={origin ? `/team#agent-${origin.key}` : "/team"} className="wrap-anywhere hover:text-bone">
+              ← {origin ? agentName(origin) : "Agents"}
+            </Link> : <Link to="/jobs" className="hover:text-bone">← Jobs</Link>}
+            {job?.kind === "agent" && (job.profile
+              ? <span className="wrap-anywhere">Agent: <Link className="underline decoration-steel underline-offset-4 hover:text-amber" to={`/team#agent-${job.profile.profile}`}>{[job.profile.productName, job.profile.profileName].filter(Boolean).join(" / ")}</Link></span>
+              : !job.archived && <Link className="underline decoration-steel underline-offset-4 hover:text-amber" to="/team">Assign in Agents</Link>)}
             {job?.folder && (
               <>
                 <span aria-hidden className="text-steel">
@@ -506,6 +580,7 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
                     <input
                       {...p}
                       className="field"
+                      autoFocus={fromAgent}
                       value={draft.name}
                       onChange={(e) => set("name", e.target.value)}
                       placeholder={isCommand ? "Publish Mac package" : "Support triage"}
@@ -574,9 +649,30 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
                 </>
               ) : (
                 <>
+                  {!job && <Field label="Responsible agent" error={ownerError || fields.responsibility || undefined} hint={matchHint}>
+                    {p => <>
+                      <select {...p} ref={ownerSelect} className="field min-w-0 scroll-mb-52" disabled={saving || loadingAgents}
+                        value={choice === null ? ":auto" : choice && !owner ? ":review" : choice}
+                        onChange={e => chooseOwner(e.target.value === ":auto" ? null : e.target.value)}>
+                        {choice && !owner && <option disabled value=":review">{loadingAgents ? "Loading agents…" : "Choose agent"}</option>}
+                        <option disabled={!team.data?.revision} value=":auto">
+                          {loadingAgents && !choice ? "Loading agents…" : "Match by repository"}
+                        </option>
+                        <option value="">Unassigned</option>
+                        {profiles.map(profile => <option key={profile.key} value={profile.key}>{agentName(profile)}</option>)}
+                      </select>
+                      {(team.error || (team.data && !team.data.revision)) && <button type="button" className="btn btn-ghost btn-sm justify-self-start" onClick={() => void team.refresh()}>Reload agents</button>}
+                      {delegated && <button type="button" className="btn btn-ghost btn-sm justify-self-start whitespace-normal" onClick={() => {
+                        chooseOwner("");
+                        setStartPaused(true);
+                      }}>Leave unassigned and start paused</button>}
+                    </>}
+                  </Field>}
                   <div className="grid items-start gap-4 sm:grid-cols-[minmax(0,1fr)_160px]">
                     <Field label="Repository" error={fields.repoPath}>
-                      {(p) => (
+                      {(p) => lockedRepo || (creatingAgent && choice && loadingAgents) ? (
+                        <textarea {...p} rows={2} className="field min-w-0 field-sizing-content resize-none font-mono text-[13px] wrap-anywhere" value={repoPath} readOnly />
+                      ) : (
                         <PathPicker
                           {...p}
                           mode="repo"
@@ -790,7 +886,7 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
                     <span className="control-label text-bone">Launcher &amp; model</span>
                     <div role="radiogroup" aria-label="Launcher" className="segmented justify-self-start">
                       <SegmentButton checked={draft.agent === null} onClick={() => set("agent", null)}>
-                        {job?.profile?.profileName ?? "Default"}{defaultAgent ? ` (${agentLabel(defaultAgent)})` : ""}
+                        {profileName ? "Agent default" : "Default"}{defaultAgent ? ` (${agentLabel(defaultAgent)})` : ""}
                       </SegmentButton>
                       {agentIds.map((agent: AgentId) => (
                         <SegmentButton key={agent} checked={chosen === agent} onClick={() => chosen !== agent && set("agent", agent)}>
@@ -806,7 +902,7 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
                         <PiModelSelect
                           id="job-pi-model"
                           value={draft.agent === null ? null : piModelOf(draft.agent)}
-                          placeholder={draft.agent === null ? `${job?.profile?.profileName ?? "Server default"} (${agentLabel(defaultAgent ?? "pi")})` : undefined}
+                          placeholder={draft.agent === null ? `${profileName ?? "Server default"} (${agentLabel(defaultAgent ?? "pi")})` : undefined}
                           onChange={(alias) => {
                             if (draft.agent === null) set("agent", alias ? `pi:${alias}` : null);
                             else set("agent", alias ? `pi:${alias}` : "pi");
@@ -918,19 +1014,25 @@ function JobEditor({ job, initialFolder = "", onSaved }: { job: Job | null; init
 
             <div className="save-bar grid gap-2">
               <div className="flex flex-wrap items-center gap-3">
-                <button type="submit" className="btn btn-primary" disabled={saving || outdated || invalidFlow}>
+                <button type="submit" className="btn btn-primary" disabled={saving || outdated || invalidFlow || ownerBlocked}>
                   {saving ? "Saving…" : job ? "Save changes" : "Create job"}
                 </button>
                 <button
                   type="button"
                   className="btn btn-ghost"
                   aria-describedby="preflight-effect-note"
-                  disabled={preflighting}
+                  disabled={saving || preflighting || ownerBlocked}
                   onClick={() => void runPreflight()}
                 >
                   <ShieldCheck aria-hidden className="size-3.5" />
                   {preflighting ? "Checking…" : "Preflight"}
                 </button>
+                {creatingAgent && <label className="flex items-center gap-2 text-[13px]">
+                  <input type="checkbox" checked={startPaused} disabled={saving} onChange={e => setStartPaused(e.target.checked)} />Start paused
+                </label>}
+                {ownerError ? <button type="button" className="min-h-9 text-[13px] text-red underline underline-offset-4" onClick={() => ownerSelect.current?.focus()}>
+                  Check the responsible agent
+                </button> : owner && <span role="status" className="text-[13px] wrap-anywhere text-fog">Agent: {agentName(owner)}</span>}
                 {invalidFlow && <span className="text-[13px] text-red">Check the flow under Instructions.</span>}
                 {savedAt && <span className="text-[13px] text-green">Saved</span>}
                 {error && <span className="text-[13px] text-red">{error}</span>}
@@ -1139,7 +1241,7 @@ export function JobOverview({ job }: { job: Job }) {
       <dl className="grid gap-3 border-y border-steel/40 py-4 text-[14px] leading-relaxed sm:grid-cols-[8rem_minmax(0,1fr)] sm:gap-x-5 sm:gap-y-2">
         {[
           ["When", (job.archived ? "Archived. " : job.enabled ? "" : "Paused. ") + trigger],
-          ["Work", agent ? `${agentLabel(job.effectiveAgent)} works in ${repoName(job.repoPath)} from ${job.baseRef}.` : `Runs a shell command in ${repoName(job.repoPath)}.`],
+          ["Work", agent ? `Runs ${agentLabel(job.effectiveAgent)} in ${repoName(job.repoPath)} from ${job.baseRef}.` : `Runs a shell command in ${repoName(job.repoPath)}.`],
           ...(job.schedule || job.watchCommand || job.webhookToken ? [["Approval", gate]] : []),
           ...(agent ? [["Results", results]] : []),
         ].map(([label, text]) => (

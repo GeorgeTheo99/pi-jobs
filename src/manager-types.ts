@@ -60,7 +60,7 @@ export interface ManagerState {
   assignments?: ManagerAssignment[];
   name?: string;
   /** Present only on a named agent's owner channel. */
-  channel?: { key: string; name: string };
+  channel?: { key: string; name: string; hasTerminal?: boolean };
   agent: string | null;
   defaultAgent: string;
   heartbeat: boolean;

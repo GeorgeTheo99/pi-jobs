@@ -93,7 +93,7 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
   constructor(options: Options) {
     super();
     this.#options = options;
-    this.channels = new AgentChannels(options);
+    this.channels = new AgentChannels(options, () => this.emit("change"));
     this.#store = options.store;
     this.#now = options.now ?? Date.now;
     const row = this.#store.db.prepare("SELECT value FROM settings WHERE key = 'jobManager'").get();
@@ -540,7 +540,9 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
   }
 
   async check() {
-    if (this.#closing) return;
+    if (this.#closing || this.#options.runner?.drained) return;
+    // Agent clocks are independent of Main Chat's own review/automation setting.
+    this.channels.check();
     this.reportChanges();
     const state = this.#saved;
     // The private, tool-free review can run even if the owner left an interactive question
