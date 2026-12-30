@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.68.0",
+  "version": "0.68.1",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Add Main Chat full-auto Inbox-zero triage and verified autonomous releases (including automatic worktree rebasing before release when baseRef moves), allow specialist and review agents to file scoped awaiting-approval Inbox items via pi-jobs agent file, wake dormant agents automatically to answer @manager peer verification questions, and auto-mark routine triaged agent run reports read while preserving direct @owner notifications."
+    "releaseNotes": "Remove outer card boxes around Main Chat assignment turns and automated check-ins so the conversation flows as one clean, unboxed stream, reserving bordered cards strictly for interactive decisions."
   },
   "private": true,
   "license": "Apache-2.0",

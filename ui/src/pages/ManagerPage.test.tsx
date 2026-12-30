@@ -692,3 +692,22 @@ test("ManagerHeader exposes the full-auto Inbox-zero & verified release toggle u
   expect(screen.getByRole("button", { name: "Check-ins: Full auto" })).toBe(trigger);
   expect(screen.getByText(/Verified changes release automatically/)).toBeTruthy();
 });
+
+test("Main Chat renders assignment threads and automated check-ins as an unboxed stream", async () => {
+  render(<ManagerPage />);
+  await act(async () => frame({
+    name: "Main Chat",
+    assignments: [{ id: 1, title: "yes lets proceed", createdAt: 1, updatedAt: 2, status: "completed", runs: [{ id: 681, itemId: 674, status: "succeeded" }] }],
+    messages: [
+      { id: 1, at: 1, role: "review", text: "Started the Ktima search fix." },
+      { id: 2, at: 2, assignmentId: 1, role: "user", text: "yes lets proceed" },
+      { id: 3, at: 3, assignmentId: 1, role: "assistant", text: "Shipping the verified release now." },
+    ],
+  }));
+  const checkInArticle = screen.getByText("Started the Ktima search fix.").closest("article")!;
+  const assignmentSection = screen.getByRole("region", { name: "yes lets proceed" });
+  expect(checkInArticle.className).not.toContain("border");
+  expect(assignmentSection.className).not.toContain("border");
+  expect(screen.getByText("Check-in")).toBeTruthy();
+  expect(screen.getByRole("link", { name: "Run #681 · succeeded" })).toBeTruthy();
+});

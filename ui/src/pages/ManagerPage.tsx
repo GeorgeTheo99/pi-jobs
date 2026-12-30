@@ -35,8 +35,8 @@ function useWideBrief() {
   );
 }
 
-const Message = memo(function Message({ message, name, profile, inAssignment, queued, onDraft }: {
-  message: ManagerMessage; name: string; profile: boolean; inAssignment?: boolean; queued?: boolean; onDraft?: (value: string) => void;
+const Message = memo(function Message({ message, name, profile, queued, onDraft }: {
+  message: ManagerMessage; name: string; profile: boolean; queued?: boolean; onDraft?: (value: string) => void;
 }) {
   const { role, text, at, suggestions } = message;
   const iso = new Date(at).toISOString();
@@ -54,9 +54,7 @@ const Message = memo(function Message({ message, name, profile, inAssignment, qu
       className={
         owner
           ? "ml-auto w-fit max-w-[90%] rounded-xl rounded-br-sm bg-channel/85 px-4 py-2.5"
-          : automated && !inAssignment
-            ? "max-w-[72ch] rounded-lg border border-steel/30 bg-inkwell/40 px-3.5 py-2.5"
-            : "max-w-[72ch]"
+          : "max-w-[72ch]"
       }
     >
       <header className={`mb-1.5 flex items-center gap-2 text-xs text-fog ${owner ? "justify-end" : ""}`}>
@@ -260,19 +258,19 @@ function AssignmentActions({ assignment, messages, offline }: {
           {decision.runId ? "Start follow-up" : "Start work"}</button>
         <button className="btn btn-ghost" disabled={disabled} onClick={() => void perform(() => api.decideAssignment(assignment.id, decision.revision, false))}>Decline</button>
       </div>
-    </section> : <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-steel/30 pt-2.5 text-[13px] text-fog">
+    </section> : <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[13px] text-fog">
       {!!assignment.runs?.length && <div aria-label="Dispatched runs" role="group" className="flex flex-wrap items-center gap-1.5">
         {assignment.runs.map(run => <Link key={run.id} to={`/runs/${run.id}`} className="inline-flex min-h-7 items-center rounded-md border border-amber/35 bg-amber/10 px-2.5 py-0.5 text-xs font-semibold text-amber hover:border-amber">
           Run #{run.id} · {run.status.replaceAll("_", " ")}
         </Link>)}
       </div>}
-      {live && !question ? <LiveActivity live={live} /> : assignment.runs?.length ? null : assignment.runId ? <Link className="inline-flex min-h-7 items-center rounded-md border border-amber/35 bg-amber/10 px-2.5 py-0.5 text-xs font-semibold text-amber hover:border-amber" to={`/runs/${assignment.runId}`}>Run #{assignment.runId}</Link> : <span className="rounded bg-channel px-2 py-0.5 text-xs font-medium first-letter:uppercase">{status}</span>}
+      {live && !question ? <LiveActivity live={live} /> : assignment.runs?.length ? null : assignment.runId ? <Link className="inline-flex min-h-7 items-center rounded-md border border-amber/35 bg-amber/10 px-2.5 py-0.5 text-xs font-semibold text-amber hover:border-amber" to={`/runs/${assignment.runId}`}>Run #{assignment.runId}</Link> : status !== "completed" ? <span className="rounded bg-channel px-2 py-0.5 text-xs font-medium first-letter:uppercase">{status}</span> : null}
       {live && <button type="button" className="btn btn-ghost btn-sm" disabled={disabled}
         onClick={() => void perform(() => api.stopManager(live.id))}>
         <Square aria-hidden className="size-3 fill-current" /> Stop
       </button>}
       {!activeAssignment(assignment) && <details className="min-w-0 flex-1">
-        <summary className="inline-flex min-h-7 w-fit cursor-pointer items-center font-semibold text-amber hover:underline">
+        <summary className={`inline-flex min-h-7 w-fit cursor-pointer items-center hover:underline ${status === "interrupted" || status === "failed" ? "font-semibold text-amber" : "font-medium text-fog hover:text-bone"}`}>
           {status === "interrupted" || status === "failed" ? "Review and continue" : "Follow up"}
         </summary>
         <form className="mt-2 space-y-2" onSubmit={e => {
@@ -544,12 +542,12 @@ function Conversation({ profileKey }: { profileKey?: string }) {
           })}>Earlier messages</button>}
           <div role="log" aria-label="Messages" aria-live="polite" className="space-y-6">
             {conversationThreads(data.messages, assignments).map(({ assignment, messages }) => {
-              const entries = messages.map(message => <Message key={message.id} message={message} name={name} profile={!!profile} inAssignment={!!assignment}
+              const entries = messages.map(message => <Message key={message.id} message={message} name={name} profile={!!profile}
                 queued={live?.queued?.includes(message.id)} onDraft={message.suggestions && !profileKey && !quote && !draft && !question && !working && !disabled
                   ? value => { updateDraft(value); editor.current?.focus(); } : undefined} />);
               if (!assignment) return entries[0];
               return <section key={`assignment-${assignment.id}`} id={`assignment-${assignment.id}`} data-assignment tabIndex={-1}
-                aria-label={assignment.title} className="scroll-mt-4 space-y-3 rounded-xl border border-steel/45 bg-inkwell/30 p-3.5 sm:p-4">
+                aria-label={assignment.title} className="scroll-mt-4 space-y-4 focus-visible:rounded-lg focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-amber/60">
                 {messages[0]?.role !== "user" && assignment.title !== assignment.live?.question?.title && <h2 className="font-medium wrap-anywhere">{assignment.title}</h2>}
                 {entries}
                 <AssignmentActions key={JSON.stringify([assignment.live?.id, assignment.live?.question?.id])}
