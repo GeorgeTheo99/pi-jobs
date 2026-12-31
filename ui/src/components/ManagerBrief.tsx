@@ -4,10 +4,10 @@ import { outcomeSignal } from "../../../shared/outcomes";
 import { Link } from "react-router-dom";
 import type { InboxContext } from "./Layout";
 import { api, type Run } from "@/lib/api";
+import { workerName } from "@/lib/activity";
 import { factoryWork, type WorkEntry } from "@/lib/factory";
 import { unwrapJobName } from "@/lib/format";
-import { withPi } from "@/lib/inbox";
-import { WAITING_STATES, toItem } from "@/lib/items";
+import { toItem } from "@/lib/items";
 import { useNow, usePoll, useRefreshOnChange } from "@/lib/usePoll";
 import { ErrorNote, Skeleton } from "./ui";
 
@@ -74,7 +74,7 @@ function Entry({ entry, name, liveRun, now }: { entry: WorkEntry; name?: string;
     <span className="min-w-0">
       <span className="line-clamp-2">{unwrapJobName(entry.title) ?? entry.title}</span>
       <span className={`mt-0.5 block text-xs font-normal ${entry.state === "failed" ? "text-coral" : "text-fog"}`}>
-        {entry.status}{elapsed && ` · ${elapsed}`}{cleanName && cleanName !== (unwrapJobName(entry.title) ?? entry.title) && ` · ${cleanName}`}
+        {entry.status}{entry.state === "running" && liveRun && workerName(liveRun) !== cleanName && ` · ${workerName(liveRun)}`}{elapsed && ` · ${elapsed}`}{cleanName && cleanName !== (unwrapJobName(entry.title) ?? entry.title) && ` · ${cleanName}`}
       </span>
       {detail && detail !== entry.title && <span className="mt-0.5 line-clamp-2 text-[12.5px] font-normal text-fog wrap-anywhere">{detail}</span>}
     </span>
@@ -84,11 +84,8 @@ function Entry({ entry, name, liveRun, now }: { entry: WorkEntry; name?: string;
 /** Compact live factory status bar for narrower screens (<1280px) where the side column is hidden. */
 export function FactoryPulse({ inbox }: { inbox: InboxContext }) {
   const [open, setOpen] = useState(false);
-  const items = inbox.work?.data ? inbox.work.data.map(toItem) : null;
-  const runningCount = items ? items.filter(item => item.state === "running" || item.runs.some(r => r.status === "running")).length : 0;
-  const waitingCount = items
-    ? items.filter(item => WAITING_STATES.includes(item.state) && !withPi(item)).length + (inbox.data?.length ?? 0)
-    : null;
+  const runningCount = inbox.runningTotal ?? 0;
+  const waitingCount = inbox.ownerTotal;
   return (
     <div className="shrink-0 border-b border-steel/35 py-1.5 text-[13px]">
       <div className="flex items-center justify-between gap-2">
@@ -104,8 +101,8 @@ export function FactoryPulse({ inbox }: { inbox: InboxContext }) {
           ) : (
             <CircleDashed aria-hidden className="size-3.5 text-fog" />
           )}
-          <span>{runningCount > 0 ? `${runningCount} running` : "Factory idle"}</span>
-          {waitingCount !== null && (
+          <span>{runningCount > 0 ? `${runningCount} in progress` : "Work"}</span>
+          {waitingCount !== undefined && (
             <span className={waitingCount > 0 ? "text-amber" : "text-fog"}>
               · {waitingCount} waiting
             </span>
@@ -113,7 +110,7 @@ export function FactoryPulse({ inbox }: { inbox: InboxContext }) {
           <ChevronDown aria-hidden className={`size-3.5 text-fog transition-transform ${open ? "rotate-180" : ""}`} />
         </button>
         <div className="flex items-center gap-3 text-xs text-fog">
-          {runningCount > 0 && <Link to="/work?stage=running" className="hover:text-amber">Work</Link>}
+          {runningCount > 0 && <Link to="/work" className="hover:text-amber">Work</Link>}
           <Link to="/inbox" className="hover:text-amber">Inbox</Link>
         </div>
       </div>
@@ -144,34 +141,42 @@ export function ManagerBrief({ inbox }: { inbox: InboxContext }) {
   const active = work?.filter(entry => entry.queue === "In progress");
   const goals = outcomes.data?.filter(o => o.status === "open");
   const error = inbox.work?.error ?? inbox.error ?? jobs.error;
+  const decisions = inbox.decisions ?? [];
+  const pending = work?.filter(entry => entry.queue === "Partly released") ?? [];
+  const handling = inbox.handling ?? [];
+  const showQuestions = Math.min(decisions.length, waiting?.length ? 2 : 4);
+  const remaining = 4 - showQuestions;
   return <aside aria-label="Work summary" className="min-h-0 space-y-5 overflow-y-auto pt-2 pr-1">
-    {!error && (
-      <section className="border-b border-steel/35 pb-3">
-        <Heading to="/work?stage=running">Running now</Heading>
-        {!work ? (
-          <Skeleton rows={1} />
-        ) : !active?.length ? (
-          <p className="brief-empty">Factory idle</p>
-        ) : (
-          <>
-            {active.slice(0, 4).map(entry => (
-              <Entry key={entry.runId} entry={entry} name={byId.get(entry.jobId)?.name} liveRun={runsById.get(entry.runId)} now={now} />
-            ))}
-            {active.length > 4 && <Link className="brief-more" to="/work?stage=running">View all {active.length} running</Link>}
-          </>
-        )}
-      </section>
-    )}
     <section>
       <Heading to="/inbox">Needs your attention</Heading>
-      {error ? <ErrorNote error={error} /> : !waiting ? <Skeleton rows={2} /> : !waiting.length
-        ? <p className="brief-empty">No decisions waiting</p>
-        : <>
-          {waiting.slice(0, 4).map(row => <Entry key={`${row.to}:${row.runId}:${row.title}`} entry={row} name={byId.get(row.jobId)?.name} now={now} />)}
-          {waiting.length > 4 && <Link className="brief-more" to="/inbox">View all {waiting.length} in Inbox</Link>}
-        </>}
+      {decisions.slice(0, showQuestions).map(row => <Link key={row.to} className="brief-row" to={row.to}>
+        <CircleDot aria-hidden className="mt-0.5 size-4 shrink-0 text-amber" />
+        <span className="min-w-0"><span className="line-clamp-2">{row.title}</span>
+          <span className="mt-0.5 block text-xs font-normal text-fog">{row.source} · Needs a reply</span>
+        </span>
+      </Link>)}
+      {inbox.attentionError && <ErrorNote error="Couldn’t check for questions." />}
+      {error ? <ErrorNote error={error} /> : !waiting || inbox.attentionPending ? <Skeleton rows={2} /> : <>
+        {!decisions.length && !waiting.length && !pending.length && !inbox.attentionError && <p className="brief-empty">No Inbox decisions waiting</p>}
+        {waiting.slice(0, remaining).map(row => <Entry key={`${row.to}:${row.runId}:${row.title}`} entry={row} name={byId.get(row.jobId)?.name} now={now} />)}
+        {(decisions.length > showQuestions || waiting.length > remaining) && <Link className="brief-more" to="/inbox">
+          {inbox.ownerTotal ? `View all ${inbox.ownerTotal} in Inbox` : "View Inbox"}</Link>}
+      </>}
+      {!error && !!pending.length && <Link className="brief-more" to="/inbox#pending-releases">{pending.length} partly released</Link>}
       {!error && !!held?.length && <Link className="brief-more" to="/work?stage=waiting">{held.length} held by Pi</Link>}
     </section>
+    {!error && (!!active?.length || !!handling.length) && (
+      <section className="border-t border-steel/35 pt-3">
+        <Heading to="/work">Being handled</Heading>
+        {handling.slice(0, 3).map(row => <Link key={row.id} className="brief-row" to={`/?assignment=${row.id}`}>
+          <span className="min-w-0"><span className="line-clamp-2">{row.title}</span>
+            <span className="text-xs font-normal text-fog">{row.queued ? "Queued" : "In progress"} · Main Chat</span>
+          </span>
+        </Link>)}
+        {active?.slice(0, 4).map(entry => <Entry key={entry.runId} entry={entry} name={byId.get(entry.jobId)?.name} liveRun={runsById.get(entry.runId)} now={now} />)}
+        {(handling.length > 3 || (active?.length ?? 0) > 4) && <Link className="brief-more" to="/work">View all work</Link>}
+      </section>
+    )}
     <section className="border-t border-steel/35 pt-3">
       <Heading to="/outcomes">Open outcomes</Heading>
       {outcomes.error ? <ErrorNote error={outcomes.error} /> : !goals ? <Skeleton rows={1} /> : !goals.length

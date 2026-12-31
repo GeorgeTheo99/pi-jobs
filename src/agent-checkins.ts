@@ -178,7 +178,9 @@ export class AgentCheckIns {
       }
       const command = agentCommand(this.#store.getSettings().agents, profile.launcher);
       const ref = profileRef(team, { profile: key, product: null });
-      const actor: AgentActor = { ...actorFor(this.#store, ref, "run"), messagesOnly: true, background: true };
+      const event = !heartbeat && entries.length === 1 ? entries[0] : undefined;
+      const relatedRun = event && "run" in event && typeof event.run === "number" ? event.run : undefined;
+      const actor: AgentActor = { ...actorFor(this.#store, ref, "run"), messagesOnly: true, background: true, relatedRun };
       const prompt = [profileBrief(this.#store.db, ref), agentBrief(this.#store, actor),
         "You are the continuing agent on an unattended responsibility check-in. No one is at the keyboard. Do not use ask_user.",
         heartbeat ? "Heartbeat: review your responsibilities and outstanding commitments. Check for overdue or missed work, not just new messages." : "An update needs your attention.",
@@ -201,7 +203,7 @@ export class AgentCheckIns {
           if (!retryable) this.#consume(key, claimed);
           const at = this.#now();
           if (failure && failure !== clock.error) appendChannel(this.#store, key, "notice", failure, at);
-          if (!failure && message) appendChannel(this.#store, key, "notification", message, at);
+          if (!failure && message) appendChannel(this.#store, key, "notification", message, at, undefined, relatedRun);
           // Keep the original deadline on a failed start. Don't undo a schedule edit made in flight.
           if (!retryable && heartbeat && current.nextAt === clock.nextAt && current.heartbeatMinutes) {
             current.nextAt = at + current.heartbeatMinutes * 60_000;

@@ -23,6 +23,7 @@ export interface AgentChannel {
   key: string; name: string; latest: number; waiting: boolean; busy?: boolean; unread?: number; question?: string;
 }
 export interface AgentMail {
+  relatedRun?: number;
   key: string; name: string; id: number; at: number; text: string;
   role: "assistant" | "notification" | "report" | "notice"; read: boolean;
 }

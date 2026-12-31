@@ -65,6 +65,9 @@ function serve(wide: boolean, stored: Record<string, string> = {}) {
       item(8, "decision", { jobId: 2, mode: "change", status: "succeeded", error: null, summaryHeadline: "Adopt the new model?" }),
     ],
     findings: [] as Finding[],
+    attention: { name: "Main Chat", latest: 0, waiting: false } as Record<string, unknown>,
+    channels: [] as Record<string, unknown>[],
+    attentionError: false,
     delayItems: null as Promise<void> | null,
     posts: [] as { path: string; body: Record<string, unknown> }[],
     storage: new Map(Object.entries(stored)),
@@ -92,6 +95,8 @@ function serve(wide: boolean, stored: Record<string, string> = {}) {
       const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
       if (init.method !== "GET") state.posts.push({ path: pathname, body });
       if (pathname === "/api/health") return json({ ok: true, apiVersion: 1, version: "0.12.0", settlesInMs: 0 });
+      if (pathname === "/api/manager/attention") return state.attentionError ? json({ error: "Unavailable" }, 503) : json(state.attention);
+      if (pathname === "/api/channels") return json(state.channels);
       if (pathname === "/api/jobs") return json(jobs);
       if (pathname === "/api/workspace/findings") return json(state.findings);
       if (pathname === "/api/jobs/1/workspace/findings/3") {
@@ -220,6 +225,38 @@ test("opening Inbox never replaces the total with just the findings while rows l
   expect(document.title).toBe("(5) pi-jobs");
 });
 
+test("the title, main navigation and Inbox count the same outstanding replies, never unread messages", async () => {
+  const server = serve(true);
+  server.items = [];
+  server.attention = { ...server.attention, waiting: true, liveQuestion: "Choose a target",
+    decisions: [{ id: 7, title: "Start the repair?" }], questions: [{ messageId: 13,
+      title: "Should I combine these fixes?", detail: "I recommend one review." }] };
+  server.channels = [{ name: "Ops", key: "ops", question: "Which region?", waiting: true, unread: 5 }];
+  renderInbox();
+  expect((await screen.findByRole("link", { name: /Should I combine/ })).getAttribute("href")).toBe("/?reply=13");
+  expect(screen.getByText("I recommend one review.")).toBeTruthy();
+  expect(screen.getByRole("link", { name: /Start the repair/ }).getAttribute("href")).toBe("/?assignment=7");
+  expect(screen.getByRole("link", { name: /Choose a target/ }).getAttribute("href")).toBe("/");
+  expect(screen.getByRole("link", { name: /Which region/ }).getAttribute("href")).toBe("/channels/ops");
+  expect(screen.getByRole("link", { name: /Needs you.*4/ })).toBeTruthy();
+  expect(screen.getAllByRole("link", { name: /Inbox.*4/ }).length).toBeGreaterThan(0);
+  expect(document.title).toBe("(4) pi-jobs");
+  expect(screen.queryByText("Nothing in the inbox")).toBeNull();
+  expect(server.posts).toEqual([]);
+});
+
+test("a failed attention query never produces an all-clear", async () => {
+  const server = serve(false);
+  server.items = [];
+  server.attentionError = true;
+  renderInbox();
+  expect(await screen.findByText(/Inbox may be incomplete/)).toBeTruthy();
+  expect(screen.queryByText("Nothing in the inbox")).toBeNull();
+  server.attentionError = false;
+  await act(async () => { window.dispatchEvent(new Event(CHANGED_EVENT)); });
+  expect(await screen.findByText("Nothing in the inbox")).toBeTruthy();
+});
+
 test("findings wait independently of items and open a job chat without sending or starting work", async () => {
   const server = serve(false);
   server.items = [];
@@ -256,8 +293,10 @@ test("pending releases stay visible apart from Recent, with outstanding deliveri
   ];
   renderInbox();
   const jump = await screen.findByRole("link", { name: "Pending releases (1)" });
-  expect(jump.getAttribute("href")).toBe("#pending-releases");
+  expect(jump.getAttribute("href")).toBe("/inbox#pending-releases");
   const pending = document.getElementById("pending-releases")!;
+  await act(async () => fireEvent.click(jump));
+  await waitFor(() => expect(document.activeElement).toBe(pending));
   expect(pending.querySelector("a")?.getAttribute("href")).toBe("/runs/9");
   expect(pending.textContent).toContain("Mac package · TestFlight");
   expect(pending.textContent).toContain("Checks every 15 min");
@@ -292,6 +331,71 @@ test("a job's failures wait as one card; Select all and Close N close them at on
   expect(await screen.findByText("Failed 3 times")).toBeTruthy();
   expect(screen.queryByRole("status")).toBeNull();
   expect(screen.queryByRole("region", { name: "Selected items" })).toBeNull();
+});
+
+test("one close uses the same guarded undo path, and never merges a checked branch", async () => {
+  const server = serve(false);
+  server.items = [{ ...item(8, "review", { status: "succeeded", mode: "change", commits: 1, error: null }), withChangesId: 8 }];
+  renderInbox();
+  fireEvent.click(await screen.findByRole("button", { name: "Close without merging" }));
+  expect((await screen.findByRole("status")).textContent).toContain("Closed 1 item.");
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Close without merging" })).toBeNull());
+  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  expect(await screen.findByRole("button", { name: "Close without merging" })).toBeTruthy();
+  expect(server.posts).toEqual([true, false].map(value => ({ path: "/api/items/closed", body: { runIds: [8], value } })));
+});
+
+test("mixed selection explains the batch exception before closing, and links any concurrent work", async () => {
+  const server = serve(true);
+  const batch = item(10, "review", { mode: "change", status: "succeeded", payload: "Upload fixes", error: null, commits: 2 });
+  batch.withChangesId = 10;
+  batch.batch = { id: 10, outcome: "active", members: [{ itemId: 3 }, { itemId: 4 }], resolvedBy: null };
+  server.items = [item(2, "failed"), batch, item(11, "running", { jobId: 2, status: "running", mode: "change", instructions: "Integrate item 10 privately." })];
+  renderInbox();
+  const queue = within(await screen.findByRole("list", { name: "Waiting items" }));
+  fireEvent.click(queue.getByRole("button", { name: /Upload fixes/ }));
+  expect(screen.getByRole("link", { name: /Mentions this work/ }).getAttribute("href")).toBe("/runs/11");
+  expect(screen.queryByText(/privately/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+  const close = screen.getByRole("button", { name: "Close 1" });
+  const scope = document.getElementById(close.getAttribute("aria-describedby")!)!;
+  expect(scope.textContent).toContain("Review the batch: Upload fixes (#10)");
+  expect(scope.querySelector("a")?.getAttribute("href")).toBe("/runs/10#batch");
+  fireEvent.click(close);
+  await waitFor(() => expect(screen.getByRole("heading", { name: /Waiting for you.*1/ })).toBeTruthy());
+  expect(server.posts).toEqual([{ path: "/api/items/closed", body: { runIds: [2], value: true } }]);
+  expect(screen.getByRole("link", { name: /Review batch/ })).toBeTruthy();
+});
+
+test("back from a review preserves the focused item, model, draft and exact selection but not replaced work", async () => {
+  const server = serve(true);
+  server.items = [item(2, "failed"), { ...item(8, "review", {
+    mode: "change", status: "succeeded", error: null, commits: 1, payload: "Review this",
+  }), withChangesId: 8, canRelease: true }];
+  const router = createMemoryRouter([{ element: <Layout />, children: [
+    { path: "/runs/:id", element: <div>Release review</div> }, { path: "/inbox", element: <InboxPage /> },
+  ] }], { initialEntries: ["/inbox"] });
+  render(<RouterProvider router={router} />, { reactStrictMode: true });
+  const list = within(await screen.findByRole("list", { name: "Waiting items" }));
+  fireEvent.click(list.getByRole("button", { name: /Review this/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+  fireEvent.change(screen.getByLabelText("Agent for selected items"), { target: { value: "pi:agy carbon" } });
+  fireEvent.change(screen.getByLabelText("Note for selected items"), { target: { value: "Check duplicates" } });
+  await act(async () => fireEvent.click(screen.getByRole("link", { name: "Review release" })));
+  expect(router.state.location.hash).toBe("#release");
+  expect(await screen.findByText("Release review")).toBeTruthy();
+  await act(async () => { await router.navigate(-1); });
+  expect(await screen.findByDisplayValue("Check duplicates")).toBeTruthy();
+  expect((screen.getByLabelText("Agent for selected items") as HTMLSelectElement).value).toBe("pi:agy carbon");
+  expect(screen.getAllByRole("checkbox", { checked: true })).toHaveLength(2);
+  expect(screen.getByRole("button", { current: true }).textContent).toContain("Review this");
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("link", { name: "Review release" })));
+  server.items[1].runs.push(run({ id: 12, itemId: 8, mode: "ask", status: "succeeded" }));
+  await act(async () => { window.dispatchEvent(new Event(CHANGED_EVENT)); });
+  expect(await screen.findByText(/Work changed/)).toBeTruthy();
+  expect(screen.getAllByRole("checkbox", { checked: true })).toHaveLength(1);
+  expect(screen.queryByDisplayValue("Check duplicates")).toBeNull();
+  expect(server.posts).toEqual([]);
 });
 
 test("on a wide screen chat opens only when requested, and a deleted conversation is forgotten", async () => {
@@ -375,6 +479,38 @@ test("desktop preview follows the keyboard and polling without changing selectio
   expect(within(detail).getByRole("link", { name: "View log" }).getAttribute("href")).toBe("/runs/15#log");
   expect(within(detail).queryByRole("button", { name: "Close" })).toBeNull();
   expect(server.posts).toEqual([]);
+});
+
+test("a held plan supplies its actual choice on the latest item without inflating the badge", async () => {
+  const server = serve(false);
+  server.items = [item(4, "failed")];
+  server.items[0].runs.push(run({ id: 5, itemId: 4, mode: "ask", status: "succeeded" }));
+  server.attention = { ...server.attention, plans: { 5: { title: "Keep the retry separate?", detail: "I would split it." } } };
+  renderInbox();
+  const choice = await screen.findByRole("link", { name: /Keep the retry separate/ });
+  expect(choice.getAttribute("href")).toBe("/runs/5#latest");
+  expect(document.title).toBe("(1) pi-jobs");
+  expect(server.posts).toEqual([]);
+});
+
+test("a previously checked item cannot be started after its job policy changes", async () => {
+  const server = serve(true);
+  server.items = [{ ...item(11, "approval", { status: "awaiting_approval", mode: "change" }), reviewRevision: "review-1" }];
+  const original = jobs[0];
+  try {
+    renderInbox();
+    fireEvent.click(await screen.findByRole("checkbox", { name: /Select:/ }));
+    expect(screen.getByRole("button", { name: "Start 1" })).toBeTruthy();
+    jobs[0] = { ...original, repoPath: "/new" };
+    await act(async () => { window.dispatchEvent(new Event(CHANGED_EVENT)); });
+    expect(await screen.findByText(/Work changed/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Start 1" })).toBeNull();
+    expect(server.posts).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(server.posts[0]?.body).toMatchObject({
+      expectedRevision: "review-1", expectedStatus: "awaiting_approval", expectedRunAgent: "pi",
+    }));
+  } finally { jobs[0] = original; }
 });
 
 test("starting work from the preview advances to the next item without leaving the queue", async () => {
@@ -552,6 +688,21 @@ test("one session card can focus Pi, select its members and return one or all wi
   } finally {
     confirm.mockRestore();
   }
+});
+
+test("a mixed selection opens only the unclaimed work in Pi and leaves existing ownership alone", async () => {
+  const server = serve(false);
+  const owned = item(2, "failed");
+  owned.latestHandoff = { id: 15, alive: true, returnedAt: null, tmuxTarget: "0:5" } as NonNullable<ItemData["latestHandoff"]>;
+  server.items = [owned, item(9, "failed")];
+  renderInbox();
+  fireEvent.click(await screen.findByRole("button", { name: "Select all" }));
+  expect(screen.getByText(/already with Pi will stay/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Open 1 in Pi" }));
+  await screen.findByRole("button", { name: "Open one Pi session" });
+  expect(server.posts).toEqual([{ path: "/api/items/handoff-prompt", body: { runIds: [9], note: "", agent: null } }]);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.getAllByRole("checkbox", { checked: true })).toHaveLength(2);
 });
 
 test("handed-off items stay out of single, selected and all starts until explicitly returned", async () => {

@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import type { ManagerAssignment, ManagerFrame, ManagerLive } from "../../../src/manager-types";
 import { api } from "@/lib/api";
 import { setChatDraft } from "@/lib/chatState";
+import { inboxVisit } from "@/lib/inboxVisit";
 import { Link, MemoryRouter, Outlet, Route, Routes } from "react-router-dom";
 import { WorkspacePage } from "./WorkspacePage";
 import { ManagerPage as Manager } from "./ManagerPage";
@@ -229,6 +230,66 @@ test("the work summary links to decisions, open outcomes and active work without
   expect(screen.getByRole("link", { name: "Reliable receipts" }).getAttribute("href")).toBe("/outcomes?id=6");
   expect(screen.queryByText("Retired goal")).toBeNull();
   expect(api.tellManager).not.toHaveBeenCalled();
+});
+
+test("the home summary includes outstanding replies even with no waiting items", async () => {
+  const decisions = [{ messageId: 20, title: "Should I include mobile?", source: "Main Chat", to: "/?reply=20" }];
+  vi.spyOn(api, "jobs").mockResolvedValue([]);
+  vi.spyOn(api, "outcomes").mockResolvedValue([]);
+  render(<MemoryRouter><Routes>
+    <Route element={<Outlet context={{ data: [], decisions, ownerTotal: 1, work: { data: [] } }} />}><Route path="/" element={<Manager />} /></Route>
+  </Routes></MemoryRouter>);
+  await act(async () => frame({ messages: [{ id: 20, at: 50, text: decisions[0].title, role: "assistant" }] }));
+  const summary = within(await screen.findByRole("complementary", { name: "Work summary" }));
+  expect(summary.getByRole("link", { name: /Should I include mobile/ }).getAttribute("href")).toBe("/?reply=20");
+  expect(screen.getByRole("link", { name: "Reply" }).getAttribute("href")).toBe("/?reply=20");
+  expect(summary.queryByText(/No .*decisions waiting/)).toBeNull();
+  expect(api.assignManager).not.toHaveBeenCalled();
+});
+
+test("a saved question replies only to that message; dismissing, undoing and retrying never answer a live dialog", async () => {
+  const opened = { messageId: 123, title: "Should I enable releases?", to: "/?reply=123" };
+  const record: Awaited<ReturnType<typeof api.managerQuestion>> = { at: 5, text: opened.title, id: 123, dismissed: false };
+  const source = vi.spyOn(api, "managerQuestion").mockImplementation(async () => ({ ...record }));
+  const dismiss = vi.spyOn(api, "dismissQuestion").mockImplementation(async (_, value) => { record.dismissed = value; });
+  const visit = inboxVisit();
+  render(<MemoryRouter initialEntries={[opened.to]}><Routes>
+    <Route element={<Outlet context={{ visit, decisions: [opened] }} />}><Route path="/" element={<Manager />} /></Route>
+  </Routes></MemoryRouter>);
+  await screen.findByText(opened.title);
+  expect(source).toHaveBeenCalledWith(123);
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss without replying" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  const box = await screen.findByRole("textbox");
+  expect(dismiss.mock.calls).toEqual([[123, true], [123, false]]);
+  expect(api.assignManager).not.toHaveBeenCalled();
+  fireEvent.change(box, { target: { value: "Not until Friday" } });
+  vi.mocked(api.assignManager).mockRejectedValueOnce(new Error("No connection")).mockImplementationOnce(async () => {
+    record.response = { id: 23, status: "queued" };
+    return { id: 23 };
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
+  expect(await screen.findByText("No connection")).toBeTruthy();
+  expect(screen.getByDisplayValue("Not until Friday")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
+  expect((await screen.findByRole("link", { name: "Follow the response" })).getAttribute("href")).toBe("/?assignment=23");
+  const sent = vi.mocked(api.assignManager).mock.calls;
+  expect(sent[0][0]).toEqual({ message: "Not until Friday", replyTo: 123, requestId: expect.any(String) });
+  expect(sent[0]).toEqual(sent[1]);
+  expect(visit.reply(123)).toBe("");
+  expect(api.answerManager).not.toHaveBeenCalled();
+  expect(api.steerManager).not.toHaveBeenCalled();
+});
+
+test("a failed reply directs the owner to its receipt, never a resend button", async () => {
+  vi.spyOn(api, "managerQuestion").mockResolvedValue({ id: 234, text: "Should we proceed?", at: 1, dismissed: false,
+    response: { id: 71, status: "interrupted" } });
+  render(<MemoryRouter initialEntries={["/?reply=234"]}><Routes>
+    <Route element={<Outlet context={{ visit: inboxVisit() }} />}><Route path="/" element={<Manager />} /></Route>
+  </Routes></MemoryRouter>);
+  expect((await screen.findByRole("link", { name: /Check what ran/ })).getAttribute("href")).toBe("/?assignment=71");
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(api.assignManager).not.toHaveBeenCalled();
 });
 
 test("a proposed outcome opens an editable draft with the named items, never an automatic write", async () => {
@@ -663,10 +724,10 @@ test("narrow viewports show a Factory Pulse bar that expands folded per-job fail
       { id: 3, state: "failed", latestWorkId: 3, runs: [{ id: 3, jobId: 31, mode: "command", status: "failed", error: "Timeout", payload: null }] },
     ];
     render(<MemoryRouter><Routes>
-      <Route element={<Outlet context={{ data: [], work: { data: rows } }} />}><Route path="/" element={<Manager />} /></Route>
+      <Route element={<Outlet context={{ data: [], work: { data: rows }, ownerTotal: 2, runningTotal: 1 }} />}><Route path="/" element={<Manager />} /></Route>
     </Routes></MemoryRouter>);
     await act(async () => frame());
-    const pulse = screen.getByRole("button", { name: /1 running.*2 waiting/ });
+    const pulse = screen.getByRole("button", { name: /1 in progress.*2 waiting/ });
     expect(pulse.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(pulse);
     expect(pulse.getAttribute("aria-expanded")).toBe("true");

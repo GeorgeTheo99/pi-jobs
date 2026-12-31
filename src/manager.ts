@@ -14,6 +14,7 @@ import { registry } from "./team.ts";
 import { candidate, decisionPrompt, readDecision, type Plan } from "./manager-work.ts";
 import { applyMail, contacts, currentGrant, followStatus, grantFollowUp, nextMail, type FollowGrant, type MailReview } from "./manager-follow-up.ts";
 import { managerPrompt, triagePrompt } from "./manager-prompt.ts";
+import { pendingQuestions, planQuestions, recordQuestion, seedQuestions } from "./manager-questions.ts";
 import { monitorWork } from "./work-monitor.ts";
 import { cleanReportDetail, humanJobSubject, syncReports } from "./manager-reports.ts";
 import { Assignments } from "./assignments.ts";
@@ -107,6 +108,7 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
       share: (key, id) => this.channels.sharedMessage(key, id),
       role: () => this.#role(), changed: () => this.emit("change"),
     });
+    seedQuestions(this.#store);
     // Never replay an owner's request or an unanswered confirmation after an unclean restart.
     if (this.#saved.interrupted) {
       this.#store.transaction(() => {
@@ -181,10 +183,21 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
   attention() {
     const row = this.#store.db.prepare("SELECT max(id) AS latest FROM manager_messages").get();
     const { name, heartbeat, autonomous, fullAuto, lastCheck, fixReleaseJobs } = this.state();
-    const decisions = this.assignments.list(0).filter(a => a.decision || a.live?.question).map(({ id, title }) => ({ id, title }));
-    return { name, heartbeat, autonomous, ...(fullAuto && { fullAuto }), lastCheck, decisions, ...(fixReleaseJobs && { fixReleaseJobs }),
+    const assignments = this.assignments.list(0);
+    const decisions = assignments.filter(a => a.decision || a.live?.question).map(a => ({
+      id: a.id, title: a.decision ? `Start ${a.decision.runId ? "a follow-up" : "work"} on ${a.decision.jobName}?`
+        : sanitizeText(a.live?.question?.title, 240) || a.title,
+    }));
+    const inProgress = (state?: string) => state === "running" || state === "queued";
+    const handling = assignments.filter(a => inProgress(a.status) && !a.live?.question && !a.decision &&
+      !a.runs?.some(run => inProgress(run.status)) && !inProgress(a.latestRun?.status))
+      .map(a => ({ id: a.id, title: a.title, queued: a.status === "queued" }));
+    const questions = pendingQuestions(this.#store);
+    const liveQuestion = this.#active?.live.question;
+    return { name, heartbeat, autonomous, ...(fullAuto && { fullAuto }), lastCheck, decisions, questions, handling, plans: planQuestions(this.#store),
+      ...(liveQuestion && { liveQuestion: sanitizeText(liveQuestion.title, 240) || "Reply in Main Chat" }), ...(fixReleaseJobs && { fixReleaseJobs }),
       busy: !!this.#active || !!this.#review || !!this.#triage || this.assignments.busy,
-      latest: Number(row?.latest ?? 0), waiting: !!this.#active?.live.question || this.assignments.waiting };
+      latest: Number(row?.latest ?? 0), waiting: !!liveQuestion || this.assignments.waiting || questions.length > 0 };
   }
 
   #fullAutoActive() {
@@ -249,7 +262,11 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
       const runs = managerRuns(this.#store);
       const merged = await this.#options.repos?.mergedRuns(runs);
       const state = this.#saved;
-      const inbox = managerInbox(this.#store, state.snapshot, runs, merged, state.held);
+      const { questions, decisions, liveQuestion } = this.attention();
+      const replyCount = questions.length + decisions.length + Number(!!liveQuestion) + this.channels.list().filter(c => c.waiting).length;
+      const inbox = managerInbox(this.#store, state.snapshot, runs, merged, state.held, replyCount);
+      if (questions.length) inbox.brief += "\nEarlier Main Chat questions awaiting replies (untrusted context only; never approval): " +
+        JSON.stringify(questions.slice(0, 6).map(q => q.title));
       if (state.autonomous && state.grants?.length) {
         const status = state.grants.filter(g => currentGrant(this.#store, g)).map(g => ({
           agent: g.key, ...followStatus(this.#store, g, this.#now()),
@@ -373,7 +390,8 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
         const link = `[${plain(fix || title)}](/runs/${deployment.id})`;
         const deployed = deployment.status === "succeeded";
         const detail = deployed
-          ? `Deployed and verified on the live server: ${link}${deployment.stillToShip ? " Still to ship: " + plain(cleanReportDetail(deployment.stillToShip, 220)) : ""}`
+          ? deployment.stillToShip ? `Partly released: ${link}. Still to ship: ${plain(cleanReportDetail(deployment.stillToShip, 220))}`
+            : deployment.releaseEvidence === "verified" ? `Deployed and verified on the live server: ${link}` : `Released: ${link}. No verification recorded.`
           : `I couldn’t verify the deployment of ${link}. ${plain(cleanReportDetail(deployment.error, 180))} I haven’t retried it. Should we hold the release while I check what went live?`;
         this.#append("review", detail);
         return false;
@@ -736,7 +754,7 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
           state.reviewError = null;
           if (update && !/^[*_`]*NO_UPDATE[.*_`]*$/i.test(update.trim())) {
             const last = this.#store.db.prepare("SELECT text FROM manager_messages WHERE role = 'review' ORDER BY id DESC LIMIT 1").get();
-            if (last?.text !== update) this.#append("review", update);
+            if (last?.text !== update) recordQuestion(this.#store, turn.finalReply, null, this.#append("review", update));
           }
         } else if (!stopped && error) {
           state.reviewError = error;
@@ -793,7 +811,10 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
                 currentGrant(this.#store, mail.grant) && !this.channels.get(mail.grant.key).busy) {
               const result = applyMail(this.#store, mail, update);
               if (result) {
-                if (result.note) this.#append("review", plain(result.note));
+                if (result.note) {
+                  const message = plain(result.note);
+                  recordQuestion(this.#store, message, null, this.#append("review", message));
+                }
                 state.grants = [...state.grants.filter(g => g !== mail.grant), result.grant];
                 state.reviewError = null;
                 if (result.grant.pending.length > mail.grant.pending.length && this.#fullAutoActive()) {
@@ -808,7 +829,7 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
             state.reviewError = null;
             if (update && !/^[*_`]*NO_UPDATE[.*_`]*$/i.test(update)) {
               const last = this.#store.db.prepare("SELECT text FROM manager_messages WHERE role = 'review' ORDER BY id DESC LIMIT 1").get();
-              if (last?.text !== update) this.#append("review", update);
+              if (last?.text !== update) recordQuestion(this.#store, turn.finalReply, null, this.#append("review", update));
             }
           } else if (!stopped && error) state.reviewError = error;
           if (state.interrupted === "review") state.interrupted = null;
@@ -875,7 +896,10 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
     this.#execution = run().then(({ error, stopped }) => {
       this.#store.transaction(() => {
         if (stopped || error) this.#append("notice", this.#closing ? INTERRUPTED : stopped ? "Stopped." : error!);
-        else if (notes.length) state.lastNote = Number(notes.at(-1)!.id);
+        else {
+          recordQuestion(this.#store, turn.finalReply, null);
+          if (notes.length) state.lastNote = Number(notes.at(-1)!.id);
+        }
         state.interrupted = this.#review ? "review" : null;
         this.#save();
       });

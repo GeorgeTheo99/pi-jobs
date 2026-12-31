@@ -1,5 +1,5 @@
 import { HttpError, intParam, readJson } from "../http.ts";
-import { HandoffError, MANAGE_PAGES } from "../handoff.ts";
+import { HandoffError, MANAGE_PAGES, StalePreview } from "../handoff.ts";
 import type { AppContext, Route } from "./context.ts";
 
 function parseHandoffBody(body: Record<string, unknown>) {
@@ -17,9 +17,13 @@ function parseHandoffBody(body: Record<string, unknown>) {
   const note = optionalString("note");
   const agent = optionalString("agent");
   const tmuxSession = optionalString("tmuxSession");
+  const { expectedRevision } = body;
+  if (expectedRevision !== undefined && typeof expectedRevision !== "string") {
+    throw new HttpError(400, "Expected a preview revision");
+  }
   if (note && note.length > 4_000) fields.note = "Keep the note under 4,000 characters";
   if (Object.keys(fields).length > 0) throw new HttpError(400, "Fix the highlighted fields", fields);
-  return { prompt, note, agent, tmuxSession };
+  return { prompt, note, agent, tmuxSession, expectedRevision };
 }
 
 function selectionIds(value: unknown, optional = false): number[] {
@@ -106,9 +110,10 @@ export function handoffRoutes(ctx: AppContext): Route[] {
       "POST",
       /^\/api\/runs\/(\d+)\/handoff$/,
       async (req, [id]) => {
-        const run = findRun(id);
-        const job = findJob(String(run.jobId));
         const body = parseHandoffBody(await readJson(req));
+        const run = body.expectedRevision === undefined ? findRun(id) : store.getRun(Number(id));
+        if (!run) mapHandoffError(new StalePreview());
+        const job = findJob(String(run.jobId));
         return handoffs
           .handoffItem(run, job, { ...body, requestedBy: ctx.sessions.get(req)?.name ?? null })
           .catch(mapHandoffError);

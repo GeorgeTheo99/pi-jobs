@@ -5,8 +5,28 @@ export interface ManagerMessage {
   role: "user" | "assistant" | "review" | "notice" | "notification" | "report" | "decision";
   text: string;
   at: number;
+  /** Server-sourced reference for an agent report or owner notification. */
+  relatedRun?: number;
   /** Optional draft replies to a held plan. Never answers a live tool dialog. */
   suggestions?: { planId: number; choices: string[] };
+}
+
+/** A finished message asking for a reply, never a live confirmation or an execution decision. */
+export interface ReplyNeeded {
+  messageId: number;
+  assignmentId?: number;
+  title: string;
+  detail: string;
+  at: number;
+}
+
+export interface QuestionThread {
+  id: number;
+  text: string;
+  at: number;
+  assignmentId?: number;
+  dismissed: boolean;
+  response?: { id: number; status: ManagerAssignment["status"] };
 }
 
 export interface ManagerQuestion {

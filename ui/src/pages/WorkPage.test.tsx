@@ -114,6 +114,18 @@ test("chat assignments keep distinct IDs, live steps and completion states in th
   await screen.findByText("Conversation");
 });
 
+test("Work counts the same owner decisions as Inbox without duplicating a live assignment", async () => {
+  vi.mocked(api.assignments).mockResolvedValue([{ id: 7, title: "Repair", status: "waiting", createdAt: 1, updatedAt: 3,
+    live: { id: "turn", text: "", activity: "", review: false, question: { id: "choice", method: "input", title: "Which target?" } } }]);
+  vi.mocked(api.managerAttention).mockResolvedValue({ name: "Avery", latest: 8, waiting: true, busy: true, heartbeat: false,
+    autonomous: false, lastCheck: null, decisions: [{ id: 7, title: "Which target?" }],
+    questions: [{ messageId: 8, title: "Should I test both?", detail: "I recommend it.", at: 3 }] });
+  view("/work?stage=attention");
+  await screen.findByText("Should I test both?");
+  expect(paths()).toEqual(["/?assignment=7", "/?reply=8"]);
+  expect(screen.getByRole("link", { name: /Needs you.*2/ })).toBeTruthy();
+});
+
 test("a delegated assignment links its discussion to the running task instead of showing a second completed result", async () => {
   vi.mocked(api.items).mockResolvedValue([item(1, "running", { status: "running" })]);
   vi.mocked(api.assignments).mockResolvedValue([{ id: 12, itemId: 1, runId: 1, status: "completed",

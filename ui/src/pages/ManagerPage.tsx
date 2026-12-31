@@ -5,6 +5,8 @@ import type { ManagerAnswer, ManagerAssignment, ManagerLive, ManagerMessage, Man
 import { DEFAULT_MANAGER_NAME, type AgentMail } from "../../../shared/team";
 import { AgentSelect } from "@/components/AgentSelect";
 import { ManagerHeader } from "@/components/ManagerHeader";
+import { QuestionThread } from "@/components/QuestionThread";
+import { MessageUpdate } from "@/components/RelatedWork";
 import { DecisionBody } from "@/components/DecisionBody";
 import { decisionLabel } from "@/lib/decisionLabel";
 import { Markdown } from "@/components/Markdown";
@@ -36,8 +38,8 @@ function useWideBrief() {
   );
 }
 
-const Message = memo(function Message({ message, name, profile, queued, onDraft }: {
-  message: ManagerMessage; name: string; profile: boolean; queued?: boolean; onDraft?: (value: string) => void;
+const Message = memo(function Message({ message, name, profile, queued, onDraft, replyTo }: {
+  message: ManagerMessage; name: string; profile: boolean; queued?: boolean; onDraft?: (value: string) => void; replyTo?: string;
 }) {
   const { role, text, at, suggestions } = message;
   const iso = new Date(at).toISOString();
@@ -67,9 +69,11 @@ const Message = memo(function Message({ message, name, profile, queued, onDraft 
           {new Date(at).toLocaleString(undefined, { ...(new Date(at).toDateString() !== new Date().toDateString() && { month: "short", day: "numeric" }), hour: "numeric", minute: "2-digit" })}
         </time>
       </header>
+      {profile && <MessageUpdate message={message} />}
       {role === "report" ? <Report text={text} /> : owner || role === "notification" ? <p className="text-[15px] leading-relaxed whitespace-pre-wrap wrap-anywhere">{text}</p>
         : recorded ? <><p className="mb-2 font-semibold">{recorded.title}</p><DecisionBody title={recorded.title} message={recorded.body} /></>
         : <Markdown text={outcome?.message ?? proposal?.message ?? text} />}
+      {replyTo && <Link className="btn btn-ghost btn-sm mt-2 text-amber" to={replyTo}>Reply</Link>}
       {suggestions && onDraft && <div role="group" aria-label="Draft a reply" className="mt-3 flex flex-wrap gap-2">
         {suggestions.choices.map(choice => (
           <button type="button" key={choice} className="btn btn-ghost min-h-11 max-w-full whitespace-normal wrap-anywhere"
@@ -333,6 +337,7 @@ function AssignmentThread({ id }: { id: number }) {
 export function ManagerPage() {
   const { profileKey } = useParams();
   const [params] = useSearchParams();
+  if (!profileKey && params.has("reply")) return <QuestionThread key={params.get("reply")} id={Number(params.get("reply"))} />;
   if (!profileKey && params.has("assignment")) return <AssignmentThread key={params.get("assignment")} id={Number(params.get("assignment"))} />;
   if (!profileKey && params.get("view") === "factory") return <LegacyFactory />;
   return <Conversation key={profileKey ?? ""} profileKey={profileKey} />;
@@ -376,6 +381,14 @@ function Conversation({ profileKey }: { profileKey?: string }) {
   const replyId = question ? `${live?.id}:${question.id}` : null;
   const text = question ? (reply?.id === replyId ? reply.text : question.prefill ?? "") : draft;
   const messages = data?.messages;
+  // A settled reply can arrive between badge polls, including just after the
+  // final text. Refresh on conversation transitions, not on streamed tokens.
+  const refreshAttention = inbox?.refreshAttention;
+  const latestMessage = messages?.at(-1)?.id;
+  const assignmentState = assignments?.map(a => [a.id, a.status, a.live?.question?.id, a.decision?.revision].join(":")).join(",");
+  useEffect(() => {
+    if (!profileKey && (latestMessage || assignmentState)) void refreshAttention?.();
+  }, [profileKey, latestMessage, assignmentState, refreshAttention, question?.id, data?.live?.id]);
   const disabled = busy || offline;
   const working = live && !question && !live.review;
   const focusAfterDraft = useRef(!!state?.focusDraft);
@@ -496,7 +509,7 @@ function Conversation({ profileKey }: { profileKey?: string }) {
   const waiting = channels.filter(c => c.waiting);
   const tab = "-mb-px min-h-10 cursor-pointer border-b-2 border-transparent px-1 text-sm font-medium text-fog hover:text-bone aria-pressed:border-amber aria-pressed:text-bone";
   const switcher = team && <nav aria-label="Communication" className="flex shrink-0 items-center gap-5 border-b border-steel/40">
-    <button className={tab} aria-pressed={!showMail} onClick={() => setParams({})}>Conversation{(question || assignments?.some(a => a.live?.question || a.decision)) && " •"}</button>
+    <button className={tab} aria-pressed={!showMail} onClick={() => setParams({})}>Conversation{(question || assignments?.some(a => a.live?.question || a.decision) || inbox?.decisions?.some(d => d.messageId)) && " •"}</button>
     <button className={tab} aria-pressed={showMail} onClick={() => setParams({ view: "messages" })}>
       Agent messages{" "}{(unread > 0 || waiting.length > 0) && <span className="ml-2 font-semibold text-amber">
         {waiting.length ? "!" : unread}<span className="sr-only">{waiting.length ? " Needs an answer" : " unread"}</span>
@@ -549,6 +562,7 @@ function Conversation({ profileKey }: { profileKey?: string }) {
           <div role="log" aria-label="Messages" aria-live="polite" className="space-y-6">
             {conversationThreads(data.messages, assignments).map(({ assignment, messages }) => {
               const entries = messages.map(message => <Message key={message.id} message={message} name={name} profile={!!profile}
+                replyTo={profileKey ? undefined : inbox?.decisions?.find(d => d.messageId === message.id)?.to}
                 queued={live?.queued?.includes(message.id)} onDraft={message.suggestions && !profileKey && !quote && !draft && !question && !working && !disabled
                   ? value => { updateDraft(value); editor.current?.focus(); } : undefined} />);
               if (!assignment) return entries[0];

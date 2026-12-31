@@ -60,6 +60,8 @@ export class ManagerTurn {
   #error: string | null = null;
   #providerError = false;
   #replied = false;
+  /** Only the last standalone reply can leave a question after a successful settlement. */
+  finalReply: string | null = null;
   #stopped = false;
   #prompt = "";
   #started = false;
@@ -80,6 +82,7 @@ export class ManagerTurn {
   }
 
   get stopped() { return this.#stopped; }
+  get promptSent() { return this.#sentPrompt; }
 
   canContinue(command: string, autonomous = false, fullAuto = false) {
     return this.#settled && !this.#closed && !!this.#handle.child?.stdin?.writable &&
@@ -95,6 +98,7 @@ export class ManagerTurn {
 
   run(prompt: string): Promise<{ error: string | null; stopped: boolean }> {
     if (this.#finish || this.#closed) throw new Error("This Pi process is no longer available.");
+    this.finalReply = null;
     if (this.#ready) {
       this.live = { id: randomUUID(), review: false, activity: "Working", text: "", question: null };
       this.#started = this.#settled = this.#providerError = this.#replied = this.#askUser = false;
@@ -440,14 +444,20 @@ export class ManagerTurn {
         this.#providerError = msg.stopReason === "error" || msg.stopReason === "aborted";
         const text = (Array.isArray(msg.content) ? msg.content.map(part => record(part).type === "text" ? record(part).text : "").join("") : "").trim();
         this.live.text = "";
+        this.finalReply = null;
         if (text && !this.#providerError) {
           this.#replied = true;
-          onMessage(this.#localLinks(text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT)}\n[Reply truncated]` : text));
+          const reply = this.#localLinks(text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT)}\n[Reply truncated]` : text);
+          if (msg.stopReason !== "toolUse" && !(Array.isArray(msg.content) && msg.content.some(part => record(part).type === "toolCall"))) {
+            this.finalReply = reply;
+          }
+          onMessage(reply);
         }
         onChange();
         break;
       }
       case "tool_execution_start":
+        this.finalReply = null;
         if (review) return this.#fail("A review tried to use a tool. Check the configured Pi launcher.");
         if (event.toolName === "ask_user") this.#askUser = record(event.args).allow_custom !== false;
         if (event.toolName === "wait_for_jobs") this.live.waitingSince = Date.now();
@@ -466,7 +476,9 @@ export class ManagerTurn {
         this.live.activity = "Working";
         onChange();
         break;
-      case "extension_ui_request": return this.#dialog(event);
+      case "extension_ui_request":
+        this.finalReply = null;
+        return this.#dialog(event);
       case "agent_settled":
         // agent_end alone isn't completion: Pi may still retry or compact.
         if (event.aborted) this.#stopped = true;

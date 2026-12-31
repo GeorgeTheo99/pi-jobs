@@ -1,5 +1,5 @@
 import type { JobDefinition, JobOperation } from "../../../src/job-file";
-import type { ManagerAnswer, ManagerAssignment, ManagerMessage, ManagerFrame } from "../../../src/manager-types";
+import type { ManagerAnswer, ManagerAssignment, ManagerMessage, ManagerFrame, QuestionThread, ReplyNeeded } from "../../../src/manager-types";
 import type { AgentChannel, AgentMailPage, ProfileRef, SessionProfile, TeamConfig, TeamPreview, TeamView } from "../../../shared/team";
 import type { FlowReport, JobFlow } from "../../../shared/job-flow";
 import type { Outcome, OutcomeChange, OutcomeDraft } from "../../../shared/outcomes";
@@ -11,6 +11,10 @@ export type AgentId = string;
 
 export interface ManagerAttention {
   decisions?: { id: number; title: string }[];
+  questions?: ReplyNeeded[];
+  plans?: Record<string, { title: string; detail: string }>;
+  liveQuestion?: string;
+  handling?: { id: number; title: string; queued: boolean }[];
   name: string;
   latest: number;
   waiting: boolean;
@@ -88,7 +92,9 @@ export type HandoffCwdKind = "kept_worktree" | "branch_worktree" | "repo" | "tri
 
 /** Read-only preview of a generated agent prompt and where a bespoke Pi session will open. */
 export interface HandoffPromptPreview {
+  revision?: string;
   kind: HandoffKind | "triage" | "manage";
+  items?: { itemId: number; title: string; reviewReason: "batch" | "release" | null }[];
   prompt: string;
   cwd: string;
   cwdKind: HandoffCwdKind;
@@ -169,6 +175,7 @@ export interface ItemThread {
 }
 
 export interface ItemData {
+  reviewRevision?: string;
   thread?: ItemThread;
   reports?: { id: number; handoffId: number; message: string; createdAt: string }[];
   batch?: { id: number; outcome: "active" | "accepted" | "split" | "released"; resolvedBy: number | null; members: { itemId: number }[] };
@@ -292,6 +299,7 @@ export interface JobPreflightResult {
 }
 
 export interface Run {
+  profileSnapshot?: ProfileRef;
   /** Used on run lists when approval is suspended by an item handoff. */
   heldByPi?: boolean;
   id: number;
@@ -353,6 +361,7 @@ export interface Run {
   pushedTo: string | null;
   /** What a release left for later (its "Still to ship:" lines, one a line); null when nothing. */
   stillToShip: string | null;
+  releaseEvidence?: "verified" | "manual" | "base" | null;
   /** When a partial release was later verified (or marked) as fully shipped; null otherwise. */
   verifiedAt?: string | null;
   recheckedAt?: string | null;
@@ -815,6 +824,8 @@ function conversation(path: string) {
   };
 }
 
+type ReviewGuard = { expectedUpdatedAt?: string; expectedEffectiveAgent?: string; expectedRunAgent?: string; expectedRevision?: string };
+
 export const api = {
   team: () => request<TeamView>("GET", "/api/team"),
   reviewTeam: (config: TeamConfig, base: string, revision?: string, reconnect?: string) =>
@@ -829,7 +840,10 @@ export const api = {
   assignment: (id: number) => request<{ assignment: ManagerAssignment; messages: ManagerMessage[] }>("GET", `/api/manager/assignments/${id}`),
   decideAssignment: (id: number, revision: string, accept: boolean) =>
     request<{ ok: true; runId?: number }>("POST", `/api/manager/assignments/${id}/decision`, { revision, accept }),
-  assignManager: (assignment: { message: string; requestId: string; from?: { key: string; id: number }; followUpOf?: number }) =>
+  managerQuestion: (id: number) => request<QuestionThread>("GET", `/api/manager/questions/${id}`),
+  dismissQuestion: (messageId: number, dismissed: boolean) =>
+    request("POST", `/api/manager/questions/${messageId}/dismissed`, { dismissed }),
+  assignManager: (assignment: { message: string; requestId: string; from?: { key: string; id: number }; followUpOf?: number; replyTo?: number }) =>
     request<{ id: number }>("POST", "/api/manager/assignments", assignment),
   mail: (before?: number) => request<AgentMailPage>("GET", "/api/manager/mail" + (before ? `?before=${before}` : "")),
   readMail: (messages: { key: string; id: number }[]) => request("POST", "/api/manager/mail/read", { messages }),
@@ -901,9 +915,12 @@ export const api = {
   run: (id: number) => request<Run>("GET", `/api/runs/${id}`),
   log: (id: number, offset: number) => request<LogChunk>("GET", `/api/runs/${id}/log?offset=${offset}`),
   cancelRun: (id: number) => request<Run>("POST", `/api/runs/${id}/cancel`),
+  dismissRun: (id: number, guard: ReviewGuard) =>
+    request<Run>("POST", `/api/runs/${id}/cancel`, { ...guard, expectedStatus: "awaiting_approval" }),
   setRunAgent: (id: number, agent: AgentId | null) => request<Run>("PATCH", `/api/runs/${id}`, { agent }),
-  approveRun: (id: number, instructions?: string, agent?: AgentId | null) =>
+  approveRun: (id: number, instructions?: string, agent?: AgentId | null, guard?: ReviewGuard) =>
     request<Run>("POST", `/api/runs/${id}/approve`, {
+      ...guard,
       ...(instructions?.trim() ? { instructions: instructions.trim() } : {}),
       ...(agent !== undefined ? { agent } : {}),
     }),
@@ -915,16 +932,18 @@ export const api = {
   decideBatch: (id: number, expectedRunId: number, decision: "accept" | "split") =>
     request("POST", `/api/items/${id}/batch/${decision}`, { expectedRunId }),
   /** Hold original items for review in a new worktree. */
-  batchItems: (runIds: number[], options: { instructions?: string; agent?: AgentId | null } = {}) =>
+  batchItems: (runIds: number[], options: { instructions?: string; agent?: AgentId | null; expectedRevisions?: string[]; job?: Job } = {}) =>
     request<{ run: Run; primaryItemId: number; bundledItemIds: number[] }>("POST", "/api/items/batch", {
-      runIds,
+      runIds, expectedRevisions: options.expectedRevisions,
+      expectedUpdatedAt: options.job?.updatedAt, expectedEffectiveAgent: options.job?.effectiveAgent,
       ...(options.instructions?.trim() ? { instructions: options.instructions.trim() } : {}),
       ...(options.agent !== undefined ? { agent: options.agent } : {}),
     }),
   followUp: (id: number, instructions: string, mode: RunMode = "change", agent?: AgentId | null) =>
     request<Run>("POST", `/api/runs/${id}/follow-up`, { instructions, mode, ...(agent !== undefined ? { agent } : {}) }),
   /** Releases the run's item using the job's release instructions. */
-  release: (id: number, expectedHead?: string) => request<Run>("POST", `/api/runs/${id}/release`, expectedHead ? { expectedHead } : {}),
+  release: (id: number, expectedHead?: string, guard?: { expectedUpdatedAt: string; expectedReleaseAgent: string }) =>
+    request<Run>("POST", `/api/runs/${id}/release`, { expectedHead, ...guard }),
   /** What releasing the run's item would release, for the confirmation. */
   releasePreview: (id: number) => request<ReleasePreview>("GET", `/api/runs/${id}/release-preview`),
   /**
@@ -954,11 +973,11 @@ export const api = {
   returnHandoffs: (handoffIds: number[]) => request<{ returned: number }>("POST", "/api/handoffs/return", { handoffIds }),
   triageHandoffPrompt: (runIds: number[], note: string, agent: AgentId | null) =>
     request<HandoffPromptPreview>("POST", "/api/items/handoff-prompt", { runIds, note, agent }),
-  handoffTriage: (runIds: number[], options: { prompt: string; note: string; agent: AgentId }) =>
+  handoffTriage: (runIds: number[], options: { prompt: string; note: string; agent: AgentId; expectedRevision?: string }) =>
     request<HandoffRecord>("POST", "/api/items/handoff", { runIds, ...options }),
   runHandoffPrompt: (runId: number) => request<HandoffPromptPreview>("GET", `/api/runs/${runId}/handoff-prompt`),
   /** Launches a bespoke interactive Pi session in tmux for this item and marks it handed off. */
-  handoffRun: (runId: number, options: { prompt?: string; note?: string; agent?: AgentId; tmuxSession?: string } = {}) =>
+  handoffRun: (runId: number, options: { prompt?: string; note?: string; agent?: AgentId; tmuxSession?: string; expectedRevision?: string } = {}) =>
     request<HandoffRecord>("POST", `/api/runs/${runId}/handoff`, options),
   /** Generated self-contained prompt and workspace preview for handing off a job to Pi. */
   jobHandoffPrompt: (jobId: number) => request<HandoffPromptPreview>("GET", `/api/jobs/${jobId}/handoff-prompt`),

@@ -9,6 +9,7 @@ import {
   type HandoffSummary,
   type ItemData,
   type ItemState,
+  type Job,
   type RelatedChat,
   type Run,
   type Verdict,
@@ -26,6 +27,7 @@ export type { ItemState } from "./api";
  */
 export interface Item {
   id: number;
+  reviewRevision?: string;
   root: Run;
   /** Oldest first. */
   runs: Run[];
@@ -67,6 +69,7 @@ export function toItem(data: ItemData): Item {
   const byId = (id: number | null) => (id === null ? null : (data.runs.find((run) => run.id === id) ?? null));
   return {
     id: data.id,
+    reviewRevision: data.reviewRevision ?? data.thread?.revision,
     root: data.runs[0]!,
     runs: data.runs,
     latest: data.runs.at(-1)!,
@@ -104,13 +107,25 @@ export function itemFields(run: Run): { reference: string | null; kind: string |
   return { reference: null, kind: null, receivedAt: null };
 }
 
+/** A proposal may have a higher ID than the work that started after it. */
+export function activeRun(item: Pick<Item, "runs">) {
+  return item.runs.find(run => run.status === "running") ?? item.runs.find(run => run.status === "queued");
+}
+
 /** The run an item's link opens: an active run first, then one waiting for approval, else the newest finished one. */
 export function itemRun(item: Item): Run {
   return (
-    item.runs.find((run) => run.status === "running") ??
+    activeRun(item) ??
     item.runs.find((run) => run.status === "awaiting_approval") ??
     item.latest
   );
+}
+
+export function approvalGuard(item: Item, job?: Job) {
+  return {
+    expectedRevision: item.reviewRevision, expectedRunAgent: itemRun(item).agent,
+    expectedUpdatedAt: job?.updatedAt, expectedEffectiveAgent: job?.effectiveAgent,
+  };
 }
 
 /** The newest read-only pre-approval proposal run for this item, if any. */
@@ -118,11 +133,20 @@ export function latestProposal(item: Item): Run | null {
   return [...item.runs].reverse().find((run) => run.mode === "propose") ?? null;
 }
 
-/** Close does something for this item: it has finished, and didn't end with a release (whose outcome closing wouldn't settle). */
-export function canClose(item: Item): boolean {
-  if (item.latestHandoff && !item.latestHandoff.returnedAt) return false;
-  if (item.batch && (item.batch.id === item.id || item.batch.outcome !== "split")) return false;
-  return item.state !== "approval" && item.state !== "running" && !isReleaseMode(item.latestWork.mode);
+/** Use the same rules for the actual targets and the owner's scope preview. */
+export function closeBlocker(item: Item) {
+  if (item.latestHandoff && !item.latestHandoff.returnedAt) return "Return from Pi first";
+  if (item.batch && (item.batch.id === item.id || item.batch.outcome !== "split")) return "Review the batch";
+  if (isReleaseMode(item.latestWork.mode)) return "Check the release";
+  if (item.state === "approval") return "Start or dismiss instead";
+  if (item.state === "running") return "Work in progress";
+  return null;
+}
+
+export const canClose = (item: Item) => !closeBlocker(item);
+
+export function closeLabel(item: Item) {
+  return item.withChanges && !item.withChanges.merged ? "Close without merging" : "Close";
 }
 
 /** A failure that no longer waits: the owner closed it, or a later run of the job's recurring work succeeded. */

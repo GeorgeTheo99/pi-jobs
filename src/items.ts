@@ -7,6 +7,8 @@ import {
   type PendingReleaseTarget,
 } from "../shared/release-state.ts";
 import type { RepoState } from "./changes.ts";
+import { threadView } from "./thread.ts";
+import { parseStructuredResult } from "./result.ts";
 import type { HandoffSummary } from "./handoff.ts";
 import { ACTIVE_STATUSES, NON_WORK_MODES, RELEASE_MODES, type Job, type Run, type Store } from "./store.ts";
 import { RELEASABLE_VERDICTS, explicitVerdict, extractFailureReason, extractFixCommand, parseVerdict, summaryHeadline, summaryVerdict, type Verdict } from "./report.ts";
@@ -147,6 +149,8 @@ export interface ItemView<R extends Omit<RunView, "summary">> {
   replied: boolean;
   /** Approve & release can start now. */
   canRelease: boolean;
+  /** Snapshot for actions taken directly from the waiting list. */
+  reviewRevision?: string;
   /** Most recent bespoke Pi session handoff for this item, when handed off. */
   latestHandoff?: HandoffSummary | null;
 }
@@ -251,7 +255,36 @@ export function reverifyTarget(runs: Run[], run: Run): Run | null {
   return [...runs].reverse().find((r) => RELEASE_MODES.includes(r.mode) && r.status === "succeeded") ?? null;
 }
 
-/** The newest 500 items plus older pending releases, as lists show them: without reports. */
+/** Don't silently drop work older than the newest 500 items. Narrow the candidates before reading
+ * whole runs (especially payloads). The Inbox's itemView still decides what actually needs attention. */
+export function waitingCandidates(store: Store, jobIds?: number[]): number[] {
+  const candidates = store.db.prepare(`
+    WITH items AS (
+      SELECT item_id, max(id) AS latest, max(CASE WHEN mode NOT IN ('ask','propose') THEN id END) AS work,
+        max(status = 'awaiting_approval') AS approval, max(coalesce(commits,0)) AS commits
+      FROM runs ${jobIds ? "WHERE job_id IN (SELECT value FROM json_each(?))" : ""}
+      GROUP BY item_id HAVING max(status IN ('queued','running')) = 0
+    )
+    SELECT i.item_id AS id, i.approval, i.commits, r.mode, r.status, r.summary, r.result_json AS result,
+      EXISTS (SELECT 1 FROM batch_members WHERE batch_id=i.item_id AND outcome='active') AS batch
+    FROM items i JOIN runs r ON r.id=coalesce(i.work,i.latest)
+    WHERE i.approval OR batch
+       OR (r.mode IN ('release','ship') AND (r.status IN ('failed','timed_out') OR r.still_to_ship IS NOT NULL))
+       OR (r.mode NOT IN ('release','ship') AND r.closed_at IS NULL AND
+           (r.status IN ('failed','timed_out') OR i.commits OR (r.mode='change' AND r.status='succeeded')))
+    ORDER BY i.item_id`).all(...(jobIds ? [JSON.stringify(jobIds)] : []));
+  const ids: number[] = [];
+  for (const row of candidates) {
+    if (!row.batch && !row.approval && !row.commits && row.mode === "change" && row.status === "succeeded") {
+      const verdict = typeof row.result === "string" ? parseStructuredResult(row.result)?.verdict : null;
+      if ((verdict && verdict !== "answered" ? verdict : parseVerdict(row.summary as string | null)) !== "needs_decision") continue;
+    }
+    ids.push(Number(row.id));
+  }
+  return ids;
+}
+
+/** Recent history plus every possibly waiting item, including those beyond the history cap. */
 export async function listItems(
   store: Store,
   repos: Pick<RepoState, "mergedRuns">,
@@ -260,29 +293,35 @@ export async function listItems(
   liveStatusOf?: (run: Run) => LiveStatus | null,
   summarizeHandoffs?: (itemIds: number[]) => Promise<Map<number, HandoffSummary>>,
 ): Promise<ItemView<ListedRun>[]> {
+  const recent = store.itemIds({ jobId, limit: 500 });
   const ids = [...new Set([
-    ...store.itemIds({ jobId, limit: 500 }),
+    ...recent,
+    ...(recent.length === 500 ? waitingCandidates(store, jobId === undefined ? undefined : [jobId]).reverse() : []),
     ...store.db.prepare("SELECT DISTINCT item_id FROM runs WHERE status IN ('queued','running','awaiting_approval') AND (? IS NULL OR job_id=?)")
       .all(jobId ?? null, jobId ?? null).map(row => Number(row.item_id)),
     ...store.pendingReleases(jobId).map((run) => run.itemId),
   ])];
-  const runs = store.runsOfItems(ids);
+  const runs: Run[] = [];
+  for (let i = 0; i < ids.length; i += 400) runs.push(...store.runsOfItems(ids.slice(i, i + 400)));
   const [merged, latestHandoffs] = await Promise.all([
     repos.mergedRuns(runs),
     summarizeHandoffs ? summarizeHandoffs(ids) : Promise.resolve(new Map<number, HandoffSummary>()),
   ]);
-  const byItem = new Map<number, ListedRun[]>();
-  for (const run of runs) {
-    byItem.set(run.itemId, [...(byItem.get(run.itemId) ?? []), listRunView(run, merged.has(run.id), waitOf?.(run) ?? null, liveStatusOf?.(run) ?? null)]);
-  }
+  const byItem = Map.groupBy(runs, run => run.itemId);
   const succeeded = store.succeededItems();
-  return ids.flatMap((id) => {
+  const jobs = new Map(store.listJobs().map(job => [job.id, job]));
+  const settings = store.getSettings();
+  return ids.flatMap((id, index) => {
     const itemRuns = byItem.get(id);
     if (!itemRuns) return [];
     const batch = store.batchFor(id);
     if (batch?.outcome === "active" && batch.id !== id) return [];
-    const view = itemView(itemRuns, store.getJob(itemRuns[0]!.jobId), succeeded.get(itemRuns[0]!.jobId) ?? null, batch);
+    const listed = itemRuns.map(run => listRunView(run, merged.has(run.id), waitOf?.(run) ?? null, liveStatusOf?.(run) ?? null));
+    const job = jobs.get(itemRuns[0]!.jobId) ?? null;
+    const view = itemView(listed, job, succeeded.get(itemRuns[0]!.jobId) ?? null, batch);
+    if (index >= recent.length && !isWaitingState(view.state) && view.state !== "partial" && view.state !== "running") return [];
     const handoff = latestHandoffs.get(id) ?? null;
+    if (job && isWaitingState(view.state)) view.reviewRevision = threadView(itemRuns, job, handoff ?? undefined, null, settings).revision;
     return [handoff ? { ...view, latestHandoff: handoff } : view];
   });
 }

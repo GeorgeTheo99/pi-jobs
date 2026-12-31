@@ -9,7 +9,8 @@ import { ErrorNote, PageHeader, Skeleton, StatusPill } from "@/components/ui";
 import { api } from "@/lib/api";
 import { dateTime, queuedBehind, relativeTime, runDelaySummary } from "@/lib/format";
 import { failureText, withPi } from "@/lib/inbox";
-import { isWaitingState, itemTitle, type Item } from "@/lib/items";
+import { activeRun, isWaitingState, itemTitle, type Item } from "@/lib/items";
+import { workerName } from "@/lib/activity";
 import { inboxPages } from "@/lib/navigation";
 import { useItemRows } from "@/lib/useItems";
 import { ManagerName } from "@/lib/useManager";
@@ -34,8 +35,7 @@ type Row = {
 
 function itemRow(item: Item, task: string | undefined, now: number): Row {
   const { state, latestWork, batch } = item;
-  // A proposal may be newer than the run that's actually executing.
-  const active = item.runs.find(run => run.status === "running") ?? item.runs.find(run => run.status === "queued");
+  const active = activeRun(item);
   const run = active ?? item.latest;
   const held = withPi(item) || !!run.heldByPi;
   const heldByBatch = batch && (batch.id === item.id ? batch.outcome !== "active" : batch.outcome !== "split");
@@ -51,7 +51,7 @@ function itemRow(item: Item, task: string | undefined, now: number): Row {
   const title = itemTitle(item, task);
   return {
     key: `item-${item.id}`, stage, to: `/runs/${run.id}`, title,
-    meta: [task !== title && task, `Run #${run.id}`].filter(Boolean).join(" · "),
+    meta: [task !== title && task, active && workerName(active), `Run #${run.id}`].filter(Boolean).join(" · "),
     at: run.finishedAt ?? run.startedAt ?? run.createdAt,
     status: run.heldByPi || active?.status === "queued" ? <StatusPill run={run} />
       : !held && state === "closed" && (finished || latestWork.status === "canceled") ? <StatusPill run={latestWork} />
@@ -129,6 +129,11 @@ export function WorkPage() {
           : [assignment.live?.activity, assignment.live?.step].filter(Boolean).join(" · ")),
     });
   }
+  for (const question of findings.decisions ?? []) {
+    if (question.assignmentId && assignments.data?.some(a => a.id === question.assignmentId && (a.live?.question || a.decision))) continue;
+    rows.push({ key: question.to, stage: "attention", to: question.to, title: question.title, meta: question.source,
+      detail: question.detail, status: <span className="pill pill-amber">Needs reply</span> });
+  }
   for (const outcome of outcomes.data ?? []) if (outcome.status === "open") rows.push(outcomeRow(outcome));
   for (const finding of findings.data ?? []) rows.push({
     key: `finding-${finding.id}`, stage: "attention", to: `/jobs/${finding.jobId}?view=reports&run=${finding.lastRunId}`,
@@ -148,16 +153,13 @@ export function WorkPage() {
     if (findings.error) void findings.refresh();
   }
 
-  const runningTotal = groups.find(group => group.key === "running")?.entries.length ?? 0;
-  const attentionTotal = groups.find(group => group.key === "attention")?.entries.length ?? 0;
-
   return <>
     <PageHeader
       title="Work"
       tabs={{
         label: "Inbox views",
         pages: inboxPages,
-        counts: !loading && !error ? { "/inbox": attentionTotal, "/work": runningTotal } : undefined,
+        counts: findings.ownerTotal !== undefined ? { "/inbox": findings.ownerTotal, "/work": findings.runningTotal ?? 0 } : undefined,
       }}
     />
     <div className="grid min-w-0 grid-cols-1 gap-4">
@@ -167,6 +169,7 @@ export function WorkPage() {
           {label}{!loading && !error && key !== "all" && <span className="ml-1 tabular-nums opacity-80"> {entries.length}</span>}
         </button>)}
       </div>
+      {findings.attentionError && <ErrorNote error="Couldn’t check for questions." />}
       {error && <div className="flex flex-wrap items-center gap-2">
         <ErrorNote error={`Work may be incomplete. ${error.message}`} />
         <button type="button" className="btn btn-ghost btn-sm" onClick={retry}>Retry</button>
@@ -188,7 +191,7 @@ export function WorkPage() {
             <Terminal aria-hidden className="size-3.5" /> Open in Pi
           </button>}
         </li>)}
-      </ul> : !error && <p className="py-12 text-center text-sm text-fog">
+      </ul> : !error && !findings.attentionError && !findings.attentionPending && <p className="py-12 text-center text-sm text-fog">
         {filter === "all" ? <>No work yet. <Link to="/" className="text-amber hover:underline">Ask {manager}</Link></> : "No work matches this filter."}
       </p>}
     </div>

@@ -32,6 +32,47 @@ export type HandoffTarget =
   | { kind: "item"; runId: number; title: string }
   | { kind: "job"; jobId: number; title: string };
 
+type ScopeItems = NonNullable<HandoffPromptPreview["items"]>;
+const reviewLabels = { batch: "batch", release: "release attempt" };
+
+function ScopeList({ items, exceptions = false }: { items: ScopeItems; exceptions?: boolean }) {
+  const rows = items.map(({ itemId, title, reviewReason }) => (
+    <li key={itemId} className="wrap-anywhere">
+      <span className="text-fog">#{itemId}</span> {title}
+      {reviewReason && <span className="text-fog"> · {reviewLabels[reviewReason]}</span>}
+    </li>
+  ));
+  if (rows.length <= 3) return <ul>{rows}</ul>;
+  const visible = exceptions ? 3 : 0;
+  return <>
+    {exceptions && <ul>{rows.slice(0, visible)}</ul>}
+    <details>
+      <summary className="cursor-pointer text-bone">{exceptions ? `${rows.length - visible} more` : `See these ${rows.length} items`}</summary>
+      <ul>{rows.slice(visible)}</ul>
+    </details>
+  </>;
+}
+
+function HandoffScope({ preview }: { preview: HandoffPromptPreview }) {
+  const { items, kind } = preview;
+  if (!items?.length) return <p className="text-[13px] text-amber">Return batches and existing release attempts to pi-jobs for final review.</p>;
+  const review = items.filter((item) => item.reviewReason);
+  const other = items.filter((item) => !item.reviewReason);
+  const reason = review.length === 1 && review[0]?.reviewReason;
+  return <div className="grid gap-2 text-[13px]">
+    {review.length > 0 && <div>
+      <p className="font-semibold text-amber">
+        Pi can’t close {reason ? `this ${reviewLabels[reason]}` : `these ${review.length} items`}. Return to pi-jobs for final review.
+      </p>
+      {kind === "triage" && <ScopeList items={review} exceptions />}
+    </div>}
+    {other.length > 0 && <div>
+      <p className="text-fog">Pi can close {kind === "item" ? "this item" : `${other.length} ${other.length === 1 ? "item" : "items"}`} only after verifying an approved release.</p>
+      {kind === "triage" && <ScopeList items={other} />}
+    </div>}
+  </div>;
+}
+
 /** Modal showing the generated "Prompt for agent" (copyable & editable) and one-click handoff to a new tmux Pi session. */
 export function HandoffDialog({
   target: initialTarget,
@@ -53,6 +94,7 @@ export function HandoffDialog({
   const [copied, setCopied] = useState(false);
   const [launching, setLaunching] = useState(false);
   const [launchError, setLaunchError] = useState<string | null>(null);
+  const [stalePreview, setStalePreview] = useState<string | null>(null);
   const [agentError, setAgentError] = useState<string | null>(null);
   const [launched, setLaunched] = useState<HandoffRecord | null>(null);
   const [opening, setOpening] = useState(false);
@@ -120,7 +162,7 @@ export function HandoffDialog({
   };
 
   const launch = async () => {
-    if (!preview || launching) return;
+    if (!preview || launching || stalePreview) return;
     setLaunching(true);
     setLaunchError(null);
     setAgentError(null);
@@ -128,15 +170,17 @@ export function HandoffDialog({
       const payload = {
         prompt: briefing,
         ...(agent ? { agent } : {}),
+        ...(preview.revision !== undefined && { expectedRevision: preview.revision }),
       };
       const record = target.kind === "manage" ? await api.manageHandoff(target.context, payload) : target.kind === "triage"
-        ? await api.handoffTriage(target.runIds, { prompt, note: target.note, agent: agent ?? preview.defaultAgent })
-        : target.kind === "item" ? await api.handoffRun(target.runId, payload) : await api.handoffJob(target.jobId, payload);
+        ? await api.handoffTriage(target.runIds, { ...payload, note: target.note, agent: agent ?? preview.defaultAgent })
+        : target.kind === "item" ? await api.handoffRun(target.runId, { ...payload, agent: agent ?? preview.defaultAgent }) : await api.handoffJob(target.jobId, payload);
       setLaunched(record);
       onHandedOff?.(record);
     } catch (err) {
       if (err instanceof ApiError && err.fields.agent) setAgentError(err.fields.agent);
-      setLaunchError(err instanceof Error ? err.message : String(err));
+      if (err instanceof ApiError && err.fields.expectedRevision) setStalePreview(err.message);
+      else setLaunchError(err instanceof Error ? err.message : String(err));
     } finally {
       setLaunching(false);
     }
@@ -172,12 +216,14 @@ export function HandoffDialog({
         className="grid max-h-[90dvh] w-full max-w-[740px] grid-cols-1 gap-4 overflow-y-auto rounded-[16px] border border-steel/60 bg-inkwell p-5 text-bone shadow-2xl"
       >
         <div className="flex items-start justify-between gap-3">
-          <div className="grid gap-1">
+          <div className="grid min-w-0 gap-1">
             <h2 id="handoff-dialog-title" className="flex items-center gap-2 text-[17px] font-semibold text-bone">
               <Terminal aria-hidden className="size-4 text-amber" />
               {launched ? "Pi session opened" : target.kind === "manage" ? "Open in Pi" : target.kind === "job" ? "Open job in Pi" : "Continue in Pi"}
             </h2>
-            <p className="text-[12.5px] text-fog">{target.title}</p>
+            <p className="wrap-anywhere text-[12.5px] text-fog">
+              {target.kind === "item" ? preview?.items?.[0]?.title ?? target.title : target.title}
+            </p>
           </div>
           <button
             ref={closeRef}
@@ -262,7 +308,8 @@ export function HandoffDialog({
           </div>
         ) : preview ? (
           <>
-            <details open={target.kind === "item" || !preview.tmuxAvailable} className="min-w-0">
+            {(target.kind === "item" || target.kind === "triage") && <HandoffScope preview={preview} />}
+            <details open={!preview.tmuxAvailable} className="min-w-0">
             <summary className="cursor-pointer text-[13px] text-fog">Session location</summary>
             <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 rounded-lg border border-steel/35 bg-inkwell/45 px-4 py-3 text-[12.5px]">
               <dt className="text-fog">Directory</dt>
@@ -297,8 +344,7 @@ export function HandoffDialog({
                 {target.kind === "triage" && "One session covers the selection. You decide which items to approve. "}
                 Pi will investigate and recommend a solution and checks. Say “Proceed” to implement and test,
                 or “Proceed and release” to also ship the agreed work without approving each commit.
-                Pi will post progress and close each fixed item with a note after verifying delivery.
-                New runs wait until Pi closes the item or you return it to pi-jobs.
+                New runs wait until the item is closed or returned.
                 Opening Pi grants no approval. These are instructions, not a sandbox.
               </p>
             )}
@@ -322,7 +368,7 @@ export function HandoffDialog({
               />
             </div>
 
-            <details className="min-w-0" open={target.kind !== "manage"}>
+            <details className="min-w-0" open={target.kind === "job" || !!stalePreview}>
               <summary className="cursor-pointer text-[13px] font-semibold text-bone">Review or edit briefing</summary>
               <label className="sr-only" htmlFor="handoff-prompt">Prompt for agent</label>
               <textarea
@@ -338,7 +384,8 @@ export function HandoffDialog({
               </p>
             </details>
 
-            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+            <ErrorNote error={stalePreview} />
+            <div className="sticky -bottom-5 -mx-5 -mb-5 flex flex-wrap items-center justify-end gap-2 border-t border-steel/50 bg-inkwell px-4 py-3">
               <button type="button" className="btn btn-ghost" disabled={launching} onClick={onClose}>
                 Cancel
               </button>
@@ -349,7 +396,7 @@ export function HandoffDialog({
               <button
                 type="button"
                 className="btn btn-primary"
-                disabled={launching || !prompt.trim() || !preview.tmuxAvailable}
+                disabled={launching || !!stalePreview || !prompt.trim() || !preview.tmuxAvailable}
                 onClick={() => void launch()}
               >
                 <Terminal aria-hidden className="size-3.5" />

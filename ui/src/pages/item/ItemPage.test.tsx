@@ -1,6 +1,6 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
-import { api, type ItemData, type Job, type ReleasePreview, type Run, type RunChanges } from "@/lib/api";
+import { api, CHANGED_EVENT, type ItemData, type Job, type ReleasePreview, type Run, type RunChanges } from "@/lib/api";
 import { DockContext } from "@/lib/dock";
 import { ItemPage } from "./ItemPage";
 
@@ -129,7 +129,39 @@ const samplePreview: ReleasePreview = {
 };
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
+});
+
+test("#release waits for the job, then scrolls and focuses once even across refreshes", async () => {
+  vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+  let finishJob!: (job: Job) => void;
+  vi.spyOn(api, "job").mockReturnValue(new Promise<Job>(resolve => { finishJob = resolve; }));
+  const fetchItem = vi.spyOn(api, "item").mockImplementation(async () => ({ ...sampleItem, thread: undefined }));
+  vi.spyOn(api, "outcomes").mockResolvedValue([]);
+  vi.spyOn(api, "changes").mockResolvedValue(sampleChanges);
+  vi.spyOn(api, "releasePreview").mockResolvedValue(samplePreview);
+
+  const router = createMemoryRouter([{ path: "/runs/:id", element: <ItemPage /> }], { initialEntries: ["/runs/42#release"] });
+  render(<RouterProvider router={router} />, { reactStrictMode: true });
+  const report = await screen.findByRole("tab", { name: /Report & Thread/, selected: true });
+  vi.advanceTimersToNextFrame();
+  expect(document.getElementById("release")).toBeNull();
+
+  await act(async () => finishJob(sampleJob));
+  const release = screen.getByRole("region", { name: "Release" });
+  release.scrollIntoView = vi.fn();
+  vi.advanceTimersToNextFrame();
+  expect(document.activeElement).toBe(release);
+  expect(release.scrollIntoView).toHaveBeenCalledWith({ block: "start" });
+
+  report.focus();
+  fetchItem.mockClear();
+  await act(async () => { window.dispatchEvent(new Event(CHANGED_EVENT)); });
+  expect(fetchItem).toHaveBeenCalledWith(42);
+  vi.advanceTimersToNextFrame();
+  expect(document.activeElement).toBe(report);
+  expect(release.scrollIntoView).toHaveBeenCalledTimes(1);
 });
 
 test("places changed files before Approve & release, provides summary jumps, distinguishes checks, and jumps from file:// links", async () => {

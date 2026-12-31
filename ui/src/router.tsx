@@ -16,7 +16,9 @@ import { WorkspacePage } from "./pages/WorkspacePage";
 import { SettingsPage } from "./pages/SettingsPage";
 
 // The server sets <base href> to the proxy prefix ("/pi-jobs/" behind Caddy, "/" directly).
-const basename = new URL(document.baseURI).pathname.replace(/\/$/, "");
+// Keep the trailing slash. The proxy redirects a bare /pi-jobs to /pi-jobs/
+// and can otherwise drop a question or assignment query on reload.
+const basename = new URL(document.baseURI).pathname;
 
 export const router = createBrowserRouter([
   {

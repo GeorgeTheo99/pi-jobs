@@ -37,7 +37,9 @@ export function usePoll<T>(load: () => Promise<T>, interval: Interval<T>, deps: 
   });
 
   const fetchOnce = useCallback(async (): Promise<T | null> => {
-    const version = versionRef.current;
+    // A background request started before an action must not overwrite the
+    // newer refresh (for example, resurrect a question after its reply).
+    const version = ++versionRef.current;
     try {
       const latest = await loadRef.current();
       if (version !== versionRef.current) return null;

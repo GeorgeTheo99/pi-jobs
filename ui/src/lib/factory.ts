@@ -1,7 +1,8 @@
 import type { FactoryEvidence, FactoryMap, FactoryPlan } from "../../../shared/factory";
 import type { Finding, Job } from "./api";
 import { failureText, sortWaiting, withPi } from "./inbox";
-import { ITEM_STATE_LABELS, WAITING_STATES, itemTitle, type Item } from "./items";
+import { ITEM_STATE_LABELS, WAITING_STATES, activeRun, itemTitle, type Item } from "./items";
+import { workingOn } from "./activity";
 
 export type Connection = {
   key: string;
@@ -60,7 +61,7 @@ export type WorkEntry = {
 };
 
 function stageOf(item: Item): WorkEntry["stage"] {
-  const run = item.state === "running" ? item.latest : item.latestWork;
+  const run = activeRun(item) ?? item.latestWork;
   switch (item.state) {
     case "approval": case "decision": return "Triage";
     case "review": return "Review";
@@ -77,7 +78,9 @@ export function factoryWork(items: Item[], findings: Finding[], jobs: Map<number
   const waiting = sortWaiting(items.filter(item => WAITING_STATES.includes(item.state)));
   const rest = items.filter(item => !WAITING_STATES.includes(item.state));
   const entries = [...waiting, ...rest].map((item): WorkEntry => {
-    const { state, root, latest, latestWork } = item;
+    const { state, root, latestWork } = item;
+    const active = activeRun(item);
+    const latest = active ?? item.latest;
     const queue = withPi(item) ? "Held by Pi" : state === "running" ? "In progress" : state === "partial" ? "Partly released"
       : WAITING_STATES.includes(state) ? "Waiting for you" : "Finished";
     let status = ITEM_STATE_LABELS[state];
@@ -86,14 +89,11 @@ export function factoryWork(items: Item[], findings: Finding[], jobs: Map<number
       else if (latestWork.checkStatus === "failed") status = "Checks failed";
       else if (latestWork.status === "timed_out") status = "Timed out";
     } else if (state === "running") {
-      if (latest.status === "queued") status = "Queued";
-      else if (latest.mode === "propose") status = "Preparing proposal";
-      else if (latest.mode === "release") status = "Releasing";
-      else if (latest.live?.phase === "check") status = "Running checks";
+      status = workingOn(latest);
     }
     return { queue, stage: stageOf(item), state, status, jobId: root.jobId, runId: latest.id,
       reason: state === "failed" ? failureText(item) ?? undefined : undefined,
-      to: `/runs/${item.id}`, title: itemTitle(item, jobs.get(root.jobId)?.name) };
+      to: `/runs/${active?.id ?? item.id}`, title: itemTitle(item, jobs.get(root.jobId)?.name) };
   });
   for (const finding of findings) {
     entries.push({ queue: "Waiting for you", stage: "Findings", state: "finding", status: "Finding",

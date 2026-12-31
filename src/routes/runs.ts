@@ -130,7 +130,7 @@ export function runRoutes(ctx: AppContext): Route[] {
         const work = runs.findLast((r) => r.mode !== "ask" && r.mode !== "propose") ?? last;
         const job = findJob(String(target.jobId));
         if (snapshot.repoPath !== job.repoPath) throw new HttpError(409, "The directory changed; refresh the item");
-        const thread = threadView(runs, job, store.handoffsForItem(target.itemId, 1)[0], base);
+        const thread = threadView(runs, job, store.handoffsForItem(target.itemId, 1)[0], base, store.getSettings());
         if (body.revision !== thread.revision || runs.some((r) => r.status === "running" || r.status === "queued")) {
           throw new HttpError(409, "The item changed. Review the latest plan before replying.");
         }
@@ -209,10 +209,7 @@ export function runRoutes(ctx: AppContext): Route[] {
         }
         const job = store.getJob(existing.jobId);
         const parsedAgent = await parseRunAgent(body, existing.mode === "command" || job?.kind === "command");
-        checkReviewedJob(ctx, existing.jobId, body);
-        if (body.expectedRunAgent !== undefined && store.getRun(existing.id)?.agent !== body.expectedRunAgent) {
-          throw new HttpError(409, "The selected agent changed. Review again before starting work.");
-        }
+        checkApproval(existing, body);
         const run = runner.approve(Number(id), ctx.sessions.get(req)?.name, instructions || null, parsedAgent);
         if (!run) throw new HttpError(409, "This run isn't waiting for approval");
         const sourceChatId = ctx.chatSessions.get(req)?.chatId;
@@ -279,7 +276,7 @@ export function runRoutes(ctx: AppContext): Route[] {
           // Same synchronous section as batchItems: new discussion or handoff needs another review.
           for (const [i, runId] of ids.entries()) {
             const run = ctx.findRun(String(runId));
-            const thread = threadView(store.itemRuns(run.itemId), findJob(String(run.jobId)), store.handoffsForItem(run.itemId, 1)[0]);
+            const thread = threadView(store.itemRuns(run.itemId), findJob(String(run.jobId)), store.handoffsForItem(run.itemId, 1)[0], null, store.getSettings());
             if (revisions[i] !== thread.revision) throw new HttpError(409, "A selected item changed. Review the batch again.");
           }
         }
@@ -432,13 +429,31 @@ export function runRoutes(ctx: AppContext): Route[] {
     [
       "POST",
       /^\/api\/runs\/(\d+)\/cancel$/,
-      async (_req, [id]) => {
+      async (req, [id]) => {
+        const body = await readJson(req);
+        if (body.expectedStatus !== undefined) {
+          const current = ctx.findRun(id);
+          if (body.expectedStatus !== "awaiting_approval" || current.status !== "awaiting_approval") {
+            throw new HttpError(409, "This run is no longer waiting for approval. Nothing was canceled.");
+          }
+          checkApproval(current, body);
+        }
         const run = runner.cancel(Number(id));
         if (!run) throw new HttpError(404, "Run not found");
         return run;
       },
     ],
   ];
+
+  function checkApproval(run: Run, body: Record<string, unknown>) {
+    checkReviewedJob(ctx, run.jobId, body);
+    if (body.expectedRunAgent !== undefined && store.getRun(run.id)?.agent !== body.expectedRunAgent) {
+      throw new HttpError(409, "The selected agent changed. Review again before starting work.");
+    }
+    if (body.expectedRevision !== undefined && body.expectedRevision !== threadView(
+      store.itemRuns(run.itemId), findJob(String(run.jobId)), store.handoffsForItem(run.itemId, 1)[0], null, store.getSettings(),
+    ).revision) throw new HttpError(409, "The item changed. Review it again.");
+  }
 
   async function parseRunAgent(body: Record<string, unknown>, isCommand: boolean): Promise<string | null | undefined> {
     if (body.agent === undefined) return undefined;
@@ -472,7 +487,7 @@ export function runRoutes(ctx: AppContext): Route[] {
         store.succeededItems().get(run.jobId) ?? null,
         store.batchFor(run.itemId),
       ),
-      thread: job ? threadView(runs, job, latest ?? undefined, await repairBase(job, runs)) : undefined,
+      thread: job ? threadView(runs, job, latest ?? undefined, await repairBase(job, runs), store.getSettings()) : undefined,
       reports: store.handoffReports(run.itemId),
       latestHandoff: latest ? summarizeHandoff(latest) : null,
       handoffs,

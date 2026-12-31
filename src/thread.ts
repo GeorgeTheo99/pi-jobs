@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import { directoryKey, git } from "./git.ts";
 import { cronError } from "./scheduler.ts";
-import { MAX_RETRIES, type Handoff, type Job, type Run } from "./store.ts";
+import { MAX_RETRIES, type Handoff, type Job, type Run, type Settings } from "./store.ts";
+import { launcherFor } from "./team.ts";
+import { agentCommand } from "./agents.ts";
 
 /** Only a diagnosis of this job's current settings can offer a settings edit. */
 function settingsFix(job: Job, runs: Run[], last: Run, work: Run) {
@@ -35,7 +37,7 @@ export async function repairBase(job: Job, runs: Run[]): Promise<string | null> 
 
 /** Only the last turn can carry a pending decision. Bind replies to the exact snapshot
  * shown to the owner, including the policy that can turn a change into a release. */
-export function threadView(runs: Run[], job: Job, handoff?: Pick<Handoff, "id" | "returnedAt">, base: string | null = null) {
+export function threadView(runs: Run[], job: Job, handoff?: Pick<Handoff, "id" | "returnedAt">, base: string | null = null, settings?: Settings) {
   const last = runs.at(-1)!;
   const work = runs.findLast((r) => r.mode !== "ask" && r.mode !== "propose") ?? last;
   const waiting = work.status === "awaiting_approval";
@@ -50,10 +52,11 @@ export function threadView(runs: Run[], job: Job, handoff?: Pick<Handoff, "id" |
     : ready || choices.length ? "proceed"
     : waiting && !reviewed ? "start" : null;
   const jobFix = reviewed && plan === "answer" && !waiting ? settingsFix(job, runs, last, work) : null;
+  const agent = !command && settings ? (work.agentOverride ? work.agent : launcherFor(job, settings)) : null;
   const revision = createHash("sha256").update(JSON.stringify([
-    base, jobFix, handoff?.id, handoff?.returnedAt, job.updatedAt, job.enabled, job.autoRelease, job.agent, job.baseRef,
+    agent, agent && settings && agentCommand(settings.agents, agent), base, jobFix, handoff?.id, handoff?.returnedAt, job.updatedAt, job.enabled, job.autoRelease, job.agent, job.baseRef,
     job.prompt, job.command, job.repoPath, job.checkCommand, job.releaseInstructions, job.verifyCommand,
-    runs.map((r) => [r.id, r.agent, r.status, r.closedAt, r.headCommit, r.instructions, r.summary, r.structuredResult]),
+    runs.map((r) => [r.id, r.agent, r.agentOverride, r.status, r.closedAt, r.headCommit, r.instructions, r.summary, r.structuredResult]),
   ])).digest("hex");
   return { revision, action, choices, jobFix, autoRelease: !command && job.autoRelease && job.enabled, command: command ? job.command : null };
 }

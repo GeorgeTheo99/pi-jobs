@@ -175,6 +175,21 @@ for await (const line of createInterface({ input: process.stdin })) {
       emit({ type: "message_end", message: { role: "assistant", stopReason: "error", errorMessage: "sensitive provider error" } });
       emit({ type: "agent_settled" }); continue;
     }
+    if (message.endsWith("[owner-choice]")) {
+      done("**Should I enable manual releases for [the site](/runs/4)?** I recommend yes. This would allow manual publication, not automatic releases.");
+      continue;
+    }
+    if (message.endsWith("[intermediate-question]")) {
+      text("Should I run the tests?");
+      emit({ type: "tool_execution_start", toolName: "jobs_runs", args: {} });
+      done("Completed.");
+      continue;
+    }
+    if (message.endsWith("[owner-response]")) {
+      done(command.message.includes("This reply addresses only") && command.message.includes("Should I enable manual releases")
+        ? "Understood the particular question." : "Missing context.");
+      continue;
+    }
     if (message.endsWith("[request]")) {
       done("Ready for review.\n\n```pi-jobs-request\n" + JSON.stringify({ jobId: 1, instructions: "Inspect rounding", success: "Receipt matches the total" }) + "\n```");
       continue;

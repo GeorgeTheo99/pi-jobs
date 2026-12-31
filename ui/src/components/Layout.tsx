@@ -9,6 +9,8 @@ import { CommandPalette } from "./CommandPalette";
 import { DockContext, useDockBeside, type Dock } from "@/lib/dock";
 import { usePoll, useRefreshOnChange } from "@/lib/usePoll";
 import { withPi } from "@/lib/inbox";
+import { replyLinks, type InboxDecision } from "@/lib/attention";
+import { inboxVisit } from "@/lib/inboxVisit";
 import { ManagerName, seenKey } from "@/lib/useManager";
 import { inboxPages, settings, workspace } from "@/lib/navigation";
 
@@ -43,17 +45,23 @@ function useWaiting(showWork: boolean) {
   });
   useRefreshOnChange(refresh);
   const findings = usePoll(api.findings, 5000);
-  const count = waiting !== null && findings.data ? waiting + findings.data.length : 0;
-  useEffect(() => {
-    document.title = count > 0 ? `(${count}) pi-jobs` : "pi-jobs";
-  }, [count]);
+  useRefreshOnChange(findings.refresh);
+  const count = waiting !== null && findings.data ? waiting + findings.data.length : null;
   return { count, findings: { ...findings, work: showWork ? { data, refresh, error } : null } };
 }
 
 export type InboxContext = ReturnType<typeof useWaiting>["findings"] & {
   channels?: AgentChannel[];
   channelError?: Error | null;
-  decisions?: ManagerAttention["decisions"];
+  visit: ReturnType<typeof inboxVisit>;
+  decisions?: InboxDecision[];
+  handling?: ManagerAttention["handling"];
+  plans?: ManagerAttention["plans"];
+  refreshAttention?: () => Promise<ManagerAttention | null>;
+  attentionPending?: boolean;
+  attentionError?: Error | null;
+  ownerTotal?: number;
+  runningTotal?: number;
 };
 export type TeamContext = {
   work: InboxContext["work"];
@@ -74,7 +82,7 @@ export function Layout() {
   const current = "/" + pathname.split("/")[1];
   const team = current === "/team" || current === "/projects";
   const inboxHub = current === "/chats" || inboxPages.some(page => page.to === current);
-  const { count: waiting, findings } = useWaiting(current === "/inbox" || current === "/work" || team || home);
+  const { count: waiting, findings } = useWaiting(current === "/inbox" || current === "/work" || current === "/runs" || team || conversation);
   const section = profileKey || team ? "/team"
     : current === "/factory" || current === "/jobs" ? "/jobs"
     : inboxHub ? "/inbox"
@@ -85,6 +93,20 @@ export function Layout() {
   const manager = { to: "/", label: attention.data?.name ?? DEFAULT_MANAGER_NAME, icon: MessagesSquare };
   const channels = usePoll(api.channels, 10_000);
   useRefreshOnChange(channels.refresh);
+  const decisions = replyLinks(attention.data, channels.data);
+  const attentionError = attention.error ?? channels.error;
+  const attentionPending = (!attention.data || !channels.data) && !attentionError;
+  const ownerTotal = waiting === null || attentionPending || attentionError || findings.error || findings.work?.error
+    ? undefined : waiting + decisions.length;
+  const handling = attention.data?.handling ?? [];
+  const runningTotal = findings.work?.data ? findings.work.data.filter(row => row.state === "running").length + handling.length : undefined;
+  const [visit] = useState(inboxVisit);
+  const inbox: InboxContext = { ...findings, visit, decisions, handling, plans: attention.data?.plans,
+    refreshAttention: attention.refresh, ownerTotal, runningTotal, attentionPending, attentionError,
+    channels: channels.data ?? undefined, channelError: channels.error };
+  useEffect(() => {
+    document.title = ownerTotal ? `(${ownerTotal}) pi-jobs` : "pi-jobs";
+  }, [ownerTotal]);
   const activity: TeamContext["channels"] = (channels.data ?? []).map(channel => ({ ...channel, notice: signal(channel) }));
   const managerNotice = !home && attention.data ? signal(attention.data) : null;
   const unread = activity.reduce((n, channel) => n + (channel.unread ?? Number(channel.notice === "new")), 0);
@@ -134,13 +156,12 @@ export function Layout() {
     };
   }, [over, node, dismiss]);
   function navLink({ to, label, icon: Icon }: typeof workspace[number], tab = false) {
-    const total = waiting + (attention.data?.decisions?.length ?? 0);
-    const count = to === "/inbox" && total > 0;
+    const count = to === "/inbox" && !!ownerTotal;
     return <Link key={to} to={to} aria-current={section === to ? "page" : undefined}
       onClick={() => menu.current?.hidePopover?.()} className={tab ? "tab-link" : "rail-link"}>
       <Icon aria-hidden className={tab ? "size-5" : "size-[17px] shrink-0"} />
       {to !== manager.to ? label : <span className="max-w-full truncate" title={label}>{label}</span>}
-      {count && <span className="nav-signal">{total}</span>}
+      {count && <span className="nav-signal">{ownerTotal}</span>}
       {to === manager.to && (communication === "question" || !unread ? <Signal notice={communication} /> :
         <span className="nav-signal"><span aria-hidden>{unread}</span><span className="sr-only">{unread} unread agent {unread === 1 ? "message" : "messages"}</span></span>)}
     </Link>;
@@ -190,7 +211,7 @@ export function Layout() {
           ? "min-h-0 max-w-[1480px] flex-1 pt-2 pb-[calc(70px+var(--safe-bottom))] md:pt-6 md:pb-6"
           : "max-w-[1344px] pt-5 pb-[calc(88px+var(--safe-bottom))] md:pt-7 md:pb-12"}`}>
           <ManagerName value={manager.label}>
-            <Outlet context={team ? teamContext : home ? { ...findings, channels: channels.data, channelError: channels.error } : { ...findings, decisions: attention.data?.decisions }} />
+            <Outlet context={team ? teamContext : inbox} />
           </ManagerName>
         </main>
       </DockContext>

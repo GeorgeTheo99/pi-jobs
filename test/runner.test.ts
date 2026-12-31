@@ -7,7 +7,7 @@ import { Wakefulness } from "../src/awake.ts";
 import { itemView, runView } from "../src/items.ts";
 import { runInGroup, terminate, type ProcessHandle } from "../src/process.ts";
 import { ReleaseRefusedError } from "../src/runner.ts";
-import type { Run } from "../src/store.ts";
+import { Store, type Run } from "../src/store.ts";
 import { FAKE_AGENT as FAKE, fakePiLauncher, git, setup, waitForFinish } from "./helpers.ts";
 
 test("a successful run commits the agent's changes to a branch and removes the worktree", async (t) => {
@@ -1146,6 +1146,8 @@ test("a release run has the agent release the item: checked against git and the 
   ctx.useFakeAgent(`release:${record}`);
   const unverified = await waitForFinish(ctx.runner, (await ctx.runner.release(failed)).id);
   assert.equal(unverified.status, "failed");
+  assert.equal(unverified.releaseEvidence ?? null, null);
+  assert.equal(unverified.phases?.find((p) => p.name === "verify")?.status, "failed");
   assert.equal(unverified.error, "The verify command failed with code 1: server: not live", "with the last line it printed");
   assert.match(readFileSync(ctx.runner.logPath(unverified.id), "utf8"), /The item's result is on origin\/main/);
 
@@ -1157,6 +1159,8 @@ test("a release run has the agent release the item: checked against git and the 
   assert.equal(queued.agent, "pi");
   const released = await waitForFinish(ctx.runner, queued.id);
   assert.equal(released.status, "succeeded", `${released.error} ${readFileSync(ctx.runner.logPath(released.id), "utf8")}`);
+  assert.equal(released.releaseEvidence, "verified");
+  assert.equal(released.phases?.find((p) => p.name === "verify")?.status, "succeeded");
   assert.equal(git(remote, "rev-parse", "main"), released.headCommit, "the agent pushed main");
   assert.equal(released.commits, 0, "nothing is left unreleased");
   assert.equal(released.branch, null);
@@ -1223,6 +1227,8 @@ test("a release that rebased onto a moved base counts as released, by patch", as
   ctx.useFakeAgent("rebase-release");
   const released = await waitForFinish(ctx.runner, (await ctx.runner.release(changed)).id);
   assert.equal(released.status, "succeeded", `${released.error} ${readFileSync(ctx.runner.logPath(released.id), "utf8")}`);
+  assert.equal(released.releaseEvidence, "base");
+  assert.ok(!released.phases?.some((p) => p.name === "verify"));
   assert.notEqual(git(remote, "rev-parse", "main"), changed.headCommit, "the pushed commit is a rebased copy");
   assert.equal(released.commits, 0);
 });
@@ -1301,9 +1307,27 @@ test("the verify command runs from the base before the release, and its Still to
   const released = await waitForFinish(ctx.runner, (await ctx.runner.release(changed)).id);
   assert.equal(released.status, "succeeded", `${released.error} ${readFileSync(ctx.runner.logPath(released.id), "utf8")}`);
   assert.equal(released.stillToShip, "Mac package (0.5.1 is older)");
+  assert.equal(released.releaseEvidence, "verified");
   assert.equal(itemView(ctx.store.itemRuns(changed.itemId).map((r) => runView(r, false)), job).state, "partial");
   assert.match(readFileSync(ctx.runner.logPath(released.id), "utf8"), /in a checkout of [0-9a-f]{12}, the base before the release/);
   assert.ok(!existsSync(path.join(ctx.runner.worktreeDir, `job-${job.id}`, `verify-${released.id}`)), "the verify checkout is removed");
+
+  const marked = await ctx.runner.reverify(released, { manual: true });
+  assert.equal(marked.run.stillToShip, null);
+  assert.equal(ctx.store.getRun(released.id)!.releaseEvidence, "manual");
+});
+
+test("migration leaves historical release evidence unknown even with a verification timestamp and a configured command", (t) => {
+  const ctx = setup();
+  t.after(ctx.cleanup);
+  const job = ctx.store.createJob(ctx.jobInput({ releaseInstructions: "Release it", verifyCommand: "true" }), null);
+  const root = ctx.store.createRun(job.id, "manual", "pi", null);
+  const release = ctx.store.createRelease(root, "pi", "Ship");
+  ctx.store.updateRun(release.id, { status: "succeeded", verifiedAt: new Date().toISOString() });
+  ctx.store.db.exec("ALTER TABLE runs DROP COLUMN release_evidence");
+  const reopened = new Store(path.join(ctx.root, "state", "pi-jobs.db"));
+  t.after(() => reopened.close());
+  assert.ok(!Object.hasOwn(reopened.getRun(release.id)!, "releaseEvidence"), "keep existing decision fingerprints stable");
 });
 
 test("stillToShip reads a release's Still to ship lines", async () => {
@@ -1335,6 +1359,7 @@ test("background verification is opt-in, serial, and stops when everything ships
   await Promise.all([ctx.runner.reverifyDue(), ctx.runner.reverifyDue()]);
   const failed = ctx.store.getRun(release.id)!;
   assert.equal(failed.stillToShip, "Package");
+  assert.equal(failed.releaseEvidence ?? null, null);
   assert.match(failed.recheckError!, /verify command failed/);
   assert.ok(failed.recheckedAt);
   writeFileSync(result, "Still to ship: TestFlight");
@@ -1344,6 +1369,7 @@ test("background verification is opt-in, serial, and stops when everything ships
   await ctx.runner.reverifyDue();
   const partial = ctx.store.getRun(release.id)!;
   assert.equal(partial.stillToShip, "TestFlight");
+  assert.equal(partial.releaseEvidence, "verified");
   assert.equal(partial.recheckError, null);
   writeFileSync(result, "Done");
   ctx.store.updateRun(release.id, { recheckedAt: finishedAt });
@@ -1400,6 +1426,7 @@ test("a partial release is automatically re-verified and marked Released when an
   assert.equal(updated.stillToShip, null);
   assert.ok(updated.verifiedAt !== null);
   assert.equal(updated.verifiedByRunId, finishedPkg.id);
+  assert.equal(updated.releaseEvidence, "verified");
   assert.equal(itemView(ctx.store.itemRuns(changed.itemId).map((r) => runView(r, false)), triage).state, "released");
   assert.deepEqual(
     ctx.store.verifiedByRun(finishedPkg.id).map((r) => r.id),
@@ -1452,11 +1479,16 @@ test("a release a server stop cut off says so when its result is already on the 
   git(ctx.repo, "push", "-q", "origin", "main");
   const job = ctx.store.createJob(ctx.jobInput({ releaseInstructions: "Release it" }), null);
   const root = ctx.store.createRun(job.id, "manual", "pi", null);
+  ctx.store.updateRun(root.id, { status: "succeeded" });
   const release = ctx.store.createRelease(root, "pi", "Release it");
   const head = git(ctx.repo, "rev-parse", "main");
   ctx.store.updateRun(release.id, { status: "failed", error: INTERRUPTED, baseCommit: head, finishedAt: new Date().toISOString() });
   await ctx.runner.recheckInterruptedReleases(new Date(Date.now() - 60_000).toISOString());
   assert.match(ctx.store.getRun(release.id)!.error ?? "", /it may have gone out\. Check it before releasing again/);
+  assert.equal(ctx.store.getRun(release.id)!.releaseEvidence ?? null, null);
+  const marked = await ctx.runner.reverify(release, { manual: true });
+  assert.equal(marked.run.status, "succeeded");
+  assert.equal(marked.run.releaseEvidence, "manual", "the owner's decision, not git alone, settled the failed release");
 });
 
 test("a command job runs its shell command in its directory, without a worktree or branch", async (t) => {
@@ -1772,6 +1804,7 @@ test("a failed release that is out is checked again without releasing again, by 
   assert.equal(now.error, null);
   assert.equal(now.failureKind, null);
   assert.equal(now.stillToShip, "Mac package");
+  assert.equal(now.releaseEvidence, "verified");
   assert.equal(now.worktree, null, "its clean worktree is removed");
   assert.equal(now.branch, null, "and its released branch");
   assert.ok(!existsSync(failed.worktree!));
@@ -1832,6 +1865,7 @@ test("checking a failed release again holds its item's runs, yields to one queue
   assert.equal(settled.error, null);
   assert.equal(settled.settled, true);
   assert.equal(settled.run.status, "succeeded");
+  assert.equal(settled.run.releaseEvidence, "base");
   assert.equal(settled.run.worktree, unsure.worktree, "a checkout with leftovers is kept");
   assert.ok(existsSync(path.join(unsure.worktree!, "leftover.txt")));
   assert.equal(settled.run.branch, unsure.branch);

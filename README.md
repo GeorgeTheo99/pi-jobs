@@ -872,14 +872,30 @@ to `/api/handoffs/return` to return one or more items together.
 
 The **Inbox** tab (`/inbox`) groups runs into **items**: a run started by a trigger, with its retries, follow-ups
 and releases (a support report's triage, your questions about it, the run that implements it and
-its release are one item). The Inbox badge counts owner decisions and open findings. Items held by Pi stay visible for return or resume, but don’t count as owner decisions. **Waiting for you** holds failures (a release that didn't finish first),
-runs to approve (**Start**, or **Select all** → **Actions** for bulk approval or dismissal), proposals that need your decision
-(**Implement it** opens the composer with that instruction filled in), and changes ready to review.
-Then **In progress**, **Pending releases** and **Recent** (released, merged, closed).
-**Pending releases** lists what is still to ship across jobs, the background check setting and
-the last re-check. Failed verification also stays under **Waiting for you** until resolved.
-**Check now** checks every watch at
-once (`POST /api/watches/check`). The nav badge and the tab title count what is waiting for you.
+its release are one item). The Inbox badge, **Needs you** count, browser title and Main Chat
+summary include waiting items, open findings and outstanding replies. Unread mail is separate.
+Items held by Pi stay visible for return or resume and don't count as owner decisions.
+
+- **Needs your decision** links to the exact live question, proposed action or Main Chat message.
+  When a completed Main Chat turn or check-in leads with a direct question, **Reply** opens the
+  original message. Replying starts a separate Main Chat assignment on that question; it doesn't
+  answer another prompt or approve a decision card. **Dismiss without replying** only removes
+  the reminder. A failed or interrupted reply points back to the attempt so you can check what ran.
+  On upgrade, only recent questions since the last owner message are considered for reminders.
+- The **review queue** holds failed releases first, other failures, approvals, proposals and changes
+  to review. **Review release** jumps to the release scope and conflict check. Going back restores
+  the selection, model, note and your place in the queue for this signed-in session. Changed items
+  require fresh selection. Closing work doesn't merge or release it. **Undo** is available for
+  30 seconds after closing one or more items.
+- **Being handled** shows active and queued work and who's working on it. A link to another run in
+  the repository is a reason to compare the work, not proof the other run will complete it.
+  Older agent messages can show a newer status without being marked read.
+- **Pending releases** lists outstanding deliveries and the last check. Failed verification also
+  stays in the review queue until resolved. **Resolved & closed** distinguishes verified releases,
+  releases marked by the owner, branch checks and work closed without merging. Earlier releases
+  without recorded verification evidence aren't labeled verified.
+
+**Check watches** checks every watch at once (`POST /api/watches/check`).
 
 When a lot is waiting:
 
@@ -892,13 +908,19 @@ When a lot is waiting:
     and Pi model. It opens one interactive tmux session linked to each item, without combining
     their branches or starting any job. One repo opens there; mixed repos use a separate directory.
     Pi is instructed to inspect and recommend first, but this is an interactive shell, not a sandbox.
+    Items already held by Pi stay with their current sessions when you open a mixed selection.
+    The preview names the items Pi can close after verified delivery and flags batches and
+    release attempts to return for final review. If the selected work changes, preview again.
     The Inbox groups two or more waiting items from the same session under **With Pi**.
     Expand the group to act on individual items, or return the whole group to pi-jobs.
     Closing the terminal doesn't return items. Returning them doesn't stop Pi or start work.
     Use **Combine** separately if you decide they need one implementation.
   - **Get suggestions** requests a read-only review beside the Inbox (`intent: "triage"`): the agent inspects the selected items, logs and repository files without mutating anything, spots duplicates or overlapping changes in the same repo, incorporates your note, and proposes ready-to-apply Action Cards (`batch_items`, `approve_run` with notes, `propose_run`, `follow_up`, `cancel_run`, `close_items`).
-  - **Actions → Run instructions now** requires written instructions or a draft. The Inbox chat agent (`intent: "action"`) can immediately change jobs, run commands and edit granted repositories.
-  - **Direct batch actions** under **Actions** act without a chat turn: **Combine N into one run** (`POST /api/items/batch` / `pi-jobs item batch`) holds 2+ open items of one job for a combined worktree run (one branch, one check, manual review); **Start N separately** approves waiting runs with your note and model override; **Dismiss N** cancels waiting runs; and **Close N** (`POST /api/items/closed`, with 30s **Undo**) moves finished items to **Recent**, where a job's past failures fold into one row.
+  - **Options → Run instructions now** requires written instructions or a draft. The Inbox chat agent (`intent: "action"`) can immediately change jobs, run commands and edit granted repositories.
+  - **Direct actions** don't start a chat turn. **Combine N** holds open items of one job for a
+    single checked branch with manual review. **Start N** approves waiting runs with your note and
+    model override. **Dismiss N** affects only runs still waiting for approval. **Close N** moves
+    eligible items to **Resolved & closed**. The selection shows which items are excluded and why.
 - **Inbox chat** opens a chat beside the Inbox. Reloading keeps the conversation but hides the panel until you choose **Resume chat**. On a narrow
   screen it opens over the Inbox, and Escape closes it. Either way it continues the same chat. Its
   agent sees the items waiting for you (the oldest 100 when more are waiting: state, verdict,

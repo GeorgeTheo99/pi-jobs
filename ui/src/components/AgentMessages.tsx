@@ -7,6 +7,7 @@ import { dateTime, relativeTime } from "@/lib/format";
 import { useNow, usePoll, useRefreshOnChange } from "@/lib/usePoll";
 import { ErrorNote, Skeleton } from "./ui";
 import { Markdown } from "./Markdown";
+import { MessageUpdate } from "./RelatedWork";
 
 export function Report({ text }: { text: string }) {
   const run = /^Run #(\d+) · ([^\n]+)(?:\n([\s\S]+))?$/.exec(text);
@@ -84,6 +85,7 @@ export function AgentMessages({ channels, manager, discuss, blocked }: {
             <strong className="font-semibold">{name}</strong>
             <time className="ml-auto shrink-0 text-xs text-fog" dateTime={iso} title={dateTime(iso)}>{relativeTime(iso, now)}</time>
           </header>
+          <MessageUpdate message={m} />
           <div className="leading-relaxed text-bone/90">
             {m.role === "report" ? <Report text={m.text} /> : m.role === "assistant" ? <Markdown text={m.text} /> :
               <p className="whitespace-pre-wrap">{m.text}</p>}

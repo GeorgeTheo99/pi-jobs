@@ -183,6 +183,8 @@ export interface Run {
   pushedTo: string | null;
   /** What a release left for later, by its report's or verify command's "Still to ship:" lines; null when nothing. */
   stillToShip: string | null;
+  /** Basis for the last successful release assessment, including partial releases. Unknown for legacy runs. */
+  releaseEvidence?: "verified" | "manual" | "base" | null;
   /** When a partial release was later re-verified (or marked) as fully shipped; null otherwise. */
   verifiedAt: string | null;
   recheckedAt: string | null;
@@ -531,6 +533,12 @@ CREATE TABLE IF NOT EXISTS manager_messages (
   text TEXT NOT NULL,
   at INTEGER NOT NULL
 );
+-- Owner reminders, not permission to act. A reply is a normal Main Chat assignment.
+CREATE TABLE IF NOT EXISTS manager_questions (
+  message_id INTEGER PRIMARY KEY REFERENCES manager_messages(id) ON DELETE CASCADE,
+  answered_by INTEGER UNIQUE REFERENCES manager_assignments(id),
+  dismissed INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS chats (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   title TEXT NOT NULL,
@@ -644,6 +652,7 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ["jobs", "promote_verify_command", "TEXT"],
   ["runs", "stage", "TEXT"],
   ["runs", "still_to_ship", "TEXT"],
+  ["runs", "release_evidence", "TEXT"],
   ["chats", "inbox", "INTEGER NOT NULL DEFAULT 0"],
   ["runs", "scheduled_for", "TEXT"],
   ["runs", "caught_up", "INTEGER NOT NULL DEFAULT 0"],
@@ -683,6 +692,7 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ["manager_assignments", "connect_retries", "INTEGER NOT NULL DEFAULT 0"],
   ["agent_messages", "owner_read", "INTEGER NOT NULL DEFAULT 0"],
   ["agent_messages", "source_run", "INTEGER"],
+  ["agent_messages", "related_run", "INTEGER"],
   ["team_revisions", "homes", "TEXT NOT NULL DEFAULT '{}'"],
 ];
 
@@ -708,6 +718,7 @@ const RUN_COLUMNS: Record<keyof RunPatch, string> = {
   checkStatus: "check_status",
   pushedTo: "pushed_to",
   stillToShip: "still_to_ship",
+  releaseEvidence: "release_evidence",
   verifiedAt: "verified_at",
   recheckedAt: "rechecked_at",
   recheckError: "recheck_error",
@@ -926,6 +937,8 @@ function toRun(row: Row): Run {
     checkStatus: row.check_status as Run["checkStatus"],
     pushedTo: (row.pushed_to as string | null) ?? null,
     stillToShip: (row.still_to_ship as string | null) ?? null,
+    // Preserve existing decisions bound to the serialized history of pre-upgrade runs.
+    ...(row.release_evidence && { releaseEvidence: row.release_evidence as Run["releaseEvidence"] }),
     verifiedAt: (row.verified_at as string | null) ?? null,
     recheckedAt: (row.rechecked_at as string | null) ?? null,
     recheckError: (row.recheck_error as string | null) ?? null,

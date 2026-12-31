@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { Job, ReleasePreview, Run } from "@/lib/api";
 import type { Item } from "@/lib/items";
+import { MemoryRouter } from "react-router-dom";
 import { ReleaseBox } from "./ReleaseBox";
 
 const preview: ReleasePreview = {
@@ -29,11 +30,14 @@ vi.mock("@/lib/api", async (importOriginal) => {
 
 const run = { id: 4, mode: "change", status: "succeeded" } as Run;
 const item = { id: 4, root: run, runs: [run], latest: run, latestWork: run, state: "review", verdict: "implemented", withChanges: run, replied: false, canRelease: true } as Item;
-const job = { id: 1, releaseInstructions: "Release it", effectiveAgent: "pi-claude" } as Job;
+const job = { id: 1, releaseInstructions: "Release it", effectiveAgent: "pi-claude", updatedAt: "job-version" } as Job;
 
 test("release shows what goes out, warns about touched hooks and an unchecked result, and is pinned to the reviewed commit", async () => {
   const onReleased = vi.fn();
-  render(<ReleaseBox item={item} job={job} onReleased={onReleased} />);
+  render(<MemoryRouter initialEntries={["/runs/4#release"]}>
+    <ReleaseBox item={item} job={job} onReleased={onReleased} />
+  </MemoryRouter>);
+  expect(screen.getByRole("link", { name: "Review diff" }).getAttribute("href")).toBe("/runs/4#changes");
   await screen.findByText(/origin\/main has 2 newer commits; merges cleanly/);
   expect(screen.getByText(/No check configured/)).toBeTruthy();
   expect(screen.getByText(/Touches check\/hook files/)).toBeTruthy();
@@ -42,5 +46,5 @@ test("release shows what goes out, warns about touched hooks and an unchecked re
   expect(screen.getByText(/Nothing checked this result/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Release" }));
   await waitFor(() => expect(onReleased).toHaveBeenCalled());
-  expect(release).toHaveBeenCalledWith(4, preview.head);
+  expect(release).toHaveBeenCalledWith(4, preview.head, { expectedUpdatedAt: "job-version", expectedReleaseAgent: "pi-claude" });
 });

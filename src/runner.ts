@@ -1519,22 +1519,25 @@ export class Runner extends EventEmitter<RunnerEvents> {
       // run fails either way, but its error says how far the release got, and a release that is out can
       // be checked again later without releasing again.
       let releaseError: string | null = null;
+      let releaseEvidence: Run["releaseEvidence"] = null;
       let leftToShip: string[] = [];
       if (release && exitCode === 0 && !active.stopReason) {
         const declined = releaseOutcome(summaryText, structuredResult);
         const notOut = await this.releasedCheck(job, run.id, baseCommit);
         releaseError = declined ?? notOut;
         if (!notOut) {
-          tracker.setPhase("verify", "Running verify command…", "terminal");
-          const verifyPhase = beginPhase("verify");
-          const verified = await this.verify(job, run, active, trusted!, releaseEnv(job, run, headCommit, branch), tracker);
-          const verifyError = verified.error;
-          endPhase(verifyPhase, verifyError ? "failed" : "succeeded", verifyError ? 1 : 0, verifyError);
-          leftToShip = mergeStillToShip(structuredResult?.stillToShip ?? stillToShip(summaryText), verified.stillToShip);
+          const verifyPhase = job.verifyCommand && !active.stopReason ? beginPhase("verify") : null;
+          if (verifyPhase) tracker.setPhase("verify", "Running verify command…", "terminal");
+          const verified = verifyPhase ? await this.verify(job, run, active, trusted!, releaseEnv(job, run, headCommit, branch), tracker) : null;
+          const verifyError = verified?.error ?? null;
+          if (verifyPhase) endPhase(verifyPhase, verifyError ? "failed" : "succeeded", verifyError ? 1 : 0, verifyError);
+          if (!job.verifyCommand) releaseEvidence = "base";
+          else if (verified && !verifyError) releaseEvidence = "verified";
+          leftToShip = mergeStillToShip(structuredResult?.stillToShip ?? stillToShip(summaryText), verified?.stillToShip ?? []);
           if (declined) {
             const on = `Its result is on ${baseBranch(job.baseRef)}`;
             releaseError = `${declined.replace(/[.\s]+$/, "")}. ${
-              verifyError ? `${on}; ${lowerFirst(verifyError)}` : job.verifyCommand ? `${on} and the verify command passes: check what it left undone` : `${on}: it may have gone out`
+              verifyError ? `${on}; ${lowerFirst(verifyError)}` : verified ? `${on} and the verify command passes: check what it left undone` : `${on}: it may have gone out`
             }`;
           } else {
             releaseError = verifyError;
@@ -1643,6 +1646,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
           ...(checkStatus === "passed" && checkedAgain({ phases }) && { autoReleaseNote: "The check timed out at first and passed on the second try" }),
           pushedTo,
           stillToShip: status === "succeeded" && leftToShip.length > 0 ? leftToShip.join("\n") : null,
+          releaseEvidence: status === "succeeded" ? releaseEvidence : null,
           error: finalError,
           ...(answered && { mode: "ask" as const }),
         },
@@ -1901,6 +1905,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
     if (options.manual && !failed) {
       const updated = this.store.updateRun(run.id, {
         stillToShip: null,
+        releaseEvidence: "manual",
         recheckError: null,
         verifiedAt: new Date().toISOString(),
         verifiedByRunId: options.triggerRunId ?? null,
@@ -1945,9 +1950,9 @@ export class Runner extends EventEmitter<RunnerEvents> {
         if (failed) {
           const notOut = await this.releasedCheck(job, run.id, run.baseCommit!);
           if (notOut) return unchanged(notOut);
-          if (options.manual) return await this.settleRelease(job, run, [], `Marked released by owner: its result is on ${baseBranch(job.baseRef)}`, options.triggerRunId);
+          if (options.manual) return await this.settleRelease(job, run, "manual", [], `Marked released by owner: its result is on ${baseBranch(job.baseRef)}`, options.triggerRunId);
           if (!command) {
-            return await this.settleRelease(job, run, [], `Checked again${by}: its result is on ${baseBranch(job.baseRef)} (the job has no verify command). It counts as released`, options.triggerRunId);
+            return await this.settleRelease(job, run, "base", [], `Checked again${by}: its result is on ${baseBranch(job.baseRef)} (the job has no verify command). It counts as released`, options.triggerRunId);
           }
         }
         const trusted = (await this.resolveBase(job, run.id)).commit;
@@ -1958,11 +1963,12 @@ export class Runner extends EventEmitter<RunnerEvents> {
         if (failed) {
           const left = verified.stillToShip;
           const how = left.length > 0 ? `the verify command passes, still to ship: ${left.join("; ")}` : "the verify command passes";
-          return await this.settleRelease(job, run, left, `Checked again${by}: its result is on ${baseBranch(job.baseRef)} and ${how}. It counts as released`, options.triggerRunId);
+          return await this.settleRelease(job, run, "verified", left, `Checked again${by}: its result is on ${baseBranch(job.baseRef)} and ${how}. It counts as released`, options.triggerRunId);
         }
         if (verified.stillToShip.length === 0) {
           const updated = this.store.updateRun(run.id, {
             stillToShip: null,
+            releaseEvidence: "verified",
             recheckedAt: new Date().toISOString(),
             recheckError: null,
             verifiedAt: new Date().toISOString(),
@@ -1978,6 +1984,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
         }
         const updated = this.store.updateRun(run.id, {
           stillToShip: verified.stillToShip.join("\n"),
+          releaseEvidence: "verified",
           recheckedAt: new Date().toISOString(),
           recheckError: null,
         });
@@ -2007,7 +2014,9 @@ export class Runner extends EventEmitter<RunnerEvents> {
    * passed: its error goes, what is still to ship stays, and its kept worktree and released branches
    * are removed the way a release that succeeded removes them.
    */
-  private async settleRelease(job: Job, run: Run, left: string[], note: string, triggerRunId?: number): Promise<ReverifyResult> {
+  private async settleRelease(
+    job: Job, run: Run, releaseEvidence: NonNullable<Run["releaseEvidence"]>, left: string[], note: string, triggerRunId?: number,
+  ): Promise<ReverifyResult> {
     // The check took a while: a run queued on the item meanwhile (a message, Release again) is what
     // counts now. None can have started, but it was asked for with this release as failed.
     const replaced = (): ReverifyResult | null => {
@@ -2055,6 +2064,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       branch,
       commits,
       stillToShip: done ? null : left.join("\n"),
+      releaseEvidence,
       recheckedAt: new Date().toISOString(),
       recheckError: null,
       verifiedAt: done ? new Date().toISOString() : null,

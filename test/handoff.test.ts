@@ -484,6 +484,7 @@ test("management previews and global sessions work before the first job", async 
     const preview = await post("manage-prompt", { scope });
     assert.equal(preview.status, 200);
     assert.equal(preview.json.kind, "manage");
+    assert.equal(preview.json.items, undefined);
     assert.ok(preview.json.prompt.includes(`https://example.test/pi-jobs${page}`));
     for (const command of ["jobs export", "jobs bulk --file PATH [--revision VALUE]", "sessions", "settings", "jobs", "items", "runs"]) {
       assert.ok(preview.json.prompt.includes(`pi-jobs ${command}`));
@@ -904,6 +905,7 @@ test("job handoff generates prompt, opens in repo directory, validates non-Pi ag
   const preview = await app.call("GET", `/api/jobs/${created.json.id}/handoff-prompt`);
   assert.equal(preview.status, 200);
   assert.equal(preview.json.kind, "job");
+  assert.equal(preview.json.items, undefined);
   assert.equal(preview.json.cwd, app.repo);
   assert.equal(preview.json.defaultAgent, "pi", "non-Pi job falls back to Pi for bespoke Pi handoff");
   assert.match(preview.json.prompt, /Nightly Audit/);
@@ -932,6 +934,114 @@ test("job handoff generates prompt, opens in repo directory, validates non-Pi ag
   assert.notEqual(next.json.sessionId, launched.json.sessionId);
   assert.notEqual(next.json.handoffFile, launched.json.handoffFile);
   assert.equal(readFileSync(launched.json.handoffFile, "utf8"), "Custom job handoff prompt\n");
+});
+
+test("handoff previews identify batches and release attempts by item, even after a question", async (t) => {
+  const { store, jobInput, call, tmux } = await startHandoffApp(t);
+  const job = store.createJob(jobInput({ name: "Sync checks", releaseInstructions: "Ship" }), null);
+  const pending = (payload: string | null) => store.createRun(job.id, "watch", "pi", payload, "awaiting_approval");
+  const ordinary = pending(null);
+  const root = pending(JSON.stringify({ title: "Save fails", details: "Full submission" }));
+  store.updateRun(root.id, { status: "succeeded" });
+  const release = store.createRelease(root, "pi", "Ship");
+  store.updateRun(release.id, { status: "failed" });
+  const question = store.createFollowUp(release, "pi", "What shipped?", "ask");
+  store.updateRun(question.id, { status: "succeeded" });
+  const first = pending("Missing panel");
+  const batch = pending(first.payload);
+  store.linkBatch(batch.id, [first, pending("Panel absent")]);
+  store.updateRun(batch.id, { status: "failed" });
+
+  const single = async (id: number) => (await call("GET", `/api/runs/${id}/handoff-prompt`)).json.items;
+  const selection = await call("POST", "/api/items/handoff-prompt", { runIds: [ordinary.id, question.id, batch.id] });
+  assert.equal(selection.status, 200);
+  const expected = [
+    { itemId: ordinary.id, title: job.name, reviewReason: null },
+    { itemId: root.id, title: "Save fails", reviewReason: "release" },
+    { itemId: batch.id, title: "Missing panel", reviewReason: "batch" },
+  ];
+  assert.deepEqual(selection.json.items, expected);
+  assert.deepEqual(await single(root.id), [expected[1]]);
+  assert.deepEqual(await single(batch.id), [expected[2]]);
+  assert.match(selection.json.prompt, /return the item to pi-jobs for final review/);
+  assert.equal(tmux.opened.length, 0);
+
+  store.settleBatch(store.batchFor(batch.id)!, batch, "split");
+  assert.deepEqual(await single(first.id), [{ itemId: first.id, title: "Missing panel", reviewReason: null }]);
+  const repair = store.createFollowUp(release, "pi", "Repair");
+  store.updateRun(repair.id, { status: "failed" });
+  assert.deepEqual(await single(repair.id), [{ itemId: root.id, title: "Save fails", reviewReason: null }]);
+});
+
+test("edited item handoffs require the reviewed run, batch and return state when a revision is supplied", async (t) => {
+  const { store, jobInput, call, tmux } = await startHandoffApp(t);
+  const job = store.createJob(jobInput(), null);
+  const pending = () => store.createRun(job.id, "watch", "pi", null, "awaiting_approval");
+  const item = pending(), other = pending(), batch = pending();
+  const path = `/api/runs/${item.id}/handoff`;
+  const preview = async () => (await call("GET", `${path}-prompt`)).json.revision;
+  const launch = (expectedRevision: unknown) => call("POST", path, { prompt: "Edited", expectedRevision });
+  const revision = await preview();
+  assert.equal(typeof revision, "string");
+  assert.equal((await launch(null)).status, 400);
+  const settings = store.getSettings();
+  const changed = structuredClone(settings);
+  changed.agents.pi!.command = "env MODE=changed pi -p {prompt}";
+  store.saveSettings(changed);
+  assert.notEqual(await preview(), revision);
+  assert.equal((await launch(revision)).status, 409);
+  store.saveSettings(settings);
+  assert.equal(await preview(), revision);
+  assert.equal((await call("POST", "/api/runs/999/handoff", {})).status, 404);
+  assert.equal((await call("POST", "/api/runs/999/handoff", { expectedRevision: revision })).status, 409);
+  assert.equal((await call("POST", `/api/runs/${other.id}/handoff`, { expectedRevision: revision })).status, 409);
+  store.linkBatch(batch.id, [item, other]);
+  const stale = await launch(revision);
+  assert.equal(stale.status, 409);
+  assert.match(stale.json.error, /Close and preview again/);
+  assert.ok(stale.json.fields.expectedRevision);
+  assert.equal(tmux.opened.length, 0);
+  store.settleBatch(store.batchFor(batch.id)!, batch, "split");
+  const opened = await launch(await preview());
+  assert.equal(opened.status, 200);
+  assert.equal(readFileSync(opened.json.handoffFile, "utf8").trim(), "Edited");
+  const held = await preview();
+  store.returnHandoffs([opened.json.id]);
+  assert.equal((await launch(held)).status, 409);
+  assert.equal(tmux.opened.length, 1);
+  store.assertCanStart(item.id);
+});
+
+test("item and mixed launches recheck work and job revisions after async lookups", async (t) => {
+  const { store, jobInput, call, tmux, root, handoffDir } = await startHandoffApp(t);
+  const first = store.createJob(jobInput(), null);
+  const second = store.createJob(jobInput({ repoPath: root }), null);
+  const runIds = [first, second].map(job => store.createRun(job.id, "watch", "pi", null, "awaiting_approval").id);
+  const path = `/api/runs/${runIds[0]}/handoff`;
+  const single = await call("GET", `${path}-prompt`);
+  const mixed = await call("POST", "/api/items/handoff-prompt", { runIds });
+  assert.equal(typeof mixed.json.revision, "string");
+  const payload = { runIds, prompt: "Edited", expectedRevision: mixed.json.revision };
+  const launch = () => call("POST", "/api/items/handoff", payload);
+  tmux.isAvailable = async () => {
+    store.updateRun(runIds[1]!, { headCommit: "changed" });
+    return true;
+  };
+  assert.equal((await launch()).status, 409);
+  assert.equal((await launch()).status, 409, "same run IDs and waiting state, different work");
+  const open = tmux.openWindow.bind(tmux);
+  tmux.openWindow = async options => {
+    store.updateJob(first.id, { ...first, prompt: "New scope" }, null);
+    options.beforeLaunch?.(); // Simulate tmux's final session lookup.
+    return open(options);
+  };
+  const stale = await call("POST", path, { prompt: "Edited", expectedRevision: single.json.revision });
+  assert.equal(stale.status, 409);
+  assert.match(stale.json.error, /Close and preview again/);
+  assert.equal(tmux.opened.length, 0);
+  assert.deepEqual(store.listHandoffs(), []);
+  assert.deepEqual(readdirSync(handoffDir).filter(name => name.endsWith(".md")), []);
+  for (const id of runIds) store.assertCanStart(id);
 });
 
 test("Inbox triage links one session to every item; returns are explicit, per-item and stale safe", async (t) => {
@@ -1018,7 +1128,11 @@ test("Inbox triage links one session to every item; returns are explicit, per-it
   assert.throws(() => app.store.createRelease(b, "pi", "Release"), /with Pi/);
 
   const other = await makeItem("Another repo", makeRepo(path.join(app.root, "other")));
-  const mixed = await app.call("POST", "/api/items/handoff", { runIds: [a.id, other.id], prompt: "Edited mixed briefing" });
+  const mixedIds = [a.id, other.id];
+  const reviewed = await app.call("POST", "/api/items/handoff-prompt", { runIds: mixedIds });
+  const mixed = await app.call("POST", "/api/items/handoff", {
+    runIds: mixedIds, prompt: "Edited mixed briefing", expectedRevision: reviewed.json.revision,
+  });
   assert.equal(mixed.status, 200);
   assert.notEqual(mixed.json.cwd, app.repo);
   assert.equal(mixed.json.cwd, path.join(app.handoffDir, "triage"));

@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.69.0",
+  "version": "0.70.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Add a repository to get a persistent Pi agent in that checkout, or keep a specialist across projects. Message the agent, open its Home topic in Pi, assign jobs as responsibilities, and opt into event wake-ups or a periodic heartbeat. Existing jobs, release gates and specialist settings are preserved."
+    "releaseNotes": "Inbox now includes Main Chat questions, shows who is already working, and distinguishes verified releases from work closed without merging. Return from review without losing your selection or draft, undo individual closes, and see which items need separate review before handing them to Pi."
   },
   "private": true,
   "license": "Apache-2.0",

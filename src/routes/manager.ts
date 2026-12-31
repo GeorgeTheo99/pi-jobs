@@ -3,6 +3,7 @@ import type { Channel } from "../channels.ts";
 import { HttpError, intParam, readJson } from "../http.ts";
 import { MANAGER_PAGE, type JobManager } from "../manager.ts";
 import { resolveWork } from "../work-decisions.ts";
+import { dismissQuestion, questionThread } from "../manager-questions.ts";
 import type { ManagerAnswer } from "../manager-types.ts";
 import { agentError, MAX_INSTRUCTIONS } from "../validate.ts";
 import type { AppContext, Route } from "./context.ts";
@@ -120,8 +121,10 @@ export function managerRoutes(ctx: AppContext, manager: JobManager): Route[] {
     ["GET", /^\/api\/manager\/assignments$/, async () => manager.assignments.list(200)],
     ["POST", /^\/api\/manager\/assignments$/, async req => {
       const body = await readJson(req);
-      const { message, requestId, from, followUpOf } = body;
-      if (Object.keys(body).some(k => !["message", "requestId", "from", "followUpOf"].includes(k)) ||
+      const { message, requestId, from, followUpOf, replyTo } = body;
+      if (Object.keys(body).some(k => !["message", "requestId", "from", "followUpOf", "replyTo"].includes(k)) ||
+          (replyTo !== undefined && (typeof replyTo !== "number" || !Number.isSafeInteger(replyTo) || replyTo <= 0 ||
+            from !== undefined || followUpOf !== undefined)) ||
           typeof message !== "string" || !message.trim() || message.length > MAX_INSTRUCTIONS ||
           typeof requestId !== "string" || !/^[a-zA-Z0-9_-]{8,80}$/.test(requestId) ||
           (followUpOf !== undefined && (typeof followUpOf !== "number" || !Number.isSafeInteger(followUpOf) || followUpOf <= 0))) {
@@ -130,8 +133,17 @@ export function managerRoutes(ctx: AppContext, manager: JobManager): Route[] {
       if (from !== undefined && (!from || typeof from !== "object" || !("key" in from) || typeof from.key !== "string" ||
           !("id" in from) || typeof from.id !== "number" || !Number.isSafeInteger(from.id) || from.id < 1 ||
           Object.keys(from).some(k => k !== "key" && k !== "id"))) throw new HttpError(400, "Select one agent message.");
-      return manager.assignments.submit({ message: message.trim(), requestId, followUpOf,
+      return manager.assignments.submit({ message: message.trim(), requestId, followUpOf, replyTo,
         from: from as { key: string; id: number } | undefined }, ctx.sessions.get(req)!.id);
+    }],
+    ["GET", /^\/api\/manager\/questions\/(\d+)$/, async (_, [id]) => questionThread(ctx.store, Number(id))],
+    ["POST", /^\/api\/manager\/questions\/(\d+)\/dismissed$/, async (req, [id]) => {
+      const body = await readJson(req);
+      if (typeof body.dismissed !== "boolean" || Object.keys(body).length !== 1 || !Number.isSafeInteger(Number(id))) {
+        throw new HttpError(400, "Dismiss or restore one question.");
+      }
+      if (!ctx.store.listTokens().some(t => t.id === ctx.sessions.get(req)!.id)) throw new HttpError(403, "Sign in again.");
+      return dismissQuestion(ctx.store, Number(id), body.dismissed);
     }],
     ["GET", /^\/api\/manager\/attention$/, async () => manager.attention()],
     ["GET", /^\/api\/(?:manager|channels\/([a-z][a-z0-9_-]{0,47}))\/stream$/, async (req, [key]) => {

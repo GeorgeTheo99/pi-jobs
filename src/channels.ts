@@ -57,12 +57,12 @@ export class Channel extends EventEmitter<{ change: []; close: [] }> {
       lastCheck: null, lastReview: null, reviewError: null, live: this.#active?.turn.live ?? null };
   }
   history(before = Number.MAX_SAFE_INTEGER): ManagerHistory {
-    const rows = this.#store.db.prepare(`SELECT id, role, text, at FROM agent_messages
+    const rows = this.#store.db.prepare(`SELECT id, role, text, at, coalesce(source_run,related_run) AS relatedRun FROM agent_messages
       WHERE profile = ? AND id < ? ORDER BY id DESC LIMIT ?`).all(this.#key, before, MESSAGE_PAGE + 1);
     return { messages: rows.slice(0, MESSAGE_PAGE).reverse() as unknown as ManagerMessage[], hasEarlier: rows.length > MESSAGE_PAGE };
   }
   since(cursor: number): ManagerMessage[] {
-    return this.#store.db.prepare(`SELECT id, role, text, at FROM agent_messages
+    return this.#store.db.prepare(`SELECT id, role, text, at, coalesce(source_run,related_run) AS relatedRun FROM agent_messages
       WHERE profile = ? AND id > ? ORDER BY id LIMIT ?`).all(this.#key, cursor, MESSAGE_PAGE) as unknown as ManagerMessage[];
   }
   get waiting() { return !!this.#active?.turn.live.question; }
@@ -261,10 +261,11 @@ export class AgentChannels {
     const names = new Map(this.#ownerProfiles().map(p => [p.key, p.name]));
     if (!names.size) return { messages: [], hasEarlier: false };
     // IDs are per channel. Walk the global rowid backwards instead of sorting every profile's history.
-    const rows = this.#options.store.db.prepare(`SELECT rowid AS cursor, profile AS key, id, at, text, role, owner_read
+    const rows = this.#options.store.db.prepare(`SELECT rowid AS cursor, profile AS key, id, at, text, role, owner_read, coalesce(source_run,related_run) AS linked
       FROM agent_messages NOT INDEXED WHERE rowid < ? AND ${INCOMING} AND profile IN (SELECT value FROM json_each(?))
       ORDER BY rowid DESC LIMIT ?`).all(before, JSON.stringify([...names.keys()]), limit + 1);
     const messages = rows.slice(0, limit).map(row => ({ key: String(row.key), name: names.get(String(row.key))!,
+      ...(row.linked && { relatedRun: Number(row.linked) }),
       id: Number(row.id), at: Number(row.at), text: String(row.text), role: row.role as AgentMail["role"], read: !!row.owner_read }));
     const hasEarlier = rows.length > limit;
     return { messages, hasEarlier, ...(hasEarlier && { nextBefore: Number(rows[limit - 1]!.cursor) }) };

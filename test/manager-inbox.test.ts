@@ -295,6 +295,21 @@ test("tracks full item lifecycle: proposal, approval->running resolution, review
   assert.match(step7.brief, new RegExp(`- item #${root.itemId}.*was partial -> released \\(run #${release.id}\\)`));
 });
 
+test("a partial release held by Pi never cancels an unrelated chat decision", t => {
+  const { store, createJob, root } = scratchFixture(t);
+  const job = createJob();
+  const run = store.createRun(job.id, "watch", "pi", "Uploads", "queued", "change");
+  store.updateRun(run.id, { status: "succeeded" });
+  const release = store.createRelease(run, "pi", "Ship");
+  store.updateRun(release.id, { status: "succeeded", stillToShip: "Mac package" });
+  store.createHandoff({ jobId: job.id, itemId: run.itemId, runId: release.id, kind: "item", agent: "pi", cwd: root,
+    handoffFile: path.join(root, "review.md"), branch: null, worktree: null, sessionId: "example", tmuxSession: "0",
+    tmuxTarget: "0:1", tmuxWindowId: "@1", tmuxWindowName: "Review", note: null, requestedBy: "owner" });
+  const { brief } = managerInbox(store, null, undefined, undefined, [], 1);
+  assert.match(brief, /1 pending release/);
+  assert.match(brief, /Inbox total: 1 for you/);
+});
+
 test("tracks Pi session handoffs, handoff progress reports, returns to pi-jobs, and Pi resolution", (t) => {
   const { root, store, createJob } = scratchFixture(t);
   const job = createJob({ name: "Search indexer" });

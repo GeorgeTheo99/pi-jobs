@@ -27,6 +27,8 @@ export type AgentActor = {
   background?: true;
   /** Server-assigned correlation for a worker's own notifications, never client input. */
   runId?: number;
+  /** Single event behind this check-in; not a worker's report receipt. */
+  relatedRun?: number;
 };
 
 export function epoch(store: Store, key: string): number {
@@ -142,11 +144,11 @@ export function readPeerMessage(store: Store, actor: AgentActor, id: number) {
 }
 
 /** One sequence per agent: older clients and the stream merger both rely on contiguous message IDs. */
-export function appendChannel(store: Store, profile: string, role: string, text: string, at: number, runId?: number): number {
+export function appendChannel(store: Store, profile: string, role: string, text: string, at: number, runId?: number, relatedRun?: number): number {
   const scope = role === "notification" ? mailboxScope(store, profile) : null;
-  const row = store.db.prepare(`INSERT INTO agent_messages(profile, id, role, text, at, scope, source_run)
-    SELECT ?, coalesce(max(id), 0) + 1, ?, ?, ?, ?, ? FROM agent_messages WHERE profile = ? RETURNING id`)
-    .get(profile, role, text, at, scope, runId ?? null, profile)!;
+  const row = store.db.prepare(`INSERT INTO agent_messages(profile, id, role, text, at, scope, source_run, related_run)
+    SELECT ?, coalesce(max(id), 0) + 1, ?, ?, ?, ?, ?, ? FROM agent_messages WHERE profile = ? RETURNING id`)
+    .get(profile, role, text, at, scope, runId ?? null, relatedRun ?? null, profile)!;
   return Number(row.id);
 }
 
@@ -157,7 +159,7 @@ export function deliver(store: Store, actor: AgentActor, to: unknown, message: u
   const { config, rights } = authorized(store, actor);
   if (to === OWNER) {
     if (actor.profile === MANAGER || !ownerChannel(rights.messages)) throw new HttpError(403, "Messages with the owner are off.");
-    const id = appendChannel(store, actor.profile, "notification", message.trim(), Date.now(), actor.runId);
+    const id = appendChannel(store, actor.profile, "notification", message.trim(), Date.now(), actor.runId, actor.relatedRun);
     return { to, id };
   }
   if (!peers(config, actor.profile).some(p => p.key === to)) {

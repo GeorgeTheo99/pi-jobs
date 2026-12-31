@@ -51,19 +51,17 @@ const item = (id: number, state: ItemState, overrides: Partial<Run> = {}): Item 
   });
 
 const job = { id: 1, name: "Site sync", enabled: true, repoPath: "/repo" } as Job;
-const selection = (overrides: Partial<Selection> = {}): Selection => ({ selected: new Set(), pointed: new Set(), select: () => {}, ...overrides });
+const selection = (overrides: Partial<Selection> = {}): Selection => ({ selected: new Set(), pointed: new Set(), select: () => {}, close: vi.fn(), busy: false, ...overrides });
 
 test("a job that keeps failing is one card: what most failures say, a tick for all of them, and Close all", async () => {
   const items = [item(2, "failed"), item(4, "failed", { error: "It timed out", status: "timed_out", payload: "Original report" }), item(6, "failed")];
   const select = vi.fn();
   const onClose = vi.fn(() => Promise.resolve());
-  render(
-    <MemoryRouter>
-      <ul>
-        <FailingCard group={{ kind: "failing", jobId: 1, items }} job={job} selection={selection({ selected: new Set([4]), select })} onClose={onClose} />
-      </ul>
-    </MemoryRouter>,
-  );
+  const view = (ids: number[]) => <MemoryRouter><ul>
+    <FailingCard group={{ kind: "failing", jobId: 1, items }} job={job}
+      selection={selection({ selected: new Set(ids), select, close: onClose })} />
+  </ul></MemoryRouter>;
+  const { rerender } = render(view([4]));
   expect(screen.getByText("Failed 3 times")).toBeTruthy();
   expect(screen.getByText("The command exited with code 1")).toBeTruthy();
   expect(screen.getByText("· 2 of them")).toBeTruthy();
@@ -82,6 +80,8 @@ test("a job that keeps failing is one card: what most failures say, a tick for a
   expect(screen.getByText("Original report")).toBeTruthy();
   expect(select).toHaveBeenCalledTimes(1);
 
+  expect(screen.queryByRole("button", { name: "Close all 3" })).toBeNull();
+  rerender(view([]));
   fireEvent.click(screen.getByRole("button", { name: "Close all 3" }));
   expect(onClose).toHaveBeenCalledWith(items);
   expect(await screen.findByRole("button", { name: "Close all 3" })).toBeTruthy();

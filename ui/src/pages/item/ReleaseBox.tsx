@@ -1,6 +1,8 @@
 import { AlertTriangle, Rocket, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Link } from "react-router-dom";
 import { Disclosure, ErrorNote } from "@/components/ui";
+import { RelatedWork } from "@/components/RelatedWork";
 import { agentLabel, api, isReleaseMode, type Job, type ReleasePreview } from "@/lib/api";
 import type { Item } from "@/lib/items";
 
@@ -84,6 +86,7 @@ export function ReleaseBox({
   return (
     <section id="release" tabIndex={-1} aria-label="Release" className="grid scroll-mt-6 gap-2">
       <ErrorNote error={error} />
+      <RelatedWork item={item} />
       <div className="grid gap-3 rounded-[12px] border border-steel/45 bg-inkwell/45 px-4 py-3.5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           {preview && check && base ? (
@@ -123,9 +126,9 @@ export function ReleaseBox({
           )}
           <div className="flex flex-wrap items-center gap-2">
             {item.withChanges && (
-              <a href="#changes" onClick={onReviewDiff} className="btn btn-ghost btn-sm">
+              <Link to="#changes" replace onClick={onReviewDiff} className="btn btn-ghost btn-sm">
                 Review diff
-              </a>
+              </Link>
             )}
             <button
               type="button"
@@ -153,7 +156,9 @@ export function ReleaseBox({
           confirmLabel="Release"
           onCancel={() => setConfirming(false)}
           onConfirm={async () => {
-            await api.release(item.latest.id, preview.head);
+            await api.release(item.latest.id, preview.head, {
+              expectedUpdatedAt: job.updatedAt, expectedReleaseAgent: preview.agent ?? job.effectiveAgent,
+            });
             setConfirming(false);
             onReleased();
           }}

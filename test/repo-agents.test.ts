@@ -179,6 +179,7 @@ test("a webhook runs as the repository agent once in an isolated worktree, then 
   assert.equal(turns()[0]!.cwd, agent.repoPath);
   assert.match(turns()[0]!.prompt, /"checks":"passed"/);
   assert.equal(manager.channels.get(agent.key).history().messages.length, 1, "the worker already notified the owner");
+  assert.equal(manager.channels.mail().messages[0]?.relatedRun, finished.id);
   assert.equal(store.listRuns({ jobId: job.id }).length, 1);
   assert.equal(readFileSync(record, "utf8").trim().split("\n").length, 1);
   assert.match(readFileSync(record, "utf8"), /worktrees/);
@@ -264,6 +265,23 @@ test("specialist heartbeats work with no jobs, persist across restart and can be
   advance(120);
   await tick();
   assert.equal(turns().length, 1);
+});
+
+test("only a single run event anchors a check-in to current work, without claiming worker delivery or marking read", async t => {
+  const { env, manager, store, post, tick } = await active(t);
+  env.FIXTURE_CHECKIN_REPLY = "OWNER: Please check the new report.";
+  const first = post();
+  await tick();
+  const mail = manager.channels.mail().messages[0]!;
+  assert.equal(mail.relatedRun, first.id);
+  assert.equal(mail.read, false);
+  const row = store.db.prepare("SELECT source_run FROM agent_messages WHERE profile=? AND id=?").get(mail.key, mail.id);
+  assert.equal(row?.source_run, null, "not a worker receipt");
+  assert.equal(manager.channels.get(mail.key).history().messages.at(-1)?.relatedRun, first.id);
+  post();
+  post();
+  await tick();
+  assert.equal(manager.channels.mail().messages[0]?.relatedRun, undefined, "ambiguous check-in");
 });
 
 test("unassigned jobs in the same checkout send only status alerts, never mandates, private input or command events", async t => {

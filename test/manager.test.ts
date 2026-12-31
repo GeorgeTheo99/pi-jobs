@@ -186,6 +186,8 @@ test("an investigating agent's open choice reaches the owner without starting th
   const question = manager.history().messages.find(m => m.suggestions?.planId === proposal.id)!;
   assert.match(question.text, /^\*\*Keep a local copy\?\*\*\s+I recommend it for offline access\./);
   assert.deepEqual(question.suggestions?.choices, choices);
+  assert.equal(manager.attention().plans[proposal.id]?.title, "Keep a local copy?");
+  assert.equal(manager.attention().questions.length, 0, "the plan belongs on the item, not a duplicate reminder");
   assert.equal(store.getRun(work.id)?.status, "awaiting_approval");
 });
 
@@ -373,6 +375,113 @@ async function serverFixture(t: TestContext) {
   return { ...ctx, base, request, token, chats };
 }
 
+test("upgrade recovers recent unanswered questions once, not quoted text, superseded choices or release cards", async t => {
+  const { store, options, calls } = fixture(t);
+  store.db.exec("DELETE FROM settings WHERE key='managerQuestions:v1'");
+  const add = store.db.prepare("INSERT INTO manager_messages(role,text,at) VALUES (?,?,1)");
+  add.run("assistant", "May I do the older task?");
+  add.run("user", "No.");
+  add.run("assistant", "Which intermediate step should I take?");
+  add.run("assistant", "**Should I enable manual releases for three projects?** I recommend yes.");
+  add.run("review", "The test printed 'Should I restart?'");
+  add.run("review", "```md\nShould I restart?\n```");
+  add.run("review", "**Should we release the [changes for Photos](/runs/8) or hold them?**");
+  add.run("review", "How should we proceed? [View plan](/runs/10)");
+  add.run("review", "Should I check [the receipts](/runs/7) against billing? I recommend that first.");
+  const after = new JobManager(options);
+  try {
+    const { questions } = after.attention();
+    assert.deepEqual(questions.map(q => q.title), ["Should I check the receipts against billing?", "Should I enable manual releases for three projects?"]);
+    assert.equal(calls().length, 0);
+    store.db.prepare("UPDATE manager_questions SET dismissed=1 WHERE message_id=?").run(questions[0]!.messageId);
+    add.run("review", "Would you like me to check again?");
+    const reopened = new JobManager(options);
+    try { assert.deepEqual(reopened.attention().questions, questions.slice(1)); } finally { await reopened.shutdown(); }
+  } finally { await after.shutdown(); }
+});
+
+test("a finished prose question stays visible across unrelated turns and restart; replying is scoped, not a decision", async t => {
+  const { manager, request, store, options } = await serverFixture(t);
+  const send = (message: string, requestId: string, extra = {}) => request("/assignments", { message, requestId, ...extra });
+  await send("[owner-choice]", "readiness");
+  await until(manager);
+  const { questions, decisions, waiting } = manager.attention();
+  assert.deepEqual(decisions, []);
+  assert.equal(waiting, true);
+  assert.equal(questions[0]?.title, "Should I enable manual releases for the site?");
+  assert.match(questions[0]!.detail, /^I recommend yes/);
+  assert.equal(questions[0]?.assignmentId, 1);
+  const replyTo = questions[0]!.messageId;
+  await send("[intermediate-question]", "unrelated");
+  await until(manager);
+  assert.deepEqual(manager.attention().questions, questions);
+  const restarted = new JobManager(options);
+  try { assert.deepEqual(restarted.attention().questions, questions); } finally { await restarted.shutdown(); }
+  const dismiss = (dismissed: boolean) => request(`/questions/${replyTo}/dismissed`, { dismissed });
+  assert.equal((await dismiss(true)).status, 200);
+  assert.equal(manager.attention().waiting, false);
+  assert.equal((await send("No", "stale-reply", { replyTo })).status, 409);
+  assert.equal((await dismiss(false)).status, 200);
+  assert.equal((await send("No", "mixed-target", { replyTo, followUpOf: 2 })).status, 400);
+  const reply = () => send("Not now [owner-response]", "real-reply", { replyTo });
+  assert.equal((await reply()).status, 200);
+  await until(manager);
+  assert.equal((await reply()).status, 200, "retry is idempotent");
+  assert.equal((await send("No", "later-reply", { replyTo })).status, 409);
+  assert.equal((await dismiss(true)).status, 409);
+  assert.deepEqual(manager.attention().questions, []);
+  assert.equal(manager.assignment(3).messages.at(-1)?.text, "Understood the particular question.");
+  assert.equal(manager.assignments.list().length, 3);
+  assert.equal(store.listRuns().length, 0);
+});
+
+test("an unsent answer returns to the Inbox; an interrupted answer links to its receipt and cannot be replayed", async t => {
+  const { manager, request, calls } = await serverFixture(t);
+  await request("/assignments", { message: "[owner-choice]", requestId: "open-choice" });
+  await until(manager);
+  const replyTo = manager.attention().questions[0]!.messageId;
+  const path = `/questions/${replyTo}`;
+  const reply = (message: string, requestId: string) => request("/assignments", { message, requestId, replyTo });
+  const pump = manager.assignments.pump.bind(manager.assignments);
+  manager.assignments.pump = () => {};
+  const queued = await reply("Not now", "before-start");
+  assert.equal(queued.status, 200);
+  assert.equal(manager.attention().questions.length, 0);
+  assert.equal(manager.assignments.cancel("queued:2"), true);
+  assert.equal(manager.attention().questions[0]?.messageId, replyTo);
+  assert.equal(calls().length, 1);
+  manager.assignments.pump = pump;
+  await reply("[exit]", "after-start");
+  await until(manager);
+  assert.match(manager.attention().questions[0]!.detail, /Check what ran/);
+  const state = await (await request(path)).json() as { response: { id: number; status: string } };
+  assert.deepEqual(state.response, { id: 3, status: "failed" });
+  assert.equal((await reply("Try it", "no-replay")).status, 409);
+  manager.assignments.pump = () => {};
+  await request("/assignments", { message: "Check what happened", requestId: "check-first", followUpOf: 3 });
+  assert.equal(manager.assignments.cancel("queued:4"), true);
+  assert.deepEqual(await (await request(path)).json(), state, "an unsent follow-up preserves the original failed attempt");
+  assert.equal((await reply("Try it", "still-no-replay")).status, 409);
+  assert.equal(calls().length, 2);
+  assert.equal((await request(path + "/dismissed", { dismissed: true })).status, 200);
+  assert.equal(manager.attention().questions.length, 0);
+  assert.equal((await request("/questions/1")).status, 404, "arbitrary messages are not questions");
+});
+
+test("reviews can ask for direction; an assignment follow-up clears only the originating question", async t => {
+  const { manager, request, options } = await serverFixture(t);
+  options.env.FIXTURE_REVIEW = "Should we change the default? I recommend waiting.";
+  manager.setHeartbeat(true);
+  await until(manager, () => manager.history().messages.length > 0);
+  await until(manager);
+  await request("/assignments", { message: "[owner-choice]", requestId: "another-choice" });
+  await until(manager);
+  assert.equal(manager.attention().questions.length, 2);
+  await request("/assignments", { message: "Leave this as-is.", requestId: "follow-this", followUpOf: 1 });
+  await until(manager);
+  assert.deepEqual(manager.attention().questions.map(q => q.title), ["Should we change the default?"]);
+});
+
 test("Main Chat links actual native dispatch receipts, not model prose or unrelated jobs", async t => {
   const { manager, request, store, jobInput, runner } = await serverFixture(t);
   const job = store.createJob(jobInput(), null);
@@ -389,6 +498,10 @@ test("Main Chat links actual native dispatch receipts, not model prose or unrela
   assert.equal(manager.assignment(1).assignment.latestRun?.status, "succeeded");
   assert.equal(manager.assignment(1).messages.at(-1)?.role, "review");
   assert.match(manager.assignment(1).messages.at(-1)!.text, /runs\/1/);
+  store.db.exec("UPDATE manager_assignments SET status='running' WHERE id=1");
+  assert.equal(manager.attention().handling.length, 1, "a coordinator can still be working after all dispatched jobs finish");
+  store.updateRun(run.id, { status: "running" });
+  assert.equal(manager.attention().handling.length, 0, "the active run already has a row");
 });
 
 test("quiet work warns once, never replays and rearms on real progress", async t => {

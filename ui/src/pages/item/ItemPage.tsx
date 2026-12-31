@@ -1,5 +1,5 @@
 import { AlertTriangle, CheckCircle2, MessagesSquare, RefreshCw, Square, Target, Terminal } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { Changes } from "@/components/Changes";
 import { FlowLink } from "@/components/flow/FlowLink";
@@ -12,7 +12,7 @@ import { useSideChat } from "@/lib/useSideChat";
 import { CopyButton, ErrorNote, Skeleton, StatusPill } from "@/components/ui";
 import { agentLabel, api, isActive, type ChangedFile, type Job, type ReleasePreview, type Run } from "@/lib/api";
 import { dateTime, relativeTime, repoName, runDelaySummary, summarizePayload } from "@/lib/format";
-import { isPendingRelease, itemFields, itemTitle, latestProposal, toItem, type Item } from "@/lib/items";
+import { approvalGuard, closeLabel, isPendingRelease, itemFields, itemTitle, latestProposal, toItem, type Item } from "@/lib/items";
 import { outcomeView } from "@/lib/outcomeProposal";
 import { splitReply } from "@/lib/report";
 import { useNow, usePoll, useRefreshOnChange } from "@/lib/usePoll";
@@ -28,7 +28,7 @@ type ReviewTab = "report" | "changes" | "log";
 function tabFromHash(hash: string): ReviewTab | null {
   if (hash === "#changes" || hash === "#checks") return "changes";
   if (hash === "#log") return "log";
-  if (hash === "#report" || hash === "#latest" || hash === "#submission") return "report";
+  if (hash === "#report" || hash === "#latest" || hash === "#submission" || hash === "#decision") return "report";
   return null;
 }
 
@@ -59,7 +59,11 @@ function RunPage({ runId }: { runId: number }) {
     tab: tabFromHash(hash) ?? "report",
   }));
   const tab: ReviewTab = tabState.hash === hash ? tabState.tab : (tabFromHash(hash) ?? tabState.tab);
-  const selectTab = useCallback((next: ReviewTab) => setTabState({ hash, tab: next }), [hash]);
+  const handledHash = useRef("");
+  const selectTab = useCallback((next: ReviewTab) => {
+    handledHash.current = hash; // Manual navigation supersedes a pending jump.
+    setTabState({ hash, tab: next });
+  }, [hash]);
 
   const now = useNow(30_000);
   const poll = usePoll(
@@ -79,7 +83,6 @@ function RunPage({ runId }: { runId: number }) {
   const [releasePreview, setReleasePreview] = useState<ReleasePreview | null>(null);
   const [focusFile, setFocusFile] = useState<{ path: string; seq: number } | null>(null);
   const jobId = run?.jobId;
-  const loaded = !!run;
 
   const handleFilesLoaded = useCallback((files: ChangedFile[]) => setChangedFiles(files), []);
   const handlePreviewLoaded = useCallback((preview: ReleasePreview | null) => setReleasePreview(preview), []);
@@ -114,17 +117,22 @@ function RunPage({ runId }: { runId: number }) {
     };
   }, [changedFiles, repoPath, selectTab]);
 
-  useEffect(() => {
-    if (!loaded || !hash) return;
-    window.requestAnimationFrame(() => {
-      const target = document.getElementById(hash.slice(1));
-      if (target?.id === "submission" && target instanceof HTMLDetailsElement) {
-        target.open = true;
-      }
-      target?.focus({ preventScroll: true });
-      target?.scrollIntoView?.({ block: "start" });
+  // Check each commit until the section mounts (e.g. #release needs the job).
+  // Only consume the jump once its frame runs, not on a cancelled StrictMode setup.
+  useLayoutEffect(() => {
+    if (handledHash.current === hash) return;
+    handledHash.current = "";
+    if (!run || !hash) return;
+    const target = document.getElementById(hash.slice(1));
+    if (!target || target.closest("[hidden]")) return;
+    if (target.id === "submission" && target instanceof HTMLDetailsElement) target.open = true;
+    const frame = window.requestAnimationFrame(() => {
+      handledHash.current = hash;
+      target.focus({ preventScroll: true });
+      target.scrollIntoView?.({ block: "start" });
     });
-  }, [loaded, hash, runId]);
+    return () => window.cancelAnimationFrame(frame);
+  });
 
   useEffect(() => {
     if (jobId === undefined) return;
@@ -260,7 +268,7 @@ function RunPage({ runId }: { runId: number }) {
                 className="btn btn-ghost"
                 onClick={() => void act(() => api.markClosed(item.latestWork.id, item.latestWork.closedAt === null))}
               >
-                {item.latestWork.closedAt === null ? "Close item" : "Reopen item"}
+                {item.latestWork.closedAt !== null ? "Reopen item" : item.withChanges ? closeLabel(item) : "Close item"}
               </button>
             )}
           </>
@@ -471,10 +479,10 @@ function RunPage({ runId }: { runId: number }) {
       )}
 
       {item.state === "released" && item.latestWork.verifiedAt && (
-        <section aria-label="Release verified" className="flex flex-wrap items-center gap-2 rounded-[10px] border border-green/35 bg-green/10 px-3.5 py-2.5 text-[13px] text-green">
+        <section aria-label="Release status" className="flex flex-wrap items-center gap-2 rounded-[10px] border border-steel/50 bg-inkwell px-3.5 py-2.5 text-[13px]">
           <CheckCircle2 aria-hidden className="size-4 shrink-0" />
           <span>
-            Verified {relativeTime(item.latestWork.verifiedAt, now)}
+            {item.latestWork.releaseEvidence === "verified" ? "Verified" : item.latestWork.releaseEvidence === "base" ? "On the base branch" : "Marked released"} {relativeTime(item.latestWork.verifiedAt, now)}
             {item.latestWork.verifiedByRunId !== null && item.latestWork.verifiedByRunId !== undefined && (
               <>
                 {" "}
@@ -507,7 +515,7 @@ function RunPage({ runId }: { runId: number }) {
       )}
 
       {batch && (
-        <section aria-label="Batch membership" className="grid gap-2 text-[13px]">
+        <section id="batch" tabIndex={-1} aria-label="Batch membership" className="grid scroll-mt-6 gap-2 text-[13px]">
           <p>
             <Link className="font-semibold text-amber hover:underline" to={`/runs/${batch.id}`}>Batch #{batch.id}</Link>
             {` (${batch.outcome}) · Items: `}
@@ -680,7 +688,11 @@ function RunPage({ runId }: { runId: number }) {
             key={`release-${item.latest.id}`}
             item={item}
             job={job}
-            onReviewDiff={() => selectTab("changes")}
+            onReviewDiff={() => {
+              selectTab("changes");
+              // Revisit the diff even after switching tabs manually on the same URL.
+              handledHash.current = "";
+            }}
             onReleased={() => void poll.refresh()}
             onPreviewLoaded={handlePreviewLoaded}
           />
@@ -698,7 +710,7 @@ function RunPage({ runId }: { runId: number }) {
             stale={!!poll.error}
             secondarySend={showRelease}
             onStarted={poll.refresh}
-            onDismiss={waiting ? () => void act(() => api.cancelRun(waiting.id)) : undefined}
+            onDismiss={waiting ? () => void act(() => api.dismissRun(waiting.id, approvalGuard(item, job ?? undefined))) : undefined}
           />
         </div>
       )}

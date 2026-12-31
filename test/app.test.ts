@@ -46,6 +46,23 @@ test("the Inbox keeps old partial releases outside the recent window, not as own
   assert.deepEqual(app.store.pendingReleases(), []);
 });
 
+test("old failures and unanswered decisions survive the history limit and respect job filters", async t => {
+  const { store, jobInput, call } = await startApp(t);
+  const job = store.createJob(jobInput(), null);
+  const other = store.createJob(jobInput({ name: "Other" }), null);
+  const failure = store.createRun(job.id, "watch", "pi", "Persistent failure");
+  const decision = store.createRun(other.id, "manual", "pi", "Owner question");
+  store.updateRun(failure.id, { status: "failed" });
+  store.updateRun(decision.id, { status: "succeeded", summary: "Verdict: needs your decision" });
+  for (let i = 0; i < 501; i++) {
+    const command = store.createRun(job.id, "manual", "pi", null, "queued", "command");
+    store.updateRun(command.id, { status: "succeeded" });
+  }
+  const ids = async (query: string) => (await call("GET", "/api/items?waiting=1" + query)).json.map((item: { id: number }) => item.id);
+  assert.deepEqual(await ids(""), [decision.id, failure.id]);
+  assert.deepEqual(await ids(`&jobId=${job.id}`), [failure.id]);
+});
+
 test("confirmation changes to the job, launcher or any selected item invalidate the start", async t => {
   const { store, jobInput, call } = await startApp(t);
   const job = store.createJob(jobInput({ approveRuns: true }), null);
@@ -63,9 +80,41 @@ test("confirmation changes to the job, launcher or any selected item invalidate 
   const change = store.createProposal(two, "pi");
   store.updateRun(change.id, { status: "succeeded", summary: "The proposal changed" });
   assert.equal((await post("items/batch", { runIds, expectedRevisions })).status, 409);
+  assert.equal((await post(`runs/${two.id}/approve`, { expectedRevision: expectedRevisions[1] })).status, 409);
+  assert.equal((await post(`runs/${two.id}/cancel`, { expectedRevision: expectedRevisions[1], expectedStatus: "awaiting_approval" })).status, 409);
+  const listed = (await call("GET", "/api/items?waiting=1")).json.find((item: { id: number }) => item.id === two.itemId);
+  assert.equal(listed.reviewRevision, (await call("GET", `/api/runs/${two.id}/item`)).json.thread.revision);
   assert.equal(store.listRuns().length, 3);
   assert.equal(store.batchFor(one.id), null);
   assert.equal(store.getRun(one.id)?.status, "awaiting_approval");
+});
+
+test("an override toggled to the same stored name is still a different execution choice", async t => {
+  const { store, jobInput, runner, call } = await startApp(t);
+  const job = store.createJob(jobInput({ agent: "claude", approveRuns: true }), null);
+  const run = store.createRun(job.id, "watch", "pi", "A", "awaiting_approval");
+  const get = async () => (await call("GET", "/api/items?waiting=1")).json[0].reviewRevision;
+  const revision = await get();
+  assert.equal(runner.setWaitingAgent(run.id, "pi")?.agentOverride, true);
+  assert.notEqual(await get(), revision);
+  const stale = { expectedRevision: revision, expectedRunAgent: "pi", expectedEffectiveAgent: "claude", expectedUpdatedAt: job.updatedAt };
+  assert.equal((await call("POST", `/api/runs/${run.id}/approve`, stale)).status, 409);
+  assert.equal(store.getRun(run.id)?.status, "awaiting_approval");
+});
+
+test("dismissing an old Inbox approval never stops a now queued or running job", async t => {
+  const { store, call, jobInput } = await startApp(t);
+  const job = store.createJob(jobInput({ approveRuns: true }), null);
+  const run = store.createRun(job.id, "watch", "pi", "Request", "awaiting_approval");
+  const dismiss = () => call("POST", `/api/runs/${run.id}/cancel`, { expectedStatus: "awaiting_approval" });
+  for (const status of ["queued", "running"] as const) {
+    store.updateRun(run.id, { status });
+    assert.equal((await dismiss()).status, 409);
+    assert.equal(store.getRun(run.id)?.status, status);
+  }
+  store.updateRun(run.id, { status: "awaiting_approval" });
+  assert.equal((await dismiss()).status, 200);
+  assert.equal(store.getRun(run.id)?.status, "canceled");
 });
 
 test("only a direct reply to the current proposal may proceed; later changes stay on the item", async (t) => {
@@ -110,7 +159,10 @@ test("only a direct reply to the current proposal may proceed; later changes sta
   const current = await thread();
   assert.equal(current.action, "proceed");
   app.useFakeAgent("edit");
-  const change = await post(current.revision, "proceed");
+  assert.equal((await post(current.revision, "proceed")).status, 409, "the launcher changed under the reviewed plan");
+  const reviewed = await thread();
+  assert.equal(reviewed.action, "proceed");
+  const change = await post(reviewed.revision, "proceed");
   assert.equal(change.json.mode, "change");
   assert.equal(change.json.itemId, root.id);
   assert.equal(change.json.followUpOf, ask.json.id);
@@ -119,7 +171,7 @@ test("only a direct reply to the current proposal may proceed; later changes sta
   const instructions = git(app.repo, "show", `${done.branch}:agent-output.txt`);
   assert.match(instructions, /Preserve local links and check offline/);
   assert.match(instructions, /The report says proceed/);
-  assert.equal((await post(current.revision, "proceed")).status, 409);
+  assert.equal((await post(reviewed.revision, "proceed")).status, 409);
   assert.deepEqual(app.store.listChats(), []);
 });
 

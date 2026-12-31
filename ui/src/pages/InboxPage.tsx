@@ -1,6 +1,6 @@
 import { AlertTriangle, Check, ChevronDown, Inbox, Layers, MessagesSquare, Moon, Play, RefreshCw, Target, Terminal, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Link, useNavigate, useOutletContext } from "react-router-dom";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Link, useLocation, useNavigate, useOutletContext } from "react-router-dom";
 import { Findings } from "@/components/Findings";
 import type { InboxContext } from "@/components/Layout";
 import { AgentSelect } from "@/components/AgentSelect";
@@ -11,18 +11,19 @@ import { ItemList, type Selection } from "@/components/Items";
 import { outcomeView } from "@/lib/outcomeProposal";
 import { OpenInPi } from "@/components/OpenInPi";
 import { ErrorNote, PageHeader, Skeleton } from "@/components/ui";
-import { agentLabel, api, isReleaseMode, type AgentId, type ChatIntent, type Finding } from "@/lib/api";
+import { agentLabel, api, isReleaseMode, type AgentId, type ChatIntent, type Finding, type Job } from "@/lib/api";
 import { setCachedChat } from "@/lib/chatState";
 import { relativeTime, repoName } from "@/lib/format";
 import { foldPastFailures, itemsOfRuns, sortWaiting, suggestedQuestions, withPi } from "@/lib/inbox";
-import { WAITING_STATES, canClose, isPendingRelease, itemRun, type Item, type ItemState } from "@/lib/items";
+import { WAITING_STATES, approvalGuard, canClose, closeBlocker, isPendingRelease, itemRun, itemTitle, type Item, type ItemState } from "@/lib/items";
 import { inboxPages } from "@/lib/navigation";
+import { selectionKey } from "@/lib/inboxVisit";
 import { useInboxChat } from "@/lib/useInboxChat";
 import { useItemRows } from "@/lib/useItems";
 import { useNow, usePoll } from "@/lib/usePoll";
 
 const RECENT_LIMIT = 20;
-/** How long Undo is offered after a bulk close: later, the items may have moved on. */
+/** How long Undo is offered after closing: later, the items may have moved on. */
 const UNDO_MS = 30_000;
 
 const normalizeRepoPath = (repoPath: string) => repoPath.trim().replace(/\/+$/, "");
@@ -34,7 +35,10 @@ const normalizeBaseBranch = (baseRef: string | undefined) =>
 
 export function InboxPage() {
   const navigate = useNavigate();
+  const { hash, key } = useLocation();
   const findings = useOutletContext<InboxContext>();
+  const { visit } = findings;
+  const [saved] = useState(visit.draft);
   const { items, jobs, jobList, error, refresh } = useItemRows(findings.work!);
   const actionable = findings.data ?? [];
   const [investigation, setInvestigation] = useState<{ finding: Finding; chatId: number | null } | null>(null);
@@ -44,20 +48,24 @@ export function InboxPage() {
   const [checkError, setCheckError] = useState<Error | null>(null);
   const [showAll, setShowAll] = useState(false);
   const [bulkError, setBulkError] = useState<Error | null>(null);
-  const [ticked, setTicked] = useState<ReadonlySet<number>>(new Set());
+  const [ticked, setTicked] = useState<ReadonlyMap<number, string>>(saved?.ticked ?? new Map());
   const [closing, setClosing] = useState(false);
   const [bulkActing, setBulkActing] = useState<"approve" | "dismiss" | "combine" | null>(null);
   const [triageTarget, setTriageTarget] = useState<HandoffTarget | null>(null);
-  const [selectedAgent, setSelectedAgent] = useState<AgentId | null>(null);
-  const [expanded, setExpanded] = useState(false);
-  const [grantRepos, setGrantRepos] = useState(true);
-  const [commandText, setCommandText] = useState("");
+  const [selectedAgent, setSelectedAgent] = useState<AgentId | null>(saved?.selectedAgent ?? null);
+  const [expanded, setExpanded] = useState(saved?.expanded ?? false);
+  const [grantRepos, setGrantRepos] = useState(saved?.grantRepos ?? true);
+  const [commandText, setCommandText] = useState(saved?.commandText ?? "");
   const [startingIntent, setStartingIntent] = useState<ChatIntent | null>(null);
   const startingChat = startingIntent !== null;
   const commandInputRef = useRef<HTMLInputElement>(null);
   const actionsToggle = useRef<HTMLButtonElement>(null);
   // The runs last closed here, so one click reopens them.
-  const [closedRuns, setClosedRuns] = useState<number[] | null>(null);
+  const [undo, setUndo] = useState(() => saved?.undo && saved.undo.until > Date.now() ? saved.undo : null);
+  const closedRuns = undo?.runs;
+  useLayoutEffect(() => {
+    visit.saveDraft({ ticked, commandText, selectedAgent, expanded, grantRepos, undo });
+  }, [visit, ticked, commandText, selectedAgent, expanded, grantRepos, undo]);
   const [batchResult, setBatchResult] = useState<{ count: number; runId: number } | null>(null);
   // The runs the chat card under the pointer names.
   const [pointedRuns, setPointedRuns] = useState<number[] | null>(null);
@@ -103,21 +111,32 @@ export function InboxPage() {
   const heldCount = waiting.filter(withPi).length;
   const ownerCount = waitingCount - heldCount;
   const loading = (items === null && !error) || (findings.data === null && !findings.error);
+  const noQuestions = !findings.attentionPending && !findings.attentionError && !findings.decisions?.length;
   const approvals = waiting.filter((item) => item.state === "approval");
   const startable = approvals.filter((item) => !withPi(item) && jobs.get(item.root.jobId)?.enabled !== false);
-  const selected = useMemo(() => new Set(waiting.filter((item) => ticked.has(item.id)).map((item) => item.id)), [waiting, ticked]);
-  // A tick goes with its item when it stops waiting, so one that waits again later comes back unticked.
-  if (selected.size !== ticked.size) setTicked(selected);
-  if (!selected.size && expanded) setExpanded(false);
-  if (!selected.size && commandText) setCommandText("");
+  const selected = useMemo(() => new Set(waiting.filter(item => ticked.get(item.id) === selectionKey(item, jobs.get(item.root.jobId)))
+    .map(item => item.id)), [waiting, ticked, jobs]);
+  // Keep the draft while returning from a review. Never silently retarget it when a run changed.
+  if (items && selected.size !== ticked.size) {
+    setTicked(new Map([...ticked].filter(([id]) => selected.has(id))));
+    if (commandText) setCommandText("");
+    if (!closing && !bulkActing) setBulkError(new Error("Work changed. Review your selection before continuing."));
+  }
+  if (items && !selected.size && expanded) setExpanded(false);
+  if (items && !selected.size && commandText) setCommandText("");
   const selectedItems = useMemo(() => waiting.filter((item) => selected.has(item.id)), [waiting, selected]);
   const grouped = selectedItems.length > 1;
   const selectedClosable = useMemo(() => selectedItems.filter(canClose), [selectedItems]);
+  const unmerged = selectedClosable.some(item => item.withChanges && !item.withChanges.merged);
+  const showCloseScope = unmerged || (selectedClosable.length !== selected.size &&
+    (selectedClosable.length > 0 || selectedItems.some(item => item.batch || isReleaseMode(item.latestWork.mode))));
   const selectedApprovals = useMemo(() => selectedItems.filter((item) => item.state === "approval" && !withPi(item)), [selectedItems]);
   const selectedStartable = startable.filter((item) => selected.has(item.id));
   const held = selectedItems.filter(withPi);
   const selectedHandoffs = held.map((item) => item.latestHandoff.id);
-  const liveSession = held.some(({ latestHandoff }) => latestHandoff.alive && latestHandoff.exitCode == null);
+  const mixedOwnership = held.length > 0 && held.length < selectedItems.length;
+  const piTargets = mixedOwnership ? selectedItems.filter(item => !withPi(item)) : selectedItems;
+  const liveSession = !mixedOwnership && held.some(({ latestHandoff }) => latestHandoff.alive && latestHandoff.exitCode == null);
   const busy = startingChat || closing || bulkActing !== null;
   const selectedRepos = useMemo(
     () => [
@@ -172,29 +191,9 @@ export function InboxPage() {
   const anySelectedFailed = selectedItems.some((item) => item.state === "failed");
   const mayAutoRelease = selectedStartable.some((item) => jobs.get(item.root.jobId)?.autoRelease);
   const pointed = useMemo(() => (pointedRuns && items ? itemsOfRuns(items, pointedRuns) : new Set<number>()), [items, pointedRuns]);
-  const selection: Selection = {
-    openPi: (item, title) => setTriageTarget({ kind: "item", runId: item.latest.id, title }),
-    selected,
-    pointed,
-    select: (which, on) =>
-      setTicked((current) => {
-        const next = new Set(current);
-        for (const item of which) {
-          if (on) next.add(item.id);
-          else next.delete(item.id);
-        }
-        return next;
-      }),
-  };
-  const running = pick(["running"]);
-  const pending = items?.filter(isPendingRelease) ?? [];
-  const recent = foldPastFailures(pick(["released", "merged", "closed"]));
-  const questions = useMemo(() => suggestedQuestions(waiting), [waiting]);
-  const { setOpen: setChatOpen } = chat;
-  const closeChat = useCallback(() => setChatOpen(false), [setChatOpen]);
-
   /** Closes these items at once, as Close does for one; Undo reopens them. */
-  const close = async (which: Item[]) => {
+  const close = useCallback(async (which: Item[]) => {
+    if (busy || !which.length) return;
     setBulkError(null);
     setClosing(true);
     try {
@@ -202,9 +201,63 @@ export function InboxPage() {
         which.map((item) => item.latestWork.id),
         true,
       );
-      setClosedRuns(changed.length > 0 ? changed : null);
-      setTicked(new Set());
+      if (changed.length) setUndo({ runs: changed, until: Date.now() + UNDO_MS });
+      setTicked(new Map());
       if (skipped.length > 0) setBulkError(new Error(skipped.map((s) => `Run #${s.runId} was left: ${s.reason}`).join("; ")));
+    } catch (err) {
+      setBulkError(err instanceof Error ? err : new Error(String(err)));
+    } finally {
+      setClosing(false);
+      await refresh();
+    }
+  }, [busy, refresh]);
+
+  const selection: Selection = {
+    plans: findings.plans,
+    busy,
+    close,
+    openPi: (item, title) => setTriageTarget({ kind: "item", runId: item.latest.id, title }),
+    selected,
+    pointed,
+    select: (which, on) =>
+      setTicked((current) => {
+        const next = new Map(current);
+        for (const item of which) {
+          if (on) next.set(item.id, selectionKey(item, jobs.get(item.root.jobId)));
+          else next.delete(item.id);
+        }
+        return next;
+      }),
+  };
+  const running = pick(["running"]);
+  const handling = findings.handling ?? [];
+  const inProgress = running.length + handling.length;
+  const pending = items?.filter(isPendingRelease) ?? [];
+  const hasPending = pending.length > 0;
+  useLayoutEffect(() => {
+    if (hash !== "#pending-releases" || !hasPending || loading) return;
+    // Let the split queue render before computing where the release list starts.
+    if (visit.position()?.locationKey === key) return;
+    const frame = window.requestAnimationFrame(() => {
+      const target = document.getElementById("pending-releases");
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView?.({ block: "start" });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [hash, key, hasPending, loading, visit]);
+  const recent = foldPastFailures(pick(["released", "merged", "closed"]));
+  const questions = useMemo(() => suggestedQuestions(waiting), [waiting]);
+  const { setOpen: setChatOpen } = chat;
+  const closeChat = useCallback(() => setChatOpen(false), [setChatOpen]);
+
+  const reopen = async (runIds: number[]) => {
+    if (busy) return;
+    setClosing(true);
+    setBulkError(null);
+    try {
+      const { skipped } = await api.closeItems(runIds, false);
+      setUndo(null);
+      if (skipped.length > 0) setBulkError(new Error(skipped.map((s) => `Run #${s.runId} stayed closed: ${s.reason}`).join("; ")));
     } catch (err) {
       setBulkError(err instanceof Error ? err : new Error(String(err)));
     } finally {
@@ -213,23 +266,11 @@ export function InboxPage() {
     }
   };
 
-  const reopen = async (runIds: number[]) => {
-    setBulkError(null);
-    try {
-      const { skipped } = await api.closeItems(runIds, false);
-      setClosedRuns(null);
-      if (skipped.length > 0) setBulkError(new Error(skipped.map((s) => `Run #${s.runId} stayed closed: ${s.reason}`).join("; ")));
-    } catch (err) {
-      setBulkError(err instanceof Error ? err : new Error(String(err)));
-    }
-    await refresh();
-  };
-
   useEffect(() => {
-    if (!closedRuns) return;
-    const timer = window.setTimeout(() => setClosedRuns(null), UNDO_MS);
+    if (!undo) return;
+    const timer = window.setTimeout(() => setUndo(null), Math.max(0, undo.until - Date.now()));
     return () => window.clearTimeout(timer);
-  }, [closedRuns]);
+  }, [undo]);
 
   const bulk = async (
     action: "approve" | "dismiss",
@@ -248,20 +289,21 @@ export function InboxPage() {
         const run = item.runs.find((r) => r.status === "awaiting_approval");
         if (!run) continue;
         try {
+          const job = jobs.get(item.root.jobId);
+          const guard = approvalGuard(item, job);
           if (action === "approve") {
-            const job = jobs.get(item.root.jobId);
             const isCmd = job?.kind === "command" || run.mode === "command";
             const useOverride = agentOverride && !isCmd ? agentOverride : undefined;
-            await api.approveRun(run.id, isCmd ? undefined : trimmedNote, useOverride);
+            await api.approveRun(run.id, isCmd ? undefined : trimmedNote, useOverride, guard);
           } else {
-            await api.cancelRun(run.id);
+            await api.dismissRun(run.id, guard);
           }
         } catch (err) {
           failures.push(`#${run.id}: ${err instanceof Error ? err.message : String(err)}`);
         }
       }
       if (failures.length > 0) setBulkError(new Error(failures.join("; ")));
-      setTicked(new Set());
+      setTicked(new Map());
       if (failures.length === 0) setCommandText("");
       await refresh();
     } finally {
@@ -277,13 +319,16 @@ export function InboxPage() {
     try {
       const runIds = selectedItems.map((item) => itemRun(item).id);
       const count = selectedItems.length;
+      const revisions = selectedItems.map(item => item.reviewRevision);
       const res = await api.batchItems(runIds, {
+        job: jobs.get(selectedItems[0].root.jobId),
+        ...(revisions.every(revision => revision !== undefined) && { expectedRevisions: revisions }),
         ...(commandText.trim() ? { instructions: commandText.trim() } : {}),
         ...(selectedAgent ? { agent: selectedAgent } : {}),
       });
       setBatchResult({ count, runId: res.run.id });
       setCommandText("");
-      setTicked(new Set());
+      setTicked(new Map());
       await refresh();
     } catch (err) {
       setBulkError(err instanceof Error ? err : new Error(String(err)));
@@ -299,9 +344,10 @@ export function InboxPage() {
   };
 
   const previewPi = () => setTriageTarget({
-    kind: "triage", runIds: selectedItems.map((item) => item.latest.id),
+    kind: "triage", runIds: piTargets.map((item) => item.latest.id),
     note: commandText.trim(), agent: selectedAgent,
-    title: `${selectedItems.length} selected · ${sameRepoLabel ?? selectedRepos.length + " repositories"}`,
+    title: mixedOwnership ? `${piTargets.length} for this session · ${held.length} already with Pi`
+      : `${selectedItems.length} selected · ${sameRepoLabel ?? selectedRepos.length + " repositories"}`,
   });
 
   const continueInItem = () => {
@@ -335,7 +381,7 @@ export function InboxPage() {
       chat.setChatId(created.id);
       chat.setOpen(true);
       setCommandText("");
-      setTicked(new Set());
+      setTicked(new Map());
     } catch (err) {
       setBulkError(err instanceof Error ? err : new Error(String(err)));
     } finally {
@@ -350,15 +396,15 @@ export function InboxPage() {
         tabs={{
           label: "Inbox views",
           pages: inboxPages,
-          counts: !loading ? { "/inbox": ownerCount + (findings.decisions?.length ?? 0), "/work": running.length } : undefined,
+          counts: !loading && findings.ownerTotal !== undefined ? { "/inbox": findings.ownerTotal, "/work": inProgress } : undefined,
         }}
         actions={
           <>
             {!selected.size && <OpenInPi scope="inbox" />}
             {pending.length > 0 && (
-              <a href="#pending-releases" className="text-[13px] font-semibold text-amber hover:underline">
+              <Link to="#pending-releases" className="text-[13px] font-semibold text-amber hover:underline">
                 Pending releases ({pending.length})
-              </a>
+              </Link>
             )}
             <button type="button" className="btn btn-ghost" aria-expanded={chat.open} onClick={() => { setInvestigation(null); chat.setOpen(!chat.open); }}>
               <MessagesSquare aria-hidden className="size-3.5" />
@@ -376,6 +422,7 @@ export function InboxPage() {
       <div className="grid grid-cols-1 gap-6">
         <ErrorNote error={checkError ?? bulkError ?? error} />
         {findings.error && <ErrorNote error={`Could not load findings: ${findings.error.message}`} />}
+        {findings.attentionError && <ErrorNote error="Couldn’t check for questions. The Inbox may be incomplete." />}
         {settlesInSec > 0 && (
           <div role="status" className="flex items-center gap-2.5 rounded-[10px] border border-amber/40 bg-amber/10 px-3.5 py-2.5 text-[13px] text-amber">
             <Moon aria-hidden className="size-4 shrink-0" />
@@ -408,9 +455,9 @@ export function InboxPage() {
           </p>
         )}
         {closedRuns && (
-          <p role="status" className="-mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-fog">
+          <p role="status" className="sticky top-[calc(8px+var(--safe-top))] z-20 -my-2 flex max-w-full items-center gap-4 justify-self-center rounded-lg border border-steel bg-inkwell px-4 text-sm shadow-md">
             Closed {closedRuns.length} {closedRuns.length === 1 ? "item" : "items"}.
-            <button type="button" className="font-semibold text-amber hover:underline" onClick={() => void reopen(closedRuns)}>
+            <button type="button" disabled={busy} className="min-h-11 cursor-pointer font-semibold text-amber hover:underline" onClick={() => void reopen(closedRuns)}>
               Undo
             </button>
           </p>
@@ -423,19 +470,28 @@ export function InboxPage() {
             </Link>
           </p>
         )}
-        {!!findings.decisions?.length && <Section title="Decisions in Main Chat" count={findings.decisions.length}>
-          {findings.decisions.map(d => <Link className="flex min-h-11 items-center text-amber hover:underline wrap-anywhere"
-            key={d.id} to={`/?assignment=${d.id}`}>{d.title}</Link>)}
+        {!!findings.decisions?.length && <Section title="Needs your decision" count={findings.decisions.length}>
+          <ul className="divide-y divide-steel/40 border-y border-steel/50">
+            {findings.decisions.map(d => <li key={d.to}>
+              <Link to={d.to} className="group grid min-h-11 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-md px-1 py-2.5 text-sm hover:bg-inkwell sm:px-2.5">
+                <span className="min-w-0 wrap-anywhere">
+                  <span className="block font-semibold group-hover:text-amber">{d.title}</span>
+                  {d.detail && <span className="mt-0.5 hidden truncate text-[13px] text-fog sm:block">{d.detail}</span>}
+                </span>
+                <span className="max-w-28 text-right text-[13px] text-amber wrap-anywhere">{d.messageId ? "Reply" : d.source} →</span>
+              </Link>
+            </li>)}
+          </ul>
         </Section>}
         {loading ? (
           <Skeleton rows={4} />
-        ) : !items?.length && !actionable.length ? (
-          !error && !findings.error && !findings.decisions?.length && <Empty />
+        ) : !items?.length && !actionable.length && !handling.length ? (
+          !error && !findings.error && noQuestions && <Empty />
         ) : (
           <>
             {waitingCount > 0 ? (
               <Section
-                title={ownerCount ? "Waiting for you" : "Held by Pi"}
+                title={ownerCount ? (findings.decisions?.length ? "Review queue" : "Waiting for you") : "Held by Pi"}
                 count={ownerCount || heldCount}
                 extra={ownerCount && heldCount ? `${heldCount} held by Pi` : undefined}
                 aside={(waiting.length > 1 || selected.size > 0) && (
@@ -462,11 +518,12 @@ export function InboxPage() {
                         className="btn btn-ghost btn-sm"
                         onClick={() => selection.select(waiting, selected.size < waiting.length)}
                       >
-                        {selected.size === waiting.length ? "Select none" : actionable.length ? "Select all items" : "Select all"}
+                        {selected.size === waiting.length ? "Select none" : actionable.length || findings.decisions?.length ? "Select all items" : "Select all"}
                       </button>
                     )}
                     {selected.size > 0 && (
-                      <a href="#selected-items" className="sr-only focus:not-sr-only focus:text-sm">Skip to selected items</a>
+                      <button type="button" className="sr-only focus:not-sr-only focus:text-sm"
+                        onClick={() => document.getElementById("selected-items")?.focus()}>Skip to selected items</button>
                     )}
                   </div>
                 )}
@@ -474,7 +531,7 @@ export function InboxPage() {
                 {actionable.length > 0 && <Findings findings={actionable} jobs={jobs} refresh={findings.refresh}
                   investigate={(finding) => { closeChat(); setInvestigation({ finding, chatId: null }); }} />}
                 {waiting.length > 0 && (
-                  <InboxQueue waiting={waiting} jobs={jobs} selection={selection} onChanged={refresh} onClose={close} />
+                  <InboxQueue visit={visit} waiting={waiting} jobs={jobs} selection={selection} onChanged={refresh} />
                 )}
                 {selected.size > 0 && (
                   <div id="selected-items" role="region" aria-label="Selected items" tabIndex={-1}
@@ -504,7 +561,7 @@ export function InboxPage() {
                         disabled={busy || liveSession} onClick={previewPi}
                         aria-describedby={grouped || liveSession ? "pi-selection-hint" : undefined}>
                         <Terminal aria-hidden className="size-3.5" />
-                        Open in Pi
+                        {mixedOwnership ? `Open ${piTargets.length} in Pi` : "Open in Pi"}
                       </button>
                       {selectedHandoffs.length > 0 && (
                         <ReturnToJobs ids={selectedHandoffs} bulk onReturned={() => void refresh()} />
@@ -548,15 +605,17 @@ export function InboxPage() {
                           type="button"
                           className="btn btn-ghost btn-sm text-bone"
                           disabled={busy}
+                          aria-describedby={showCloseScope ? "close-scope" : undefined}
                           onClick={() => void close(selectedClosable)}
                         >
                           {closing ? "Closing…" : `Close ${selectedClosable.length}`}
                         </button>
                       )}
-                      <button type="button" className="btn btn-sm text-fog hover:bg-channel hover:text-bone @max-sm:px-2" aria-label="Clear" title="Clear selection" onClick={() => { setTicked(new Set()); setCommandText(""); }}>
+                      <button type="button" className="btn btn-sm text-fog hover:bg-channel hover:text-bone @max-sm:px-2" aria-label="Clear" title="Clear selection" onClick={() => { setTicked(new Map()); setCommandText(""); }}>
                         <X aria-hidden className="size-4" /> <span className="hidden @sm:inline">Clear</span>
                       </button>
                     </div>
+                    {showCloseScope && <CloseScope items={selectedItems} jobs={jobs} unmerged={unmerged} />}
                     {selected.size > 50 && <p className="text-[12.5px] text-fog">Track up to 50 items per outcome.</p>}
                     <div className="flex flex-col gap-2 @4xl:flex-row">
                       <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_min(38%,11rem)] items-center gap-2">
@@ -613,7 +672,10 @@ export function InboxPage() {
                     </div>
                     {(grouped || liveSession) && (
                       <div className="flex flex-wrap gap-x-3 text-xs text-fog @4xl:justify-end">
-                        <span id="pi-selection-hint" className={liveSession ? "text-amber" : undefined}>{liveSession ? "Already in Pi. Deselect held items or return them above." : "One Pi session, separate items."}</span>
+                        <span id="pi-selection-hint" className={liveSession ? "text-amber" : undefined}>
+                          {liveSession ? "Already in Pi. Return these items to use a new session." : mixedOwnership
+                            ? `${held.length} already with Pi will stay in their sessions.` : "One Pi session, separate items."}
+                        </span>
                         {grouped && <span id="suggestions-hint">Suggestions use read-only chat.</span>}
                       </div>
                     )}
@@ -707,9 +769,21 @@ export function InboxPage() {
                 )}
               </Section>
             ) : (
-              !findings.error && !findings.decisions?.length && !pending.length && <p className="-mt-2 text-[14px] text-fog">Nothing needs you right now.</p>
+              !error && !findings.error && noQuestions && !pending.length && <p className="-mt-2 text-[14px] text-fog">No Inbox decisions waiting.</p>
             )}
-            {running.length > 0 && <Link to="/work?stage=running" className="text-sm text-amber hover:underline">In progress ({running.length}) →</Link>}
+            {inProgress > 0 && <Section title="Being handled" count={inProgress}
+              aside={<Link to="/work" className="text-[13px] font-semibold text-amber hover:underline">View work →</Link>}>
+              {handling.map(row => <Link key={row.id} to={`/?assignment=${row.id}`}
+                className="flex min-h-11 items-center gap-3 text-sm hover:text-amber">
+                <span className="shrink-0 text-amber">{row.queued ? "Queued" : "In progress"} · Main Chat</span>
+                <span className="truncate">{row.title}</span>
+              </Link>)}
+              {!!running.length && <ItemList items={running.slice(0, 3)} jobs={jobs} />}
+              {running.length > 3 && <details>
+                <summary className="min-h-9 cursor-pointer text-sm text-fog">Show {running.length - 3} more in progress</summary>
+                <ItemList items={running.slice(3)} jobs={jobs} />
+              </details>}
+            </Section>}
             {pending.length > 0 && (
               <div id="pending-releases" tabIndex={-1} className="scroll-mt-6">
                 <Section title="Pending releases" count={pending.length}>
@@ -718,7 +792,7 @@ export function InboxPage() {
               </div>
             )}
             {recent.length > 0 && <details>
-              <summary className="min-h-11 cursor-pointer text-sm text-fog">Recent activity</summary>
+              <summary className="min-h-11 cursor-pointer text-sm font-semibold text-bone">Resolved &amp; closed</summary>
               <Section
                 title="Recent"
                 aside={
@@ -744,7 +818,7 @@ export function InboxPage() {
           onClose={() => setTriageTarget(null)}
           onHandedOff={() => {
             setCommandText("");
-            setTicked(new Set());
+            setTicked(new Map());
             void refresh();
           }}
         />
@@ -781,6 +855,23 @@ function Section({ title, count, extra, aside, children }: { title: string; coun
       {children}
     </section>
   );
+}
+
+function CloseScope({ items, jobs, unmerged }: { items: Item[]; jobs: Map<number, Job>; unmerged: boolean }) {
+  const excluded = items.filter(item => !canClose(item));
+  const rows = excluded.map(item => <li key={item.id}>
+    <Link to={`/runs/${item.id}${item.batch?.outcome === "active" ? "#batch" : ""}`} className="hover:underline">
+      <span className="font-medium text-amber">{closeBlocker(item)}:</span> {itemTitle(item, jobs.get(item.root.jobId)?.name)} (#{item.id})
+    </Link>
+  </li>);
+  return <div id="close-scope" className="grid min-w-0 gap-1 text-[13px] text-fog">
+    {unmerged && <p>Closing won’t merge or release changes.</p>}
+    {rows.length === 1 ? <ul>{rows}</ul> : rows.length > 1 && <details>
+      <summary className="cursor-pointer font-medium text-amber">{excluded.every(item => item.batch?.outcome === "active")
+        ? `${rows.length} batches need separate review` : `${rows.length} items can’t be closed here`}</summary>
+      <ul className="mt-1 grid gap-1">{rows}</ul>
+    </details>}
+  </div>;
 }
 
 function Empty() {

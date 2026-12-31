@@ -357,7 +357,8 @@ test("characterizes intentional differences between SQL store.pendingReleases an
 
   // Difference 4: Job flags (`enabled: false`, `autoReverify: false`, `verifyCommand: null`, optional `jobId`) and >500-item window.
   // - `store.pendingReleases(jobId)` ignores job pause/reverify flags so `listItems` keeps old (>500) pending releases visible.
-  // - By contrast, an old (>500) non-pending waiting item (e.g. a failed pre-verify release) falls outside `listItems`'s 500-item + `pendingReleases` window, while `managerInbox` has no 500-item cap and still includes it.
+  // - A failure before verification isn't eligible for background rechecks. Both owner queues
+  //   must retain it beyond the recent-history cap until the owner resolves it.
   const ancientPausedPartial = makePartialItem(pausedJob.id, "Ancient paused partial");
   const ancientPreVerifyWork = fx.store.createRun(pausedJob.id, "manual", "pi", '{"title":"Ancient failed deploy"}', "queued", "change");
   fx.store.updateRun(ancientPreVerifyWork.id, {
@@ -381,9 +382,12 @@ test("characterizes intentional differences between SQL store.pendingReleases an
   });
 
   assert.deepEqual(fx.store.pendingReleases(pausedJob.id).map((r) => r.id), [ancientPausedPartial.id]);
-  const listedIds = new Set((await listItems(fx.store, noMerged)).map((i) => i.id));
-  assert.equal(listedIds.has(ancientPausedPartial.itemId), true, "listItems retains >500-old pending release even on paused job");
-  assert.equal(listedIds.has(ancientPreVerifyRel.itemId), false, "listItems caps non-pending items at newest 500");
+  const listed = new Map((await listItems(fx.store, noMerged)).map(i => [i.id, i]));
+  assert.equal(listed.get(ancientPausedPartial.itemId)?.state, "partial", "retain old pending release even on paused job");
+  const ancient = listed.get(ancientPreVerifyRel.itemId);
+  assert.equal(ancient?.state, "failed", "do not hide an old failed release from the owner's Inbox");
+  assert.equal(isPendingRelease(ancient!), false, "retaining the decision does not make it a recheck candidate");
+  assert.equal([...listed.values()].filter(i => i.state === "closed").length, 500, "finished history stays bounded");
   const mgrAfter505 = managerInbox(fx.store, null);
   assert.equal(Object.hasOwn(mgrAfter505.snapshot, `item:${ancientPausedPartial.itemId}`), true);
   assert.equal(Object.hasOwn(mgrAfter505.snapshot, `item:${ancientPreVerifyRel.itemId}`), true, "Manager tracks waiting items beyond 500");

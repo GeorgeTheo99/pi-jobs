@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { api, type HandoffPromptPreview, type HandoffRecord } from "@/lib/api";
+import { api, ApiError, type HandoffPromptPreview, type HandoffRecord } from "@/lib/api";
 import { HandoffBanner, HandoffDialog, JobHandoffs } from "./Handoff";
 
 const samplePreview: HandoffPromptPreview = {
@@ -67,7 +67,9 @@ function mockAgents() {
 
 test("HandoffDialog explains approval before launching an editable item handoff", async () => {
   mockAgents();
-  vi.spyOn(api, "runHandoffPrompt").mockResolvedValue(samplePreview);
+  vi.spyOn(api, "runHandoffPrompt").mockResolvedValue({
+    ...samplePreview, revision: "reviewed-item", items: [{ itemId: 51, title: "Fix crash", reviewReason: null }],
+  });
   const handoffSpy = vi.spyOn(api, "handoffRun").mockResolvedValue(sampleHandoff);
   const onHandedOff = vi.fn();
 
@@ -84,14 +86,36 @@ test("HandoffDialog explains approval before launching an editable item handoff"
   expect(screen.getByRole("dialog", { name: "Continue in Pi" })).toBeTruthy();
   expect(screen.getByText(/recommend a solution and checks/).textContent).toContain("Opening Pi grants no approval");
   expect(screen.getByText(/not a sandbox/)).toBeTruthy();
+  expect(screen.getByText(/after verifying an approved release/)).toBeTruthy();
+  expect(screen.queryByText(/Return to pi-jobs for final review/)).toBeNull();
   expect(screen.getByText(/Copying the prompt alone does not reserve work/)).toBeTruthy();
   fireEvent.change(textarea, { target: { value: "Edited handoff prompt" } });
   fireEvent.click(screen.getByRole("button", { name: "Continue in Pi" }));
 
-  await waitFor(() => expect(handoffSpy).toHaveBeenCalledWith(51, { prompt: "Edited handoff prompt" }));
+  await waitFor(() => expect(handoffSpy).toHaveBeenCalledWith(51, { prompt: "Edited handoff prompt", agent: samplePreview.defaultAgent, expectedRevision: "reviewed-item" }));
   expect(onHandedOff).toHaveBeenCalledWith(sampleHandoff);
   expect(await screen.findByText(/Opened tmux window/)).toBeTruthy();
   expect(screen.getByRole("button", { name: "Open Pi session" })).toBeTruthy();
+});
+
+test.each(["batch", "release"] as const)("a single %s needs final review even if the briefing is edited", async (reviewReason) => {
+  mockAgents();
+  vi.spyOn(api, "runHandoffPrompt").mockResolvedValue({
+    ...samplePreview, items: [{ itemId: 51, title: "Save fails", reviewReason }],
+  });
+  const close = vi.fn();
+  const launch = vi.spyOn(api, "handoffRun");
+  render(<MemoryRouter>
+    <HandoffDialog target={{ kind: "item", runId: 72, title: "Item" }} onClose={close} />
+  </MemoryRouter>);
+  fireEvent.change(await screen.findByLabelText("Prompt for agent"), { target: { value: "Edited briefing" } });
+  expect(screen.getByText("Save fails")).toBeTruthy();
+  expect(screen.getByText(/Return to pi-jobs for final review/).textContent).toContain(`Pi can’t close this ${reviewReason}`);
+  expect(screen.queryByText(/Pi can close/)).toBeNull();
+  expect(screen.getByRole("button", { name: "Continue in Pi" })).toBeTruthy();
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(close).toHaveBeenCalledOnce();
+  expect(launch).not.toHaveBeenCalled();
 });
 
 test("an edited management briefing keeps its original selection across polling and never reserves an item", async () => {
@@ -114,20 +138,54 @@ test("an edited management briefing keeps its original selection across polling 
 
 test("a selection shares a Pi session but keeps approval and return per item", async () => {
   mockAgents();
-  vi.spyOn(api, "triageHandoffPrompt").mockResolvedValue({ ...samplePreview, kind: "triage" });
+  vi.spyOn(api, "triageHandoffPrompt").mockResolvedValue({
+    ...samplePreview, kind: "triage", items: [
+      { itemId: 51, title: "Missing panel", reviewReason: null },
+      { itemId: 52, title: "Sync stalls", reviewReason: "release" },
+      { itemId: 54, title: "Duplicate invoice", reviewReason: "batch" },
+    ],
+  });
   render(
     <MemoryRouter>
-      <HandoffDialog target={{ kind: "triage", runIds: [51, 53], note: "", agent: null, title: "2 selected" }}
+      <HandoffDialog target={{ kind: "triage", runIds: [51, 53, 54], note: "", agent: null, title: "3 selected" }}
         onClose={() => {}} onHandedOff={() => {}} />
     </MemoryRouter>,
   );
   const notice = await screen.findByText(/You decide which items to approve/);
   expect(notice.textContent).toContain("not a sandbox");
-  expect(notice.textContent).toContain("close each fixed item with a note");
+  expect(screen.getByText(/Return to pi-jobs for final review/)).toBeTruthy();
+  expect(screen.getAllByRole("listitem").map((row) => row.textContent)).toEqual([
+    "#52 Sync stalls · release attempt", "#54 Duplicate invoice · batch", "#51 Missing panel",
+  ]);
+  expect(screen.getByText(/after verifying an approved release/)).toBeTruthy();
   expect(notice.textContent).toContain("“Proceed” to implement and test");
   expect(notice.textContent).toContain("“Proceed and release”");
   expect(notice.textContent).toContain("without approving each commit");
   expect(screen.getByRole("button", { name: "Open one Pi session" })).toBeTruthy();
+});
+
+test("a stale mixed launch keeps edits available to copy and requires a new preview", async () => {
+  mockAgents();
+  vi.spyOn(api, "triageHandoffPrompt").mockResolvedValue({ ...samplePreview, kind: "triage", revision: "reviewed-set" });
+  const launch = vi.spyOn(api, "handoffTriage").mockRejectedValue(new ApiError(409,
+    "The work changed since this preview. Close and preview again.", { expectedRevision: "Preview expired" }));
+  const close = vi.fn();
+  const onHandedOff = vi.fn();
+  render(<MemoryRouter>
+    <HandoffDialog target={{ kind: "triage", runIds: [51, 53], note: "Compare", agent: null, title: "2 selected" }}
+      onClose={close} onHandedOff={onHandedOff} />
+  </MemoryRouter>);
+  const prompt = await screen.findByLabelText<HTMLTextAreaElement>("Prompt for agent");
+  fireEvent.change(prompt, { target: { value: "Edited" } });
+  const start = screen.getByRole<HTMLButtonElement>("button", { name: "Open one Pi session" });
+  fireEvent.click(start);
+  expect((await screen.findByRole("alert")).textContent).toContain("Close and preview again");
+  expect(launch).toHaveBeenCalledWith([51, 53], { prompt: "Edited", note: "Compare", agent: "pi", expectedRevision: "reviewed-set" });
+  expect(start.disabled).toBe(true);
+  expect(prompt.value).toBe("Edited");
+  expect(onHandedOff).not.toHaveBeenCalled();
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(close).toHaveBeenCalledOnce();
 });
 
 test("return warns that work must stop first and cancel leaves ownership with Pi", () => {
