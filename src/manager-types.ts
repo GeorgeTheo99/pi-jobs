@@ -35,8 +35,24 @@ export interface QuestionThread {
   response?: { id: number; status: ManagerAssignment["status"] };
 }
 
+export interface DiscussionTurn {
+  id: number;
+  question: string;
+  answer: string | null;
+  status: "running" | "completed" | "failed" | "interrupted" | "stopped";
+  at: number;
+}
+
+export interface DecisionDiscussion {
+  revision: string;
+  agent: string;
+  turns: DiscussionTurn[];
+}
+
 export interface ManagerQuestion {
   id: string;
+  /** Unique to this display of a live prompt, even when Pi reuses an RPC ID. */
+  binding?: string;
   method: "select" | "confirm" | "input" | "editor";
   title: string;
   message?: string;

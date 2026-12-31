@@ -634,7 +634,10 @@ test("a durable owner decision survives restart, refuses changed tasks and can o
   assert.deepEqual(another.assignments.list()[0]?.decision, first);
   await another.shutdown();
   assert.ok(!manager.history().messages.at(-1)?.text.includes("pi-jobs-request"));
+  const side = `/discussions/assignment:1:${first.revision}`;
+  assert.equal((await request(side)).status, 200);
   store.updateJob(job.id, jobInput({ pushBranch: true }), null);
+  assert.equal((await request(side)).status, 409, "a stale launch policy cannot continue the old discussion");
   const decide = (id: number, revision: string, accept = true) => request(`/assignments/${id}/decision`, { revision, accept });
   assert.equal((await decide(1, first.revision)).status, 409);
   assert.equal((await decide(1, first.revision, false)).status, 200);
@@ -1175,6 +1178,29 @@ test("a separate manual retry reconciles only the exact old retry reminder, not 
   assert.equal((await (await request(question)).json() as { handledByRun?: number }).handledByRun, retry.id);
   assert.equal((await request("/assignments", { message: "yes", requestId: "stale-retry", replyTo: id })).status, 409);
   assert.equal(store.db.prepare("SELECT answered_by FROM manager_questions WHERE message_id=?").get(id)?.answered_by, null);
+});
+
+test("upgrading groups repeated linked questions and recovers a concrete follow-up request, not a status note", async t => {
+  const { manager, options, store } = fixture(t);
+  await manager.shutdown();
+  store.db.exec("UPDATE settings SET value='2' WHERE key='managerQuestions:v1'");
+  const add = (text: string) => Number(store.db.prepare("INSERT INTO manager_messages(role,text,at) VALUES('review',?,?)").run(text, options.now()).lastInsertRowid);
+  const first = add("Should I restore [the map](/runs/8)? I recommend yes.");
+  const newer = add("Should I restore [the map](/runs/8)? Now verified.");
+  const info = add("When you click [the road](/runs/7), what layer appears?");
+  add("When you open the app, the map loads faster. It did before?");
+  store.db.prepare("INSERT INTO manager_questions(message_id) VALUES(?),(?)").run(first, newer);
+  const next = new JobManager(options);
+  try {
+    assert.deepEqual(next.attention().questions.map(q => q.messageId), [info, newer]);
+    const text = "Should I restore [the map](/runs/8)? Latest advice.";
+    recordQuestion(store, text, null, add(text));
+    const pending = next.attention().questions;
+    assert.equal(pending.length, 2);
+    assert.equal(pending[0]?.messageId, newer);
+    assert.equal(pending[0]?.detail, "Latest advice.");
+    await assert.rejects(next.discussions.get(`question:${first}`, store.createToken("owner").token.id), /newer version/);
+  } finally { await next.shutdown(); }
 });
 
 test("a scheduled reminder refreshes advice on the original reply target, including after restart", async t => {

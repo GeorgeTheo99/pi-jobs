@@ -108,7 +108,7 @@ export class Assignments {
       throw new HttpError(409, "Main Chat is at capacity. Finish or stop an assignment first.");
     }
     const replying = replyTo && store.db.prepare(`SELECT m.assignment_id FROM manager_questions q
-      JOIN manager_messages m ON q.message_id=m.id WHERE q.message_id=? AND NOT q.dismissed AND q.answered_by IS NULL`).get(replyTo);
+      JOIN manager_messages m ON q.message_id=m.id WHERE q.message_id=? AND NOT q.dismissed AND q.answered_by IS NULL AND q.superseded_by IS NULL`).get(replyTo);
     if (replyTo && (!replying || workReceipt(store, replyTo))) throw new HttpError(409, "This question is no longer waiting for a reply.");
     const followUpOf = replying && replying.assignment_id ? Number(replying.assignment_id) : input.followUpOf;
     const shared = from && this.#options.share(from.key, from.id);

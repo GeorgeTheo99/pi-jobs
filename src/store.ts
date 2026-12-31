@@ -527,6 +527,19 @@ CREATE TABLE IF NOT EXISTS manager_assignment_runs (
   PRIMARY KEY (assignment_id,run_id)
 );
 CREATE INDEX IF NOT EXISTS assignment_state ON manager_assignments(status, id);
+-- Explanations never enter the executable assignment or decision transcripts.
+CREATE TABLE IF NOT EXISTS manager_discussions (
+  id INTEGER PRIMARY KEY,
+  scope TEXT NOT NULL,
+  owner INTEGER NOT NULL,
+  request_id TEXT NOT NULL,
+  question TEXT NOT NULL,
+  answer TEXT,
+  status TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  UNIQUE(owner, request_id)
+);
+CREATE INDEX IF NOT EXISTS discussion_history ON manager_discussions(scope, id);
 CREATE TABLE IF NOT EXISTS manager_messages (
   id INTEGER PRIMARY KEY,
   role TEXT NOT NULL,
@@ -684,6 +697,7 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ["runs", "agent_decision", "TEXT"],
   ["handoffs", "profile_snapshot", "TEXT"],
   ["manager_questions", "reminder_id", "INTEGER REFERENCES manager_messages(id) ON DELETE SET NULL"],
+  ["manager_questions", "superseded_by", "INTEGER REFERENCES manager_messages(id) ON DELETE SET NULL"],
   ["manager_messages", "suggestions", "TEXT"],
   ["manager_messages", "assignment_id", "INTEGER"],
   ["manager_assignments", "decision", "TEXT"],

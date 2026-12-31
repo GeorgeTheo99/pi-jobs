@@ -10,6 +10,7 @@ export interface InboxDecision {
   assignmentId?: number;
   messageId?: number;
   reminderId?: number;
+  binding?: string;
 }
 
 export function replyLinks(manager: ManagerAttention | null, channels: AgentChannel[] | null) {
@@ -24,7 +25,7 @@ export function replyLinks(manager: ManagerAttention | null, channels: AgentChan
     }
   }
   for (const channel of channels ?? []) if (channel.waiting) {
-    links.push({ title: channel.question || `${channel.name} needs an answer`, source: channel.name, to: `/channels/${channel.key}` });
+    links.push({ title: channel.question || `${channel.name} needs an answer`, source: channel.name, to: `/channels/${channel.key}`, binding: channel.questionBinding });
   }
   if (manager) for (const q of manager.questions ?? []) {
     links.push({ title: q.title, source: manager.name, detail: q.detail, to: `/?reply=${q.messageId}`, messageId: q.messageId, reminderId: q.reminderId });

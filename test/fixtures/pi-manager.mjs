@@ -42,6 +42,20 @@ for await (const line of createInterface({ input: process.stdin })) {
     emit({ type: "response", id: command.id, success: true, data: { disposition: "started" } });
     emit({ type: "agent_start" });
     if (review) {
+      if (message.startsWith("Read-only decision discussion with ")) {
+        if (process.env.PI_JOBS_AUTONOMOUS || process.env.PI_JOBS_FULL_AUTO || !args.includes("--no-tools")) process.exit(3);
+        if (message.includes("unrelated-customer-field")) process.exit(4);
+        const question = JSON.parse(message.split("\n\nFollow-up question: ").at(-1));
+        if (question === "[pause]") continue;
+        if (question === "[call-tool]") {
+          emit({ type: "tool_execution_start", toolName: "jobs_approve" });
+          continue;
+        }
+        const context = JSON.parse(message.split("\n\nCurrent decision: ")[1].split("\n\nPrevious discussion: ")[0]);
+        const history = JSON.parse(message.split("\n\nPrevious discussion: ")[1].split("\n\nFollow-up question: ")[0]);
+        done(`Discussion only. ${history.length} prior exchanges. Topic: ${context.question ?? context.plan?.title ?? context.title ?? context.job ?? context.task}. No action taken.`);
+        continue;
+      }
       if (process.env.FIXTURE_REVIEW === "fail") process.exit(1);
       if (process.env.FIXTURE_REVIEW === "slow-shutdown") { done("NO_UPDATE"); process.exitCode = 1; continue; }
       if (process.env.FIXTURE_REVIEW !== "busy") done(process.env.FIXTURE_REVIEW ?? "NO_UPDATE");

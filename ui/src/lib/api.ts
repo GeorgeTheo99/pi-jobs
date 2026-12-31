@@ -1,5 +1,5 @@
 import type { JobDefinition, JobOperation } from "../../../src/job-file";
-import type { ManagerAnswer, ManagerAssignment, ManagerMessage, ManagerFrame, QuestionThread, ReplyNeeded } from "../../../src/manager-types";
+import type { DecisionDiscussion, ManagerAnswer, ManagerAssignment, ManagerMessage, ManagerFrame, QuestionThread, ReplyNeeded } from "../../../src/manager-types";
 import type { AgentChannel, AgentMailPage, ProfileRef, SessionProfile, TeamConfig, TeamPreview, TeamView } from "../../../shared/team";
 import type { FlowReport, JobFlow } from "../../../shared/job-flow";
 import type { Outcome, OutcomeChange, OutcomeDraft } from "../../../shared/outcomes";
@@ -850,6 +850,17 @@ export const api = {
   discussMail: (message: string, from: { key: string; id: number }) => request("POST", "/api/manager/messages", { message, from }),
   channels: () => request<AgentChannel[]>("GET", "/api/channels"),
   channel: (key: string) => conversation(`/api/channels/${encodeURIComponent(key)}`),
+  decisionDiscussion: async (target: string) => {
+    const data = await request<DecisionDiscussion>("GET", `/api/manager/discussions/${target}`);
+    if (!data?.revision || !data.agent || !Array.isArray(data.turns)) throw new Error("Incomplete discussion. Reconnecting…");
+    return data;
+  },
+  discussDecision: async (target: string, body: { question: string; revision: string; requestId: string }) => {
+    const receipt = await request<{ id: number }>("POST", `/api/manager/discussions/${target}`, body);
+    if (!Number.isSafeInteger(receipt?.id) || receipt.id < 1) throw new Error("No receipt. Retry to check this question without sending it twice.");
+    return receipt;
+  },
+  stopDiscussion: (target: string, stop: number) => request("POST", `/api/manager/discussions/${target}`, { stop }),
   managerAttention: () => request<ManagerAttention>("GET", "/api/manager/attention"),
   changeManager: (change: { heartbeat: boolean } | { autonomous: boolean } | { fullAuto: boolean } | { agent: string | null } | { followUp: { key: string; enabled: boolean } }) => request("PATCH", "/api/manager", change),
   tokens: () => request<ApiToken[]>("GET", "/api/tokens"),

@@ -76,6 +76,8 @@ function answer(body: Record<string, unknown>): ManagerAnswer {
   throw new HttpError(400, "Send a choice, a confirmation or text.");
 }
 
+const discussionPath = /^\/api\/manager\/discussions\/((?:(?:question|assignment|plan|run):[1-9]\d{0,14}|live:manager|channel:[a-z][a-z0-9_-]{0,47})(?::(?:[a-f0-9-]{36}|[a-f0-9]{64}))?)$/;
+
 export function managerRoutes(ctx: AppContext, manager: JobManager): Route[] {
   const conversation = (key?: string) => key === undefined ? manager : manager.channels.get(key);
   const routes: Route[] = [
@@ -144,6 +146,21 @@ export function managerRoutes(ctx: AppContext, manager: JobManager): Route[] {
       }
       if (!ctx.store.listTokens().some(t => t.id === ctx.sessions.get(req)!.id)) throw new HttpError(403, "Sign in again.");
       return dismissQuestion(ctx.store, Number(id), body.dismissed);
+    }],
+    ["GET", discussionPath, async (req, [target]) => manager.discussions.get(target!, ctx.sessions.get(req)!.id)],
+    ["POST", discussionPath, async (req, [target]) => {
+      const body = await readJson(req);
+      const { revision, question, requestId, stop } = body;
+      const owner = ctx.sessions.get(req)!.id;
+      if (Object.keys(body).length === 1 && typeof stop === "number" && Number.isSafeInteger(stop) && stop > 0) {
+        return manager.discussions.stop(target!, owner, stop);
+      }
+      if (Object.keys(body).length !== 3 || typeof revision !== "string" || !/^[a-f0-9]{64}$/.test(revision) ||
+          typeof question !== "string" || !question.trim() || question.length > MAX_INSTRUCTIONS ||
+          typeof requestId !== "string" || !/^[a-zA-Z0-9_-]{8,80}$/.test(requestId)) {
+        throw new HttpError(400, "Send only a question, its decision revision and a unique request ID.");
+      }
+      return manager.discussions.ask(target!, owner, revision, question.trim(), requestId);
     }],
     ["GET", /^\/api\/manager\/attention$/, async () => manager.attention()],
     ["GET", /^\/api\/(?:manager|channels\/([a-z][a-z0-9_-]{0,47}))\/stream$/, async (req, [key]) => {

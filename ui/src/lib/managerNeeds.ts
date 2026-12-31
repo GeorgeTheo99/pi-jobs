@@ -7,6 +7,7 @@ export interface Need {
   title: string;
   detail?: string;
   to: string;
+  target: string;
   action: "Reply" | "Review" | "Review plan" | "Review release";
   messageId?: number;
   planId?: number;
@@ -19,18 +20,21 @@ export interface Need {
 export function managerNeeds(data: ManagerFrame, inbox: InboxContext | undefined): Need[] {
   const needs = new Map<string, Need>();
   const put = (row: Need) => needs.set(row.to, row);
+  const bound = (target: string, binding?: string) => binding ? `${target}:${binding}` : target;
   for (const d of inbox?.decisions ?? []) {
     if (d.assignmentId && data.assignments) continue; // use the live turn below
     if (d.to === "/" && !data.live?.question) continue;
-    put({ title: d.title, detail: d.detail, to: d.to, messageId: d.reminderId ?? d.messageId, action: "Reply" });
+    const target = d.messageId ? `question:${d.messageId}` : d.assignmentId ? `assignment:${d.assignmentId}`
+      : d.to.startsWith("/channels/") ? bound(`channel:${d.to.slice("/channels/".length)}`, d.binding) : bound("live:manager", data.live?.question?.binding);
+    put({ title: d.title, detail: d.detail, to: d.to, target, messageId: d.reminderId ?? d.messageId, action: "Reply" });
   }
   for (const a of data.assignments ?? []) {
     if (!a.decision && !a.live?.question) continue;
     put({ title: a.live?.question?.title || `Start ${a.decision?.runId ? "a follow-up" : "work"} on ${a.decision?.jobName}?`,
-      detail: a.decision?.success, to: `/?assignment=${a.id}`,
+      detail: a.decision?.success, to: `/?assignment=${a.id}`, target: bound(`assignment:${a.id}`, a.live?.question?.binding ?? a.decision?.revision),
       action: a.decision || a.live?.question?.method === "confirm" ? "Review" : "Reply" });
   }
-  if (data.live?.question) put({ title: data.live.question.title, to: "/", action: data.live.question.method === "confirm" ? "Review" : "Reply" });
+  if (data.live?.question) put({ title: data.live.question.title, to: "/", target: bound("live:manager", data.live.question.binding), action: data.live.question.method === "confirm" ? "Review" : "Reply" });
 
   const blocks = new Map(data.background?.filter(t => t.blocked && !t.messageId).map(t => [t.key, t]));
   for (const row of inbox?.work?.data ?? []) {
@@ -41,7 +45,7 @@ export function managerNeeds(data: ManagerFrame, inbox: InboxContext | undefined
     const plan = inbox?.plans?.[item.latest.id];
     if (plan && ((item.state === "approval" && item.latest.mode === "propose") ||
         (item.state === "failed" && item.latest.mode === "ask" && item.latest.followUpOf === work.id))) {
-      put({ ...plan, planId: item.latest.id, runId: work.id, to: `/runs/${item.latest.id}`, action: "Review plan" });
+      put({ ...plan, planId: item.latest.id, runId: work.id, target: bound(`plan:${item.latest.id}`, item.reviewRevision), to: `/runs/${item.latest.id}`, action: "Review plan" });
       continue;
     }
     const pending = blocks.get(`item:${item.id}`);
@@ -53,7 +57,7 @@ export function managerNeeds(data: ManagerFrame, inbox: InboxContext | undefined
     const title = itemTitle(item, work.summaryHeadline || block?.title);
     put({ title: block?.next || (release ? `Release ${title.replace(/\.$/, "")}?` : title),
       detail: held ? work.autoReleaseNote?.slice("Needs your release decision:".length).trim() : block ? block.title : work.summaryHeadline ?? undefined,
-      runId: work.id, action: release ? "Review release" : "Review", to: `/runs/${work.id}${release ? "#release" : ""}` });
+      runId: work.id, target: bound(`run:${work.id}`, item.reviewRevision), action: release ? "Review release" : "Review", to: `/runs/${work.id}${release ? "#release" : ""}` });
   }
   return [...needs.values()];
 }

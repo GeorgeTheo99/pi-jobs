@@ -66,6 +66,7 @@ export class Channel extends EventEmitter<{ change: []; close: [] }> {
       WHERE profile = ? AND id > ? ORDER BY id LIMIT ?`).all(this.#key, cursor, MESSAGE_PAGE) as unknown as ManagerMessage[];
   }
   get waiting() { return !!this.#active?.turn.live.question; }
+  get questionBinding() { return this.#active?.turn.live.question?.binding; }
   get questionTitle() {
     const title = this.#active?.turn.live.question?.title;
     return sanitizeText(title?.split(/[\r\n]/, 1)[0]) || undefined;
@@ -253,7 +254,7 @@ export class AgentChannels {
       const session = this.#sessions.get(key);
       const background = this.#checkIns.status(profile);
       return { key, name, latest: Number(latest.get(key)!.id), unread: Number(unread.get(key)!.n),
-        waiting: session?.waiting ?? false, question: session?.questionTitle, busy: session?.busy ?? false,
+        waiting: session?.waiting ?? false, question: session?.questionTitle, questionBinding: session?.questionBinding, busy: session?.busy ?? false,
         ...(background && { background }) };
     });
   }

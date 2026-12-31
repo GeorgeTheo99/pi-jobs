@@ -372,7 +372,7 @@ export class ManagerTurn {
     const display = body && boundary >= 0 ? this.#localLinks(body.slice(0, boundary)) + body.slice(boundary)
       : body && this.#localLinks(body);
     const question: ManagerQuestion = {
-      id, method, title, ...(choices && (customOption ? { options: choices.slice(0, -1), allowCustom: true } : { options: choices })),
+      id, binding: randomUUID(), method, title, ...(choices && (customOption ? { options: choices.slice(0, -1), allowCustom: true } : { options: choices })),
       ...(display !== undefined && { message: display }), ...(typeof placeholder === "string" && { placeholder }),
       ...(typeof prefill === "string" && { prefill }),
     };

@@ -19,6 +19,7 @@ import { monitorWork } from "./work-monitor.ts";
 import { finishTasks, reconcileTasks, type SavedTask } from "./manager-tasks.ts";
 import { cleanReportDetail, humanJobSubject, syncReports } from "./manager-reports.ts";
 import { Assignments } from "./assignments.ts";
+import { DecisionDiscussions } from "./manager-discussions.ts";
 import { ManagerTurn } from "./manager-rpc.ts";
 import type { ManagerAnswer, ManagerHistory, ManagerMessage, ManagerState } from "./manager-types.ts";
 import type { Run, Store } from "./store.ts";
@@ -78,6 +79,7 @@ interface Options {
 export class JobManager extends EventEmitter<{ change: []; close: [] }> {
   readonly channels: AgentChannels;
   readonly assignments: Assignments;
+  readonly discussions: DecisionDiscussions;
   readonly #options: Options;
   readonly #store: Store;
   readonly #now: () => number;
@@ -113,6 +115,7 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
       share: (key, id) => this.channels.sharedMessage(key, id),
       role: () => this.#role(), changed: () => this.emit("change"),
     });
+    this.discussions = new DecisionDiscussions(this, { ...options, now: this.#now });
     seedQuestions(this.#store);
     // Existing Full Auto installations should pick up the backlog on upgrade,
     // not wait for someone to send another message or change the Inbox.
@@ -284,7 +287,7 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
   }
 
   #busy() { return !!this.#execution || !!this.#checking || !!this.#reviewing || !!this.#triaging || !!this.#reading; }
-  busyForUpdate() { return this.#busy() || this.channels.busy() || this.assignments.busy; }
+  busyForUpdate() { return this.#busy() || this.channels.busy() || this.assignments.busy || this.discussions.busy; }
 
   #inbox(): Promise<Brief> {
     // Use the same local, cached merge check as the Inbox. A manual merge can retire a review
@@ -1004,6 +1007,6 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
     this.#active?.stop();
     this.#review?.stop();
     this.#triage?.stop();
-    await Promise.allSettled([this.#checking, this.#reading, this.#execution, this.#reviewing, this.#triaging, this.#interactive?.shutdown(), this.channels.shutdown(), this.assignments.shutdown()]);
+    await Promise.allSettled([this.#checking, this.#reading, this.#execution, this.#reviewing, this.#triaging, this.#interactive?.shutdown(), this.channels.shutdown(), this.assignments.shutdown(), this.discussions.shutdown()]);
   }
 }

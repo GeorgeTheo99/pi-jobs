@@ -232,6 +232,80 @@ test("the work summary links to decisions, open outcomes and active work without
   expect(api.tellManager).not.toHaveBeenCalled();
 });
 
+test("Discuss keeps a decision open through multiple questions and preserves the normal reply and chat drafts", async () => {
+  const decisions = [{ messageId: 11, title: "Keep the archive?", detail: "It preserves reports.", source: "Main Chat", to: "/?reply=11" }];
+  const thread = { agent: "Main Chat", revision: "exact-decision",
+    turns: [] as Awaited<ReturnType<typeof api.decisionDiscussion>>["turns"] };
+  vi.spyOn(api, "decisionDiscussion").mockImplementation(async () => structuredClone(thread));
+  const ask = vi.spyOn(api, "discussDecision").mockImplementation(async (_, body) => {
+    const id = thread.turns.length + 1;
+    thread.turns.push({ id, question: body.question, answer: id === 1 ? "It takes one day." : "About two dollars.", at: 1, status: "completed" });
+    return { id };
+  });
+  vi.spyOn(api, "managerQuestion").mockResolvedValue({ id: 11, at: 10, text: decisions[0].title, dismissed: false });
+  vi.spyOn(api, "dismissQuestion").mockResolvedValue({});
+  const visit = inboxVisit();
+  visit.saveReply(11, "An unsent decision");
+  setChatDraft("job-manager", "An unrelated assignment");
+  render(<MemoryRouter initialEntries={["/?view=needs-you"]}><Routes>
+    <Route element={<Outlet context={{ visit, data: [], decisions }} />}><Route path="/" element={<Manager />} /></Route>
+  </Routes></MemoryRouter>);
+  await act(async () => frame({ assignments: [] }));
+  fireEvent.click(screen.getByRole("link", { name: "Discuss: Keep the archive?" }));
+  const field = await screen.findByRole("textbox", { name: "Ask Main Chat" });
+  expect(ask).not.toHaveBeenCalled();
+  expect(screen.getByText(/won’t answer this request/)).toBeTruthy();
+  fireEvent.change(field, { target: { value: "How long would this take?" } });
+  fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+  await screen.findByText("It takes one day.");
+  expect(ask).toHaveBeenCalledWith("question:11", { question: "How long would this take?", revision: "exact-decision", requestId: expect.any(String) });
+  fireEvent.change(field, { target: { value: "How much?" } });
+  fireEvent.keyDown(field, { key: "Enter" });
+  await screen.findByText("About two dollars.");
+  expect(ask).toHaveBeenCalledTimes(2);
+  fireEvent.change(field, { target: { value: "And next month?" } });
+  fireEvent.click(screen.getByRole("link", { name: "← Needs you" }));
+  expect(screen.getByRole("button", { name: "Needs you (1)" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("link", { name: /Discuss: Keep/ }));
+  expect(await screen.findByDisplayValue("And next month?")).toBeTruthy();
+  expect(screen.getByText("It takes one day.")).toBeTruthy();
+  expect(screen.getByText("About two dollars.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("link", { name: "Reply →" }));
+  expect(await screen.findByDisplayValue("An unsent decision")).toBeTruthy();
+  expect(api.assignManager).not.toHaveBeenCalled();
+  expect(api.answerManager).not.toHaveBeenCalled();
+  expect(api.dismissQuestion).not.toHaveBeenCalled();
+  setChatDraft("discuss:question:11:exact-decision", "");
+});
+
+test("a lost discussion receipt reuses the request ID and Stop targets only the side thread", async () => {
+  const decisions = [{ messageId: 4, title: "Keep this build?", source: "Main Chat", to: "/?reply=4" }];
+  const thread = { agent: "Main Chat", revision: "same-build", turns: [] as Awaited<ReturnType<typeof api.decisionDiscussion>>["turns"] };
+  vi.spyOn(api, "decisionDiscussion").mockImplementation(async () => structuredClone(thread));
+  const ask = vi.spyOn(api, "discussDecision").mockRejectedValueOnce(new Error("Not connected")).mockImplementationOnce(async (_, body) => {
+    thread.turns.push({ id: 83, question: body.question, answer: null, at: 2, status: "running" });
+    return { id: 83 };
+  });
+  const stop = vi.spyOn(api, "stopDiscussion").mockImplementation(async () => { thread.turns[0].status = "stopped"; return {}; });
+  render(<MemoryRouter initialEntries={["/?view=needs-you&discuss=question:4"]}><Routes>
+    <Route element={<Outlet context={{ data: [], decisions }} />}><Route path="/" element={<Manager />} /></Route>
+  </Routes></MemoryRouter>);
+  await act(async () => frame({ assignments: [] }));
+  fireEvent.change(await screen.findByRole("textbox", { name: "Ask Main Chat" }), { target: { value: "What happens?" } });
+  fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+  expect(await screen.findByText("Not connected")).toBeTruthy();
+  fireEvent.click(screen.getByRole("link", { name: "← Needs you" }));
+  fireEvent.click(screen.getByRole("link", { name: /Discuss: Keep this build/ }));
+  await screen.findByDisplayValue("What happens?");
+  fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
+  await screen.findByText("Stopped.");
+  expect(ask.mock.calls[0]).toEqual(ask.mock.calls[1]);
+  expect(stop).toHaveBeenCalledWith("question:4", 83);
+  expect(api.stopManager).not.toHaveBeenCalled();
+  expect(api.assignManager).not.toHaveBeenCalled();
+});
+
 test("the home summary includes outstanding replies even with no waiting items", async () => {
   const decisions = [{ messageId: 20, title: "Should I include mobile?", source: "Main Chat", to: "/?reply=20" }];
   vi.spyOn(api, "jobs").mockResolvedValue([]);
@@ -283,6 +357,8 @@ test("Needs you separates blockers from ten routine updates, links the exact act
   expect(list.getByText(decisions[0].detail)).toBeTruthy();
   expect(list.getByRole("link", { name: /Reply: Should we keep/ }).getAttribute("href")).toBe("/?reply=11");
   expect(list.getByRole("link", { name: /Review plan:/ }).getAttribute("href")).toBe("/runs/33");
+  expect(list.getByRole("link", { name: /Discuss: Which map/ }).getAttribute("href")).toBe("/?view=needs-you&discuss=plan:33");
+  expect(list.getByRole("link", { name: /Discuss: Release/ }).getAttribute("href")).toBe("/?view=needs-you&discuss=run:47");
   expect(list.getByRole("link", { name: /Review release:/ }).getAttribute("href")).toBe("/runs/47#release");
   expect(list.queryByRole("button", { name: "State map" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Conversation" }));
@@ -332,7 +408,9 @@ test("Needs you follows live assignment and channel decisions, not unread messag
   const list = within(screen.getByRole("region", { name: "Needs you" }));
   expect(list.getAllByRole("listitem")).toHaveLength(2);
   expect(list.getByRole("link", { name: /Review: Approve/ }).getAttribute("href")).toBe("/?assignment=9");
-  expect(list.getByRole("link", { name: /Which image/ }).getAttribute("href")).toBe("/channels/design");
+  expect(list.getByRole("link", { name: /Reply: Which image/ }).getAttribute("href")).toBe("/channels/design");
+  expect(list.getByRole("link", { name: /Discuss: Which image/ }).getAttribute("href")).toBe("/?view=needs-you&discuss=channel:design");
+  expect(list.getByRole("link", { name: /Discuss: Approve/ }).getAttribute("href")).toBe("/?view=needs-you&discuss=assignment:9");
   await act(async () => frame({ assignments: [{ ...assigned, live: undefined, status: "completed" }] }));
   expect(list.getAllByRole("listitem")).toHaveLength(1);
   expect(list.queryByText("Old plan?")).toBeNull();

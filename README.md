@@ -566,6 +566,18 @@ plan or release review. Picking a suggested direction prepares an editable draft
 doesn't submit a reply, approve work or release anything. Open requests have an amber
 **Needs you** marker in the conversation. **Update** is informational. The Inbox still
 lists all waiting work, not just the decisions in this view.
+
+**Ask before deciding.** In **Needs you**, select **Discuss** on a question, plan,
+approval or release. Ask as many follow-ups as you need. The discussion uses the
+current decision and recent exchanges, not a shared tool session. It runs with tools
+off and cannot answer a dialog or start work. Even “yes” here is only discussion.
+Use **Reply** or **Review** to make the actual decision.
+
+Main Chat handles its own requests; an agent’s live question stays with that agent.
+Each discussion is private to your sign-in token and separate from Main Chat history.
+Reopen **Discuss** on the same pending decision to continue. **Stop** cancels only
+the current explanation. If the request changes, review the new decision first.
+The selected Pi launcher must support tool-free turns.
 The same conversation follows you across devices. On wide screens, **Work** links
 to waiting items, open outcomes and recent work in progress. **Ask Main Chat** in Factory or
 Outcomes adds a question to your draft without sending it or answering any pending confirmation.

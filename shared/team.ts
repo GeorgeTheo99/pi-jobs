@@ -21,6 +21,7 @@ export interface AgentBackground {
 export interface AgentChannel {
   background?: AgentBackground;
   key: string; name: string; latest: number; waiting: boolean; busy?: boolean; unread?: number; question?: string;
+  questionBinding?: string;
 }
 export interface AgentMail {
   relatedRun?: number;

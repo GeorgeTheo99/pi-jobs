@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.72.0",
+  "version": "0.73.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Needs you separates open questions, approvals and release decisions from routine Main Chat updates. Background checks keep their results when Pi clears its status display, revisit questions as evidence changes, and recognize combined verification already in progress."
+    "releaseNotes": "Open Needs you → Discuss to ask follow-up questions without answering, approving or pausing the work. Each decision has its own read-only discussion, separate from your reply and the main conversation. Repeated requests about the same work stay together."
   },
   "private": true,
   "license": "Apache-2.0",

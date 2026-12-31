@@ -62,6 +62,7 @@ export function QuestionThread({ id }: { id: number }) {
             <textarea className="field text-base" rows={3} aria-label={`Reply to ${name}`} placeholder={`Reply to ${name}…`}
               maxLength={20000} value={draft} readOnly={busy} onChange={e => { setDraft(e.target.value); visit.saveReply(id, e.target.value); }} />
             <div className="flex flex-wrap items-center justify-between gap-2">
+              <Link className="btn btn-ghost btn-sm text-amber" to={`/?view=needs-you&discuss=question:${id}`}>Discuss</Link>
               <button type="button" className="btn btn-ghost btn-sm" disabled={busy || !!error} onClick={() => void change("dismiss")}>Dismiss without replying</button>
               <button type="submit" className="btn btn-primary" disabled={busy || !!error || !draft.trim()}>Send reply</button>
             </div>

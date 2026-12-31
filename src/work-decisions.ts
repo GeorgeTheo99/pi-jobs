@@ -50,15 +50,18 @@ export function parseDecision(store: Store, text: string) {
   } catch { return null; }
 }
 
+export function assertCurrentWork(store: Store, card: WorkDecision) {
+  const fresh = preview(store, { ...(card.runId ? { runId: card.runId } : { jobId: card.jobId }),
+    instructions: card.instructions, ...(card.success && { success: card.success }) });
+  if (fresh?.revision !== card.revision) throw new HttpError(409, "The work changed. Decline this draft and ask for a new review.");
+}
+
 export function resolveWork(store: Store, runner: Runner, assignment: number, revision: unknown, accept: unknown, owner: string) {
   const row = store.db.prepare("SELECT decision FROM manager_assignments WHERE id=? AND status='completed'").get(assignment);
   const card: WorkDecision | undefined = row?.decision ? JSON.parse(String(row.decision)) : undefined;
   if (!card || typeof accept !== "boolean" || card.revision !== revision) throw new HttpError(409, "That decision is no longer available.");
   // One synchronous claim before queueing. Even a crash between queue and receipt cannot replay it.
-  if (accept) {
-    const fresh = preview(store, { ...(card.runId ? { runId: card.runId } : { jobId: card.jobId }), instructions: card.instructions, ...(card.success && { success: card.success }) });
-    if (fresh?.revision !== revision) throw new HttpError(409, "The work changed. Decline this draft and ask for a new review.");
-  }
+  if (accept) assertCurrentWork(store, card);
   const claimed = store.db.prepare("UPDATE manager_assignments SET decision=NULL,declined_run=?,updated_at=? WHERE id=? AND decision=?")
     .run(!accept ? card.runId ?? null : null, Date.now(), assignment, String(row!.decision));
   if (!claimed.changes) throw new HttpError(409, "This decision has already been handled.");
