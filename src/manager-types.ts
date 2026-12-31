@@ -14,6 +14,10 @@ export interface ManagerMessage {
 /** A finished message asking for a reply, never a live confirmation or an execution decision. */
 export interface ReplyNeeded {
   messageId: number;
+  /** The latest wording can change; the original reply target never does. */
+  reminderId?: number;
+  /** Context for grouping and rechecking only, never an action target. */
+  runIds?: number[];
   assignmentId?: number;
   title: string;
   detail: string;
@@ -26,7 +30,7 @@ export interface QuestionThread {
   at: number;
   assignmentId?: number;
   dismissed: boolean;
-  /** The requested retry already ran. This is evidence, not an inferred answer. */
+  /** The requested work already started. This is evidence, not an inferred answer. */
   handledByRun?: number;
   response?: { id: number; status: ManagerAssignment["status"] };
 }

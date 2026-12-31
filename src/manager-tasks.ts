@@ -56,8 +56,16 @@ export function reconcileTasks(store: Store, previous: SavedTask[], inbox: {
     }
   }
   for (const target of targets.values()) add(target, inbox.snapshot[target.key]!);
-  for (const q of questions) add({ key: `question:${q.messageId}`, messageId: q.messageId, title: q.title,
-    next: "Check whether your input is still needed" }, String(q.messageId), q.at + 720 * MINUTE);
+  for (const q of questions) {
+    const key = `question:${q.messageId}`;
+    // A linked result can answer a question long before its next reminder.
+    const links = q.runIds?.slice(0, 12).map(id => {
+      const run = store.getRun(id);
+      return run && [id, run.status, inbox.snapshot[`item:${run.itemId}`] ?? null];
+    });
+    add({ key, messageId: q.messageId, title: q.title, next: "Check whether your input is still needed" },
+      JSON.stringify([q.messageId, links]), prior.has(key) ? now : q.at + 720 * MINUTE);
+  }
   tasks.sort((a, b) => (a.nextAt ?? Infinity) - (b.nextAt ?? Infinity));
   // Bound each turn, not the backlog. Unrelated changes must not reset a task's
   // backoff. The next pass resumes with the oldest unprocessed result.

@@ -14,12 +14,26 @@ function question(text: string) {
   return { title, detail: sanitizeText(body, 165) };
 }
 
+/** Only the leading question supplies context. Later paragraphs can discuss
+ * unrelated work. These references never authorize any mutation. */
+function references(text: string) {
+  const first = text.split("?", 1)[0]!;
+  return [...new Set(Array.from(first.matchAll(/\]\(\/runs\/(\d+)\)/g), m => Number(m[1])).filter(Number.isSafeInteger))];
+}
+
 /** Called only after a successful, final assistant reply or a Main Chat review, not for
  * intermediate tool messages, confirmations, reports, or existing item decision cards. */
-export function recordQuestion(store: Store, text: string | null, assignmentId: number | null, reviewId?: number) {
+export function recordQuestion(store: Store, text: string | null, assignmentId: number | null, reviewId?: number, revisiting: number[] = []) {
   const prompt = text && question(text);
   if (!prompt) return;
   // A recurring reminder is still one question. Keep its original reply target.
+  if (reviewId && revisiting.length) {
+    const links = JSON.stringify(references(text));
+    const prior = pendingQuestions(store).find(q => revisiting.includes(q.messageId) && q.title === prompt.title &&
+      JSON.stringify(q.runIds ?? []) === links);
+    if (prior && store.db.prepare(`UPDATE manager_questions SET reminder_id=?
+      WHERE message_id=? AND answered_by IS NULL AND NOT dismissed`).run(reviewId, prior.messageId).changes) return;
+  }
   if (reviewId && store.db.prepare(`SELECT 1 FROM manager_questions q JOIN manager_messages m ON m.id=q.message_id
     WHERE q.answered_by IS NULL AND NOT q.dismissed AND m.assignment_id IS ? AND m.text=? LIMIT 1`).get(assignmentId, text)) return;
   const id = reviewId ?? store.db.prepare(`SELECT id FROM manager_messages WHERE assignment_id IS ?
@@ -31,7 +45,9 @@ export function recordQuestion(store: Store, text: string | null, assignmentId: 
 /** Carry open prompts across the upgrade, without reviving the whole chat archive.
  * Old replies weren't linked to questions: stop at the last owner message. */
 export function seedQuestions(store: Store) {
-  if (store.db.prepare("SELECT 1 FROM settings WHERE key='managerQuestions:v1'").get()) return;
+  // Older RPC clients dropped final replies followed by display-only events.
+  // Repair only the still-unanswered tail; never reopen dismissed or linked rows.
+  if (store.db.prepare("SELECT value FROM settings WHERE key='managerQuestions:v1'").get()?.value === "2") return;
   store.transaction(() => {
     const rows = store.db.prepare(`SELECT m.id,m.role,m.text,m.assignment_id FROM manager_messages m
       LEFT JOIN manager_assignments a ON m.assignment_id=a.id
@@ -50,23 +66,26 @@ export function seedQuestions(store: Store) {
       if (row.role === "review" && (text.includes("[View plan](/runs/") || text.startsWith("**Should we release the [changes for "))) continue;
       recordQuestion(store, text, scope, Number(row.id));
     }
-    store.db.exec("INSERT INTO settings(key,value) VALUES ('managerQuestions:v1','true')");
+    store.db.exec("INSERT OR REPLACE INTO settings(key,value) VALUES ('managerQuestions:v1','2')");
   });
 }
 
 /** A plan already has a waiting item. Show the owner's actual choice there,
  * not a second reminder or another way to authorize it. */
 export function planQuestions(store: Store) {
-  const rows = store.db.prepare(`SELECT substr(m.text,1,1400) AS text, r.id AS planId FROM manager_messages m
+  const rows = store.db.prepare(`SELECT m.id AS messageId, m.suggestions, substr(m.text,1,1400) AS text, r.id AS planId FROM manager_messages m
     JOIN runs r ON r.id = json_extract(m.suggestions,'$.planId')
-    WHERE m.role='review' AND m.suggestions IS NOT NULL AND r.mode IN ('ask','propose')
+    JOIN runs w ON w.id=r.follow_up_of AND w.item_id=r.item_id
+    WHERE m.role='review' AND m.suggestions IS NOT NULL AND r.status='succeeded'
+      AND ((r.mode='propose' AND w.status='awaiting_approval') OR (r.mode='ask' AND w.status IN ('failed','timed_out')))
       AND r.id=(SELECT max(id) FROM runs WHERE item_id=r.item_id)
       AND NOT EXISTS (SELECT 1 FROM runs w WHERE w.item_id=r.item_id AND w.closed_at IS NOT NULL)
     ORDER BY m.id`).all();
-  const plans: Record<string, { title: string; detail: string }> = {};
+  const plans: Record<string, { title: string; detail: string; messageId: number; choices: string[] }> = {};
   for (const row of rows) {
     const [title, ...detail] = String(row.text).replace(/\[View plan\]\(\/runs\/\d+\)/g, "").replaceAll("**", "").split("\n");
-    if (title) plans[Number(row.planId)] = { title: sanitizeText(title, 350), detail: sanitizeText(detail.join(" "), 240) };
+    if (title) plans[Number(row.planId)] = { title: sanitizeText(title, 350), detail: sanitizeText(detail.join(" "), 240),
+      messageId: Number(row.messageId), choices: JSON.parse(String(row.suggestions)).choices };
   }
   return plans;
 }
@@ -78,12 +97,46 @@ const uncertain = "('failed','interrupted','stopped')";
 /** A standalone “retry now?” can be followed by an independent Main Chat
  * assignment. Only an actual later command receipt for that exact job makes
  * the old reminder obsolete. Never infer approval from words like “yes”. */
-export function retryReceipt(store: Store, messageId: number) {
-  const message = store.db.prepare(`SELECT m.text,m.at FROM manager_questions q JOIN manager_messages m ON q.message_id=m.id
+export function workReceipt(store: Store, messageId: number) {
+  const message = store.db.prepare(`SELECT m.text,m.at,m.role FROM manager_questions q JOIN manager_messages m ON q.message_id=m.id
     WHERE m.id=? AND q.answered_by IS NULL AND NOT q.dismissed`).get(messageId);
   if (!message) return;
+  const text = String(message.text);
+  const title = question(text)?.title ?? "";
+  // A combined verification already in progress is work, not a request to
+  // authorize testing again. Require a later isolated dispatch in the same
+  // checkout explicitly naming every linked revision. Never infer release
+  // consent or resolve a choice between alternatives from a job name.
+  const preparation = /^(should|shall) (I|we) prepare .+ for (one|a single) release\?$/i.test(title);
+  const testing = /^(should|shall) (I|we) (test|verify|compare) .+ together(?: with .+)?\?$/i.test(title);
+  const scope = preparation ? title.replace(/ for (one|a single) release\?$/i, "") : title;
+  if (message.role === "review" && (preparation || testing) &&
+      !/\b(or|release|deploy|publish|ship|push|production|live|access|permissions?|credentials?|automatic|enable|disable|approve|charge|delete)\b/i.test(scope)) {
+    const ids = references(text);
+    if (ids.length < 2 || ids.length > 12) return;
+    const sources = ids.map(id => store.getRun(id));
+    const repo = sources[0] && store.getJob(sources[0].jobId)?.repoPath;
+    if (!repo || sources.some(r => !r || r.mode !== "change" || !r.headCommit || !/^[0-9a-f]{12,64}$/i.test(r.headCommit) ||
+        store.getJob(r.jobId)?.repoPath !== repo)) return;
+    const heads = sources.map(r => r!.headCommit!.toLowerCase());
+    if (new Set(heads.map(h => h.slice(0, 12))).size !== ids.length) return;
+    const runs = store.db.prepare(`SELECT r.id, coalesce(r.instructions,'') || ' ' || coalesce(r.payload,'') AS brief
+      FROM runs r JOIN jobs j ON j.id=r.job_id
+      WHERE r.id>? AND r.created_at>=? AND r.mode='change' AND r.trigger='manual'
+      AND j.repo_path=? AND j.kind='agent' AND NOT j.auto_release AND r.closed_at IS NULL
+      AND (r.status IN ('queued','running') OR (r.status='succeeded' AND r.check_status='passed'))
+      AND (r.requested_by='Job Manager' OR EXISTS (SELECT 1 FROM manager_assignment_runs a WHERE a.run_id=r.id))
+      ORDER BY r.id DESC LIMIT 40`).all(Math.max(...ids), new Date(Number(message.at)).toISOString(), repo);
+    for (const candidate of runs) {
+      const brief = String(candidate.brief).trim().toLowerCase();
+      if (!/^(?:test|verify|integrate and (?:test|verify))\b.{0,200}\b(?:together|combined|jointly)\b/.test(brief)) continue;
+      const commits = brief.match(/\b[a-f0-9]{12,64}\b/g) ?? [];
+      if (heads.every(head => commits.some(commit => head.startsWith(commit)))) return Number(candidate.id);
+    }
+    return;
+  }
   const match = /^(?:should|shall) (?:I|we) (?:retry|rerun) \[([^\]\n]+)\]\(\/runs\/(\d+)\)(?: once)?(?: now)?\?(?:\s|$)/i
-    .exec(String(message.text).replaceAll("**", "").trim());
+    .exec(text.replaceAll("**", "").trim());
   if (!match) return;
   const linked = store.getRun(Number(match[2]));
   if (!linked) return;
@@ -109,11 +162,12 @@ export function retryReceipt(store: Store, messageId: number) {
 }
 
 export function questionThread(store: Store, id: number): QuestionThread {
-  const row = store.db.prepare(`SELECT m.text,m.at,m.assignment_id,q.dismissed,a.id,a.status
+  const row = store.db.prepare(`SELECT coalesce(n.text,m.text) AS text,coalesce(n.at,m.at) AS at,m.assignment_id,q.dismissed,a.id,a.status
     FROM manager_questions q JOIN manager_messages m ON q.message_id=m.id
+    LEFT JOIN manager_messages n ON n.id=q.reminder_id
     LEFT JOIN manager_assignments a ON a.id=q.answered_by WHERE q.message_id=?`).get(id);
   if (!row) throw new HttpError(404, "Question not found.");
-  const handledByRun = retryReceipt(store, id);
+  const handledByRun = workReceipt(store, id);
   return { id, text: String(row.text), at: Number(row.at), dismissed: !!row.dismissed,
     ...(handledByRun && { handledByRun }),
     ...(row.assignment_id && { assignmentId: Number(row.assignment_id) }),
@@ -121,14 +175,16 @@ export function questionThread(store: Store, id: number): QuestionThread {
 }
 
 export function pendingQuestions(store: Store): ReplyNeeded[] {
-  const rows = store.db.prepare(`SELECT m.id,m.assignment_id,m.at,substr(m.text,1,1400) AS text,a.status
+  const rows = store.db.prepare(`SELECT m.id,m.assignment_id,q.reminder_id,coalesce(n.at,m.at) AS at,substr(coalesce(n.text,m.text),1,1400) AS text,a.status
     FROM manager_questions q JOIN manager_messages m ON q.message_id=m.id
+    LEFT JOIN manager_messages n ON n.id=q.reminder_id
     LEFT JOIN manager_assignments a ON a.id=q.answered_by
-    WHERE (q.answered_by IS NULL OR a.status IN ${uncertain}) AND NOT q.dismissed ORDER BY m.id DESC`).all();
+    WHERE (q.answered_by IS NULL OR a.status IN ${uncertain}) AND NOT q.dismissed ORDER BY coalesce(n.id,m.id) DESC`).all();
   return rows.flatMap(row => {
     const prompt = question(String(row.text));
-    if (prompt && /^(should|shall) (I|we) (retry|rerun) /i.test(prompt.title) && retryReceipt(store, Number(row.id))) return [];
-    return prompt ? [{ messageId: Number(row.id), ...(row.assignment_id && { assignmentId: Number(row.assignment_id) }),
+    const runIds = references(String(row.text));
+    if (prompt && runIds.length && workReceipt(store, Number(row.id))) return [];
+    return prompt ? [{ messageId: Number(row.id), ...(row.reminder_id && { reminderId: Number(row.reminder_id) }), ...(runIds.length && { runIds }), ...(row.assignment_id && { assignmentId: Number(row.assignment_id) }),
       at: Number(row.at), ...prompt, ...(row.status && { detail: `Reply ${row.status}. Check what ran before continuing.` }) }] : [];
   });
 }

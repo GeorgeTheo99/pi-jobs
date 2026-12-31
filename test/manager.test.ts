@@ -13,7 +13,7 @@ import { candidate, readDecision } from "../src/manager-work.ts";
 import { validateDecision } from "../src/agent-decisions.ts";
 import { JobManager } from "../src/manager.ts";
 import { managerPrompt } from "../src/manager-prompt.ts";
-import { recordQuestion, retryReceipt } from "../src/manager-questions.ts";
+import { recordQuestion, workReceipt } from "../src/manager-questions.ts";
 import type { ManagerFrame } from "../src/manager-types.ts";
 import { Scheduler } from "../src/scheduler.ts";
 import { FAKE_AGENT, setup, waitForFinish } from "./helpers.ts";
@@ -193,6 +193,31 @@ test("an investigating agent's open choice reaches the owner without starting th
   assert.equal(manager.attention().plans[proposal.id]?.title, "Keep a local copy?");
   assert.equal(manager.attention().questions.length, 0, "the plan belongs on the item, not a duplicate reminder");
   assert.equal(store.getRun(work.id)?.status, "awaiting_approval");
+});
+
+test("a plan without shortcuts is still actionable, but an old proposal cannot block a failed implementation", async t => {
+  const { manager, store, jobInput, runner, advance } = fixture(t);
+  runner.pump = () => {};
+  const job = store.createJob(jobInput({ approveRuns: true }), null);
+  const work = store.createRun(job.id, "watch", "pi", null, "awaiting_approval");
+  manager.setHeartbeat(true);
+  await until(manager);
+  manager.setAutonomous(true);
+  await manager.check();
+  const proposal = store.itemRuns(work.id).at(-1)!;
+  store.updateRun(proposal.id, { status: "succeeded", summary: "Which customers?", structuredResult: {
+    plan: "decision", headline: "Which customers should get access?", summary: "I recommend starting with staff.",
+  } });
+  advance(5);
+  await manager.check();
+  await until(manager);
+  const plan = manager.attention().plans[proposal.id];
+  assert.equal(plan?.title, "Which customers should get access?");
+  assert.deepEqual(plan?.choices, []);
+  assert.equal(manager.history().messages.find(m => m.id === plan?.messageId)?.suggestions?.planId, proposal.id);
+  store.updateRun(work.id, { status: "failed" });
+  assert.equal(manager.attention().plans[proposal.id], undefined);
+  assert.equal(store.itemRuns(work.id).at(-1)?.id, proposal.id);
 });
 
 test("an inconclusive independent review is rechecked once, without replay or a permission question", async t => {
@@ -1152,6 +1177,60 @@ test("a separate manual retry reconciles only the exact old retry reminder, not 
   assert.equal(store.db.prepare("SELECT answered_by FROM manager_questions WHERE message_id=?").get(id)?.answered_by, null);
 });
 
+test("a scheduled reminder refreshes advice on the original reply target, including after restart", async t => {
+  const { manager, store, request, options } = await serverFixture(t);
+  const add = (advice: string, revisiting: number[] = []) => {
+    const text = `Which map should open first? ${advice}`;
+    const id = Number(store.db.prepare("INSERT INTO manager_messages(role,text,at) VALUES('review',?,?)").run(text, options.now()).lastInsertRowid);
+    recordQuestion(store, text, null, id, revisiting);
+    return id;
+  };
+  const original = add("I recommend the city.");
+  const latest = add("Use the state map now that it loads quickly.", [original]);
+  const pending = manager.attention().questions;
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0]?.messageId, original);
+  assert.equal(pending[0]?.reminderId, latest);
+  assert.match(pending[0]!.detail, /state map/);
+  assert.match((await (await request(`/questions/${original}`)).json() as { text: string }).text, /state map/);
+  assert.equal((await request(`/questions/${latest}`)).status, 404, "the reminder isn't another decision");
+  const restarted = new JobManager(options);
+  try { assert.deepEqual(restarted.attention().questions, pending); } finally { await restarted.shutdown(); }
+});
+
+test("a matching joint check supersedes a testing prompt without answering a product choice or approving release", async t => {
+  const { manager, store, options, jobInput, request } = await serverFixture(t);
+  const job = store.createJob(jobInput({ name: "Checkout" }), null);
+  const ids = ["a", "b"].map(letter => store.updateRun(store.createRun(job.id, "manual", "pi", null).id,
+    { status: "succeeded", commits: 1, headCommit: letter.repeat(40) }).id);
+  const refs = `[receipts](/runs/${ids[0]}) and [totals](/runs/${ids[1]})`;
+  const post = (text: string) => {
+    const id = Number(store.db.prepare("INSERT INTO manager_messages(role,text,at) VALUES('review',?,?)").run(text, options.now()).lastInsertRowid);
+    recordQuestion(store, text, null, id);
+    return id;
+  };
+  const testId = post(`Should I test ${refs} together? I recommend it.`);
+  const choice = post(`Should we publish ${refs} together? You decide.`);
+  const diff = post(`Should we test ${refs} or wait for mobile?`);
+  const risk = post(`Should I test ${refs} together and release them?`);
+  const prep = post(`Should I prepare ${refs} for one release?`);
+  const dispatch = (payload: string) => store.updateRun(store.createRun(job.id, "manual", "pi", payload).id, { requestedBy: "Job Manager" });
+  dispatch("Check aaaaaaaaaaaa only");
+  dispatch("Review unrelated work; references aaaaaaaaaaaa and bbbbbbbbbbbb");
+  assert.equal(manager.attention().questions.length, 5);
+  const worker = dispatch("Verify aaaaaaaaaaaa together with bbbbbbbbbbbb");
+  assert.deepEqual(manager.attention().questions.map(q => q.messageId), [risk, diff, choice]);
+  assert.equal(workReceipt(store, prep), worker.id);
+  assert.equal(manager.attention().plans[worker.id], undefined);
+  assert.equal(workReceipt(store, testId), worker.id);
+  assert.equal((await request("/assignments", { requestId: "already-checking", replyTo: testId, message: "yes" })).status, 409);
+  store.updateRun(worker.id, { status: "failed" });
+  assert.equal(manager.attention().questions.length, 5, "lost evidence makes the issue visible again");
+  store.updateRun(worker.id, { status: "succeeded", checkStatus: "passed" });
+  assert.equal(manager.attention().questions.length, 3);
+  assert.equal(store.db.prepare("SELECT count(*) AS n FROM manager_questions WHERE dismissed OR answered_by IS NOT NULL").get()?.n, 0);
+});
+
 test("a retry must match the original input, including retries preserving their scheduled trigger", async t => {
   const { manager, request, store, options, jobInput } = await serverFixture(t);
   const job = store.createJob(jobInput({ name: "Ledger", kind: "command", prompt: "", command: "true" }), null);
@@ -1170,11 +1249,11 @@ test("a retry must match the original input, including retries preserving their 
   await until(manager);
   const different = store.createRun(job.id, "manual", "command", "second", "queued", "command");
   manager.dispatched(1, `/api/jobs/${job.id}/run`, different);
-  assert.equal(retryReceipt(store, reminder), undefined, "a different input is not a retry");
+  assert.equal(workReceipt(store, reminder), undefined, "a different input is not a retry");
   const retry = store.createRetry(original, new Date());
   assert.equal(retry.trigger, "schedule");
   manager.dispatched(1, `/api/runs/${original.id}/message`, retry);
-  assert.equal(retryReceipt(store, reminder), retry.id);
+  assert.equal(workReceipt(store, reminder), retry.id);
   assert.equal(manager.attention().questions.length, 1);
 });
 

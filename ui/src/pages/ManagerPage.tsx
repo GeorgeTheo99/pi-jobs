@@ -5,6 +5,8 @@ import type { ManagerAnswer, ManagerAssignment, ManagerLive, ManagerMessage, Man
 import { DEFAULT_MANAGER_NAME, type AgentMail } from "../../../shared/team";
 import { AgentSelect } from "@/components/AgentSelect";
 import { ManagerHeader } from "@/components/ManagerHeader";
+import { ManagerNeeds } from "@/components/ManagerNeeds";
+import { managerNeeds, messageNeed, type Need } from "@/lib/managerNeeds";
 import { QuestionThread } from "@/components/QuestionThread";
 import { MessageUpdate } from "@/components/RelatedWork";
 import { DecisionBody } from "@/components/DecisionBody";
@@ -38,8 +40,8 @@ function useWideBrief() {
   );
 }
 
-const Message = memo(function Message({ message, name, profile, queued, onDraft, replyTo }: {
-  message: ManagerMessage; name: string; profile: boolean; queued?: boolean; onDraft?: (value: string) => void; replyTo?: string;
+const Message = memo(function Message({ message, name, profile, queued, onDraft, need }: {
+  message: ManagerMessage; name: string; profile: boolean; queued?: boolean; onDraft?: (value: string) => void; need?: Need;
 }) {
   const { role, text, at, suggestions } = message;
   const iso = new Date(at).toISOString();
@@ -57,13 +59,14 @@ const Message = memo(function Message({ message, name, profile, queued, onDraft,
       className={
         owner
           ? "ml-auto w-fit max-w-[90%] rounded-xl rounded-br-sm bg-channel/85 px-4 py-2.5"
-          : "max-w-[72ch]"
+          : need ? "max-w-[72ch] border-l-2 border-amber pl-3.5" : "max-w-[72ch]"
       }
     >
       <header className={`mb-1.5 flex items-center gap-2 text-xs text-fog ${owner ? "justify-end" : ""}`}>
         {!owner && !profile && !automated && <img alt="" src={`${import.meta.env.BASE_URL}favicon.svg`} className="size-[18px]" />}
         <strong className={owner ? "sr-only" : "truncate text-[13px] font-semibold text-bone"}>{sender}</strong>
-        {automated && <span className="rounded bg-channel px-1.5 py-0.5 text-[11px] font-medium text-fog">{role === "review" ? "Check-in" : "Run report"}</span>}
+        {need ? <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber"><CircleHelp aria-hidden className="size-3.5" />Needs you</span>
+          : automated && <span className="text-xs text-fog">{role === "review" ? "Update" : "Run report"}</span>}
         {queued && <span role="status">Queued</span>}
         <time className="shrink-0" dateTime={iso} title={dateTime(iso)}>
           {new Date(at).toLocaleString(undefined, { ...(new Date(at).toDateString() !== new Date().toDateString() && { month: "short", day: "numeric" }), hour: "numeric", minute: "2-digit" })}
@@ -73,8 +76,8 @@ const Message = memo(function Message({ message, name, profile, queued, onDraft,
       {role === "report" ? <Report text={text} /> : owner || role === "notification" ? <p className="text-[15px] leading-relaxed whitespace-pre-wrap wrap-anywhere">{text}</p>
         : recorded ? <><p className="mb-2 font-semibold">{recorded.title}</p><DecisionBody title={recorded.title} message={recorded.body} /></>
         : <Markdown text={outcome?.message ?? proposal?.message ?? text} />}
-      {replyTo && <Link className="btn btn-ghost btn-sm mt-2 text-amber" to={replyTo}>Reply</Link>}
-      {suggestions && onDraft && <div role="group" aria-label="Draft a reply" className="mt-3 flex flex-wrap gap-2">
+      {need && <Link className="btn btn-ghost btn-sm mt-2 text-amber" to={need.to}>{need.action}</Link>}
+      {!!suggestions?.choices.length && onDraft && <div role="group" aria-label="Draft a reply" className="mt-3 flex flex-wrap gap-2">
         {suggestions.choices.map(choice => (
           <button type="button" key={choice} className="btn btn-ghost min-h-11 max-w-full whitespace-normal wrap-anywhere"
             onClick={() => onDraft(`For plan #${suggestions.planId}, my preference is: ${choice}`)}>{choice}</button>
@@ -301,13 +304,14 @@ function AssignmentActions({ assignment, messages, offline }: {
 const suggestions = ["What needs my attention?", "What’s ready to release?", "Find related failures"];
 
 function AssignmentThread({ id }: { id: number }) {
+  const fromNeeds = useLocation().state?.fromNeeds;
   const { data, error, refresh } = usePoll(() => api.assignment(id), 3000, [id]);
   useRefreshOnChange(refresh);
   const name = useContext(ManagerName);
   const assignment = data?.assignment;
   return <div className="mx-auto flex h-full max-w-3xl flex-col">
     <nav className="flex min-h-11 shrink-0 items-center justify-between text-sm text-amber">
-      <Link to="/work">← Work</Link>
+      <Link to={fromNeeds ? "/?view=needs-you" : "/work"}>{fromNeeds ? "← Needs you" : "← Work"}</Link>
       <Link to="/">{name}</Link>
     </nav>
     <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-1 pb-8" tabIndex={0} role="region" aria-label="Assignment">
@@ -348,12 +352,13 @@ function Conversation({ profileKey }: { profileKey?: string }) {
   const [params, setParams] = useSearchParams();
   const hasWorkContext = !profileKey && !!inbox?.work;
   const wideBrief = useWideBrief();
-  const showWork = hasWorkContext && wideBrief;
+  const showNeeds = !profileKey && params.get("view") === "needs-you";
+  const showWork = hasWorkContext && wideBrief && !showNeeds;
   const channels = inbox?.channels ?? [];
   const view = params.get("view");
   const team = !profileKey && (!!channels.length || view === "messages");
   const showMail = team && view === "messages";
-  const hideChat = showMail;
+  const hideChat = showMail || showNeeds;
   const [quote, setQuote] = useState<AgentMail | null>(null);
   const { client, data, offline, unavailable, checkAccess, loadEarlier } = useManager(profileKey, !hideChat);
   const profile = profileKey ? data?.channel?.name ?? profileKey : undefined;
@@ -507,14 +512,21 @@ function Conversation({ profileKey }: { profileKey?: string }) {
   const empty = !hasConversation;
   const unread = channels.reduce((n, c) => n + (c.unread ?? 0), 0);
   const waiting = channels.filter(c => c.waiting);
-  const tab = "-mb-px min-h-10 cursor-pointer border-b-2 border-transparent px-1 text-sm font-medium text-fog hover:text-bone aria-pressed:border-amber aria-pressed:text-bone";
-  const switcher = team && <nav aria-label="Communication" className="flex shrink-0 items-center gap-5 border-b border-steel/40">
-    <button className={tab} aria-pressed={!showMail} onClick={() => setParams({})}>Conversation{(question || assignments?.some(a => a.live?.question || a.decision) || inbox?.decisions?.some(d => d.messageId)) && " •"}</button>
-    <button className={tab} aria-pressed={showMail} onClick={() => setParams({ view: "messages" })}>
-      Agent messages{" "}{(unread > 0 || waiting.length > 0) && <span className="ml-2 font-semibold text-amber">
+  const needs = profileKey ? [] : managerNeeds(data, inbox);
+  const canDraft = !profileKey && !quote && !draft && !question && !working && !disabled;
+  const tab = "-mb-px min-h-11 cursor-pointer border-b-2 border-transparent text-xs font-medium text-fog hover:text-bone aria-pressed:border-amber aria-pressed:text-bone sm:text-sm";
+  const switcher = !profileKey && (team || showNeeds || !!needs.length) && <nav aria-label="Communication" className="flex shrink-0 flex-wrap items-center gap-x-3 border-b border-steel/40 sm:gap-x-5">
+    <button className={tab} aria-pressed={!hideChat} onClick={() => setParams({})}>Conversation</button>
+    <button className={tab} aria-pressed={showNeeds} aria-label={`Needs you (${needs.length})`} onClick={() => setParams({ view: "needs-you" })}>
+      <span className={needs.length ? "font-semibold text-amber" : ""}>Needs you</span>
+      {!!needs.length && <span className="ml-1.5 rounded-md bg-amber px-1.5 py-0.5 text-xs font-semibold text-inkwell tabular-nums">{needs.length}</span>}
+    </button>
+    {team && <button className={tab} aria-pressed={showMail} onClick={() => setParams({ view: "messages" })}
+      aria-label={`Agent messages${waiting.length ? " · Needs an answer" : unread ? ` · ${unread} unread` : ""}`}>
+      <span className="max-sm:hidden">Agent messages</span><span className="sm:hidden">Messages</span>{(unread > 0 || waiting.length > 0) && <span className="ml-1 font-semibold text-amber">
         {waiting.length ? "!" : unread}<span className="sr-only">{waiting.length ? " Needs an answer" : " unread"}</span>
       </span>}
-    </button>
+    </button>}
   </nav>;
   const feed = showMail && <AgentMessages channels={channels} manager={name} blocked={!!question || busy} discuss={m => {
     setQuote(m);
@@ -539,8 +551,15 @@ function Conversation({ profileKey }: { profileKey?: string }) {
       </header> : <ManagerHeader data={data} busy={busy} offline={offline} />}
       {!profile && <ErrorNote error={inbox?.channelError ?? null} />}
       {switcher}
-      {hasWorkContext && !wideBrief && <FactoryPulse inbox={inbox} background={data.background} />}
-      {!showMail && !!waiting.length && <Link to="/?view=messages" className="flex min-h-10 items-center text-sm text-amber wrap-anywhere">
+      {showNeeds && <ManagerNeeds needs={needs} pending={!!inbox?.attentionPending || !!inbox?.work && !inbox.work.data}
+        error={offline || !!inbox?.attentionError || !!inbox?.work?.error}
+        onDraft={canDraft ? value => {
+          updateDraft(value);
+          setParams({});
+          requestAnimationFrame(() => editor.current?.focus());
+        } : undefined} />}
+      {hasWorkContext && !wideBrief && !showNeeds && <FactoryPulse inbox={inbox} background={data.background} />}
+      {!hideChat && !!waiting.length && <Link to="/?view=messages" className="flex min-h-10 items-center text-sm text-amber wrap-anywhere">
         {waiting.length === 1 ? `${waiting[0].name} needs an answer` : `${waiting.length} agents need an answer`} →
       </Link>}
       {hideChat && feed}
@@ -561,10 +580,12 @@ function Conversation({ profileKey }: { profileKey?: string }) {
           })}>Earlier messages</button>}
           <div role="log" aria-label="Messages" aria-live="polite" className="space-y-6">
             {conversationThreads(data.messages, assignments).map(({ assignment, messages }) => {
-              const entries = messages.map(message => <Message key={message.id} message={message} name={name} profile={!!profile}
-                replyTo={profileKey ? undefined : inbox?.decisions?.find(d => d.messageId === message.id)?.to}
-                queued={live?.queued?.includes(message.id)} onDraft={message.suggestions && !profileKey && !quote && !draft && !question && !working && !disabled
-                  ? value => { updateDraft(value); editor.current?.focus(); } : undefined} />);
+              const entries = messages.map(message => {
+                const need = messageNeed(message, needs);
+                return <Message key={message.id} message={message} name={name} profile={!!profile} need={need}
+                  queued={live?.queued?.includes(message.id)} onDraft={message.suggestions && canDraft && (!hasWorkContext || need?.planId)
+                    ? value => { updateDraft(value); editor.current?.focus(); } : undefined} />;
+              });
               if (!assignment) return entries[0];
               return <section key={`assignment-${assignment.id}`} id={`assignment-${assignment.id}`} data-assignment tabIndex={-1}
                 aria-label={assignment.title} className="scroll-mt-4 space-y-4 focus-visible:rounded-lg focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-amber/60">

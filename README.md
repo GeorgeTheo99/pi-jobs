@@ -558,8 +558,14 @@ Open **Main Chat** (`/`) and ask “Which failures are related?” or “What's 
 Main Chat aims for an empty Inbox by default. It takes the next step its current
 permissions allow, including investigating failures and testing related fixes together.
 When you need to decide, it asks a specific question, recommends an answer and explains
-what’s blocked. On a phone, the pending question stays above the conversation.
-This does not enable unattended execution or automatic releases on a new installation.
+what’s blocked. This does not enable unattended execution or automatic releases on a new installation.
+
+**Needs you** at the top of Main Chat shows the number of open questions and decisions.
+Open it for a list without routine updates. Each link opens the original conversation,
+plan or release review. Picking a suggested direction prepares an editable draft; it
+doesn't submit a reply, approve work or release anything. Open requests have an amber
+**Needs you** marker in the conversation. **Update** is informational. The Inbox still
+lists all waiting work, not just the decisions in this view.
 The same conversation follows you across devices. On wide screens, **Work** links
 to waiting items, open outcomes and recent work in progress. **Ask Main Chat** in Factory or
 Outcomes adds a question to your draft without sending it or answering any pending confirmation.
@@ -613,7 +619,10 @@ not mark messages read. **Agent messages** still opens the original feed when ne
 The **Work** summary links to active work beside the conversation or above it on smaller screens.
 A “retry now?” reminder can point to the actual attempt instead of asking again, even
 if you started it in a separate assignment. A new message alone never counts as evidence,
-and a failed retry leaves the underlying incident open.
+and a failed retry leaves the underlying incident open. A request to test multiple changes
+together can also be superseded by an actual combined check in the same repository,
+referencing all the revisions. This never counts as permission to release. When linked
+work changes, Main Chat rechecks the question without waiting for its next reminder.
 
 For a new manual agent task or implementation follow-up with no automatic release, Main Chat
 executes isolated worktree work directly when **Autonomous** is on, or offers a saved

@@ -3,7 +3,7 @@ import { agentBrief, epoch, MANAGER, type AgentActor } from "./agent-access.ts";
 import { HttpError } from "./http.ts";
 import { sanitizeText } from "./manager-inbox.ts";
 import { managerPrompt } from "./manager-prompt.ts";
-import { recordQuestion, retryReceipt } from "./manager-questions.ts";
+import { recordQuestion, workReceipt } from "./manager-questions.ts";
 import { isManualTask } from "../shared/team.ts";
 import { decisionPrompt, parseDecision } from "./work-decisions.ts";
 import { ManagerTurn, type TurnOptions } from "./manager-rpc.ts";
@@ -109,7 +109,7 @@ export class Assignments {
     }
     const replying = replyTo && store.db.prepare(`SELECT m.assignment_id FROM manager_questions q
       JOIN manager_messages m ON q.message_id=m.id WHERE q.message_id=? AND NOT q.dismissed AND q.answered_by IS NULL`).get(replyTo);
-    if (replyTo && (!replying || retryReceipt(store, replyTo))) throw new HttpError(409, "This question is no longer waiting for a reply.");
+    if (replyTo && (!replying || workReceipt(store, replyTo))) throw new HttpError(409, "This question is no longer waiting for a reply.");
     const followUpOf = replying && replying.assignment_id ? Number(replying.assignment_id) : input.followUpOf;
     const shared = from && this.#options.share(from.key, from.id);
     const launcher = digest(this.#options.launcher().command);
@@ -237,7 +237,7 @@ export class Assignments {
       const recent = store.db.prepare(`SELECT role,substr(text,1,1000) AS text,assignment_id AS assignment FROM manager_messages
         WHERE id<? AND (role IN ('assistant','review') OR (role='user' AND assignment_id=?))
         ORDER BY (assignment_id IS ?) DESC,id DESC LIMIT 12`).all(Number(request.id), parent ?? null, parent ?? -1);
-      const reply = store.db.prepare(`SELECT m.text FROM manager_questions q JOIN manager_messages m ON q.message_id=m.id
+      const reply = store.db.prepare(`SELECT m.text FROM manager_questions q JOIN manager_messages m ON coalesce(q.reminder_id,q.message_id)=m.id
         WHERE q.answered_by=?`).get(row.id);
       const feedbackId = store.feedbackJobId();
       const other = this.list(0).filter(a => a.id !== row.id).map(a => ({

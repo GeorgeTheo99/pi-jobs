@@ -12,7 +12,7 @@ export type AgentId = string;
 export interface ManagerAttention {
   decisions?: { id: number; title: string }[];
   questions?: ReplyNeeded[];
-  plans?: Record<string, { title: string; detail: string }>;
+  plans?: Record<string, { title: string; detail: string; messageId?: number; choices?: string[] }>;
   liveQuestion?: string;
   handling?: { id: number; title: string; queued: boolean }[];
   name: string;

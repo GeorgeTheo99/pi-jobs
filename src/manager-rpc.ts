@@ -331,6 +331,9 @@ export class ManagerTurn {
   #dialog(event: Packet) {
     const { id, method, title, message, placeholder, prefill, options, timeout } = event;
     if (method !== "select" && method !== "input" && method !== "confirm" && method !== "editor") return;
+    // Display-only requests (e.g. clearing a widget after agent_end) are not
+    // another turn. Only a real dialog invalidates the preceding answer.
+    this.finalReply = null;
     if (typeof id !== "string" || !id || this.#questions.has(id)) return this.#fail("Pi sent an invalid question.");
     // Don't turn a background check into an open-ended interactive request, or shorten an approval.
     if (this.#options.unattended) {
@@ -477,7 +480,6 @@ export class ManagerTurn {
         onChange();
         break;
       case "extension_ui_request":
-        this.finalReply = null;
         return this.#dialog(event);
       case "agent_settled":
         // agent_end alone isn't completion: Pi may still retry or compact.

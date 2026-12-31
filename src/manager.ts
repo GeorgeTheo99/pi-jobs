@@ -447,7 +447,7 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
         const reason = detail.endsWith("?") ? cleanReportDetail(result.structuredResult.summary, 320) : detail;
         const context = reason && reason !== question ? `${plain(reason)} ` : "";
         this.#append("review", `**${question}**\n\n${context}[View plan](/runs/${result.id})`,
-          choices.length ? { planId: result.id, choices } : undefined);
+          { planId: result.id, choices });
         return false;
       }
       const sentence = result.status === "failed" ? `${link} ran into a problem.`
@@ -838,7 +838,8 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
           state.reviewError = null;
           if (update && !/^[*_`]*NO_UPDATE[.*_`]*$/i.test(update.trim())) {
             const last = this.#store.db.prepare("SELECT text FROM manager_messages WHERE role = 'review' ORDER BY id DESC LIMIT 1").get();
-            if (last?.text !== update) recordQuestion(this.#store, update, null, this.#append("review", update));
+            if (last?.text !== update) recordQuestion(this.#store, update, null, this.#append("review", update),
+              batch.focus.flatMap(t => t.messageId ? [t.messageId] : []));
           }
         } else if (this.#fullAutoActive()) {
           if (!stopped) state.reviewError = error ?? "Main Chat did not finish its background check.";

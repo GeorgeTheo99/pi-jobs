@@ -247,6 +247,98 @@ test("the home summary includes outstanding replies even with no waiting items",
   expect(api.assignManager).not.toHaveBeenCalled();
 });
 
+test("Needs you separates blockers from ten routine updates, links the exact action and preserves drafts", async () => {
+  vi.spyOn(api, "jobs").mockResolvedValue([]);
+  vi.spyOn(api, "outcomes").mockResolvedValue([]);
+  const decisions = [{ messageId: 11, title: "Should we keep the receipts?", detail: "I recommend keeping them for refunds.", source: "Main Chat", to: "/?reply=11" }];
+  const plans = { 33: { messageId: 12, title: "Which map should open first?", detail: "I recommend the state map.", choices: ["State map", "Street map"] } };
+  const work = { data: [
+    { id: 32, state: "approval", latestWorkId: 32, runs: [
+      { id: 32, jobId: 1, mode: "change", status: "awaiting_approval", payload: null },
+      { id: 33, jobId: 1, mode: "propose", status: "succeeded", payload: null },
+    ] },
+    { id: 47, state: "review", canRelease: true, latestWorkId: 47, runs: [{ id: 47, jobId: 2, mode: "change", status: "succeeded",
+      payload: "Improved invoice history", autoReleaseNote: "Needs your release decision: Outside the allowed files." }] },
+    { id: 61, state: "running", latestWorkId: 61, runs: [{ id: 61, jobId: 3, mode: "change", status: "running", payload: null }] },
+  ] };
+  render(<MemoryRouter><Routes>
+    <Route element={<Outlet context={{ data: [], decisions, plans, work }} />}><Route path="/" element={<Manager />} /></Route>
+  </Routes></MemoryRouter>);
+  const messages: ManagerFrame["messages"] = [
+    ...Array.from({ length: 10 }, (_, i) => ({ id: i + 1, role: "review" as const, at: 1, text: `Routine update ${i + 1}` })),
+    { id: 11, at: 2, role: "review", text: decisions[0].title },
+    { id: 12, at: 3, role: "review", text: plans[33].title, suggestions: { planId: 33, choices: plans[33].choices } },
+    { id: 13, at: 4, role: "review", text: "**Should we release the [changes for Billing](/runs/47) or hold them?**" },
+  ];
+  await act(async () => frame({ messages, heartbeat: true, autonomous: true, fullAuto: true }));
+  const log = within(screen.getByRole("log", { name: "Messages" }));
+  expect(log.getAllByText("Update")).toHaveLength(10);
+  expect(log.getAllByText("Needs you")).toHaveLength(3);
+  const editor = screen.getByRole("textbox") as HTMLTextAreaElement;
+  fireEvent.change(editor, { target: { value: "An unrelated draft" } });
+  fireEvent.click(screen.getByRole("button", { name: "Needs you (3)" }));
+  const list = within(screen.getByRole("region", { name: "Needs you" }));
+  expect(list.getAllByRole("listitem")).toHaveLength(3);
+  expect(list.queryByText(/Routine update/)).toBeNull();
+  expect(list.getByText(decisions[0].detail)).toBeTruthy();
+  expect(list.getByRole("link", { name: /Reply: Should we keep/ }).getAttribute("href")).toBe("/?reply=11");
+  expect(list.getByRole("link", { name: /Review plan:/ }).getAttribute("href")).toBe("/runs/33");
+  expect(list.getByRole("link", { name: /Review release:/ }).getAttribute("href")).toBe("/runs/47#release");
+  expect(list.queryByRole("button", { name: "State map" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Conversation" }));
+  expect(editor.value).toBe("An unrelated draft");
+  fireEvent.change(editor, { target: { value: "" } });
+  fireEvent.click(screen.getByRole("button", { name: "Needs you (3)" }));
+  fireEvent.click(screen.getByRole("button", { name: "State map" }));
+  expect(editor.value).toBe("For plan #33, my preference is: State map");
+  expect(api.assignManager).not.toHaveBeenCalled();
+  expect(api.answerManager).not.toHaveBeenCalled();
+});
+
+test("a contextual run mention never hides a release, and stale attempts never reappear as blockers", async () => {
+  const decisions = [{ messageId: 10, reminderId: 16, title: "Which region?", to: "/?reply=10", runIds: [30, 51] }];
+  const work = { data: [
+    { id: 30, state: "review", canRelease: true, latestWorkId: 30, runs: [{ id: 30, mode: "change", payload: "Map",
+      autoReleaseNote: "Needs your release decision: Check the release" }] },
+    { id: 40, state: "failed", latestWorkId: 40, runs: [{ id: 40, mode: "change", status: "failed" }, { id: 41, mode: "propose", status: "succeeded" }] },
+    { id: 50, state: "review", latestWorkId: 51, runs: [{ id: 50, mode: "change" }, { id: 51, mode: "change" }] },
+  ] };
+  render(<MemoryRouter initialEntries={["/?view=needs-you"]}><Routes>
+    <Route element={<Outlet context={{ data: [], work, decisions, plans: { 41: { title: "Old approval?" } } }} />}><Route path="/" element={<Manager />} /></Route>
+  </Routes></MemoryRouter>);
+  await act(async () => frame({ fullAuto: true, autonomous: true, heartbeat: true,
+    background: [{ key: "item:50", runId: 50, title: "Earlier attempt", next: "Old question?", nextAt: 1, blocked: true, attempts: 1 }],
+    messages: [{ id: 16, role: "review", at: 50, text: "Which region?" }] }));
+  const list = within(screen.getByRole("region", { name: "Needs you" }));
+  expect(list.getAllByRole("listitem")).toHaveLength(2);
+  expect(list.getByRole("link", { name: /Reply: Which region/ }).getAttribute("href")).toBe("/?reply=10");
+  expect(list.getByRole("link", { name: /Review release/ }).getAttribute("href")).toBe("/runs/30#release");
+  expect(list.queryByText(/Old/)).toBeNull();
+});
+
+test("Needs you follows live assignment and channel decisions, not unread messages or old plans", async () => {
+  vi.spyOn(api, "jobs").mockResolvedValue([]);
+  vi.spyOn(api, "outcomes").mockResolvedValue([]);
+  const decisions = [{ title: "Approve the new scope?", to: "/?assignment=9", assignmentId: 9, source: "Main Chat" },
+    { title: "Which image?", to: "/channels/design", source: "Design" }];
+  const work = { data: [{ id: 32, state: "closed", latestWorkId: 32, runs: [{ id: 32, jobId: 1, mode: "change", status: "succeeded", payload: null }] }] };
+  render(<MemoryRouter initialEntries={["/?view=needs-you"]}><Routes>
+    <Route element={<Outlet context={{ data: [], work, decisions, plans: { 32: { title: "Old plan?" } },
+      channels: [{ key: "billing", name: "Billing", unread: 10 }] }} />}><Route path="/" element={<Manager />} /></Route>
+  </Routes></MemoryRouter>);
+  const assigned: ManagerAssignment = { id: 9, status: "waiting", createdAt: 1, updatedAt: 2, title: "Review checkout",
+    live: { ...live, question: { id: "confirm", title: decisions[0].title, method: "confirm" } } };
+  await act(async () => frame({ assignments: [assigned] }));
+  const list = within(screen.getByRole("region", { name: "Needs you" }));
+  expect(list.getAllByRole("listitem")).toHaveLength(2);
+  expect(list.getByRole("link", { name: /Review: Approve/ }).getAttribute("href")).toBe("/?assignment=9");
+  expect(list.getByRole("link", { name: /Which image/ }).getAttribute("href")).toBe("/channels/design");
+  await act(async () => frame({ assignments: [{ ...assigned, live: undefined, status: "completed" }] }));
+  expect(list.getAllByRole("listitem")).toHaveLength(1);
+  expect(list.queryByText("Old plan?")).toBeNull();
+  expect(api.answerManager).not.toHaveBeenCalled();
+});
+
 test("background checks show the next step, not a running worker or a second copy of a pending decision", async () => {
   vi.spyOn(api, "jobs").mockResolvedValue([]);
   vi.spyOn(api, "outcomes").mockResolvedValue([]);
@@ -813,6 +905,6 @@ test("Main Chat renders assignment threads and automated check-ins as an unboxed
   const assignmentSection = screen.getByRole("region", { name: "yes lets proceed" });
   expect(checkInArticle.className).not.toContain("border");
   expect(assignmentSection.className).not.toContain("border");
-  expect(screen.getByText("Check-in")).toBeTruthy();
+  expect(screen.getByText("Update")).toBeTruthy();
   expect(screen.getByRole("link", { name: "Run #681 · succeeded" })).toBeTruthy();
 });

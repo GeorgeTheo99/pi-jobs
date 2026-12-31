@@ -15,6 +15,10 @@ const ask = (method, title, fields = {}) => emit({ type: "extension_ui_request",
 function done(reply) {
   text(reply);
   emit({ type: "agent_end", willRetry: false });
+  // Real extensions clear their widgets between message_end and agent_settled.
+  for (const method of ["setStatus", "setWidget", "notify", "setTitle"]) {
+    emit({ type: "extension_ui_request", id: `display-${method}`, method });
+  }
   if (reply === "Split notification") {
     process.stdout.write('{"type":"agent_settled","aborted":false}\n{"type":"extension_ui_');
     setImmediate(() => process.stdout.write('request","method":"notify","message":"idle"}\n'));

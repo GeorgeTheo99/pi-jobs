@@ -1,5 +1,5 @@
 import { useContext, useState } from "react";
-import { Link, useOutletContext } from "react-router-dom";
+import { Link, useLocation, useOutletContext } from "react-router-dom";
 import { api } from "@/lib/api";
 import { dateTime } from "@/lib/format";
 import { useAssignmentSender } from "@/lib/managerAssignments";
@@ -13,6 +13,7 @@ import { ErrorNote, Skeleton } from "./ui";
  * reply to an unrelated live question or the last turn on a different device. */
 export function QuestionThread({ id }: { id: number }) {
   const { visit } = useOutletContext<InboxContext>();
+  const fromNeeds = useLocation().state?.fromNeeds;
   const name = useContext(ManagerName);
   const { data, error, refresh } = usePoll(() => api.managerQuestion(id), 5000, [id]);
   useRefreshOnChange(refresh);
@@ -40,7 +41,7 @@ export function QuestionThread({ id }: { id: number }) {
   }
   return <div className="mx-auto h-full max-w-3xl overflow-y-auto px-1 pb-6">
     <nav className="mb-4 flex min-h-11 items-center justify-between gap-2 text-sm text-amber">
-      <Link to="/inbox">← Inbox</Link>
+      <Link to={fromNeeds ? "/?view=needs-you" : "/inbox"}>{fromNeeds ? "← Needs you" : "← Inbox"}</Link>
       <Link to={data?.assignmentId ? `/?assignment=${data.assignmentId}` : "/"}>{data?.assignmentId ? "View conversation" : name}</Link>
     </nav>
     <ErrorNote error={error} />
@@ -54,7 +55,7 @@ export function QuestionThread({ id }: { id: number }) {
           Reply {reply.status}. {uncertain && "Some work may have started. "}
           <Link className="text-amber underline" to={`/?assignment=${reply.id}`}>{uncertain ? "Check what ran before following up" : "Follow the response"}</Link>
         </p>}
-        {data.handledByRun ? <p>This retry already started. <Link className="text-amber underline" to={`/runs/${data.handledByRun}`}>Check the result</Link></p>
+        {data.handledByRun ? <p>This work already started. <Link className="text-amber underline" to={`/runs/${data.handledByRun}`}>Check the result</Link></p>
           : data.dismissed ? <p>Reminder dismissed. <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => void change("restore")}>Undo</button></p>
           : uncertain ? <button className="btn btn-ghost btn-sm justify-self-start" disabled={busy} onClick={() => void change("dismiss")}>Dismiss reminder</button>
           : !reply && <form className="grid gap-3" onSubmit={e => { e.preventDefault(); if (draft.trim() && !error) void change("send"); }}>

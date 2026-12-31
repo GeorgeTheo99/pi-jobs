@@ -43,6 +43,16 @@ test("manager streams only visible text and tool names; reviews cannot change th
   assert.equal(calls[1].id, undefined);
 });
 
+test("display-only events before settlement preserve the final reply, including background notes", async t => {
+  const { make, replies } = fixture(t);
+  const turn = make();
+  const result = await turn.run("Check the queue");
+  assert.deepEqual(result, { error: null, stopped: false });
+  assert.match(replies[0]!, /latest build/);
+  assert.equal(turn.finalReply, replies[0]);
+  assert.equal(turn.live.question, null);
+});
+
 test("a live wait exposes the public checklist step and time, not IDs, notes or tool output", async t => {
   const { make, events } = fixture(t);
   const turn = make();
