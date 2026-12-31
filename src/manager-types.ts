@@ -26,6 +26,8 @@ export interface QuestionThread {
   at: number;
   assignmentId?: number;
   dismissed: boolean;
+  /** The requested retry already ran. This is evidence, not an inferred answer. */
+  handledByRun?: number;
   response?: { id: number; status: ManagerAssignment["status"] };
 }
 
@@ -76,8 +78,23 @@ export interface ManagerAssignment {
   live?: ManagerLive;
 }
 
+/** Follow-up is independent of the originating conversation or worker process. */
+export interface BackgroundTask {
+  key: string;
+  title: string;
+  runId?: number;
+  jobId?: number;
+  messageId?: number;
+  next: string;
+  /** null while a dispatched run is still in flight. */
+  nextAt: number | null;
+  attempts: number;
+  blocked?: boolean;
+}
+
 export interface ManagerState {
   assignments?: ManagerAssignment[];
+  background?: BackgroundTask[];
   name?: string;
   /** Present only on a named agent's owner channel. */
   channel?: { key: string; name: string; hasTerminal?: boolean };

@@ -247,6 +247,37 @@ test("the home summary includes outstanding replies even with no waiting items",
   expect(api.assignManager).not.toHaveBeenCalled();
 });
 
+test("background checks show the next step, not a running worker or a second copy of a pending decision", async () => {
+  vi.spyOn(api, "jobs").mockResolvedValue([]);
+  vi.spyOn(api, "outcomes").mockResolvedValue([]);
+  const decisions = [{ messageId: 32, title: "Which currency should customers see?", detail: "Use local currency to avoid conversion fees.", source: "Main Chat", to: "/?reply=32" }];
+  render(<MemoryRouter><Routes>
+    <Route element={<Outlet context={{ data: [], decisions, ownerTotal: 1, work: { data: [] } }} />}><Route path="/" element={<Manager />} /></Route>
+  </Routes></MemoryRouter>);
+  await act(async () => frame({ heartbeat: true, autonomous: true, fullAuto: true, background: [
+    { key: "item:21", runId: 22, title: "Sync failed", next: "Check the next import", nextAt: Date.now() + 900_000, attempts: 1 },
+    { key: "question:32", messageId: 32, title: decisions[0].title, next: "Waiting", nextAt: Date.now(), attempts: 1 },
+  ] }));
+  const summary = within(await screen.findByRole("complementary", { name: "Work summary" }));
+  expect(summary.getByText(/Next check in 15 minutes/)).toBeTruthy();
+  expect(summary.getByText(/Use local currency/)).toBeTruthy();
+  expect(summary.queryByText("Being handled")).toBeNull();
+  fireEvent.click(summary.getByText(/Background tasks · 1/));
+  expect(summary.getByRole("link", { name: /Check the next import/ }).getAttribute("href")).toBe("/runs/22");
+  expect(summary.getAllByText(decisions[0].title)).toHaveLength(1);
+  expect(api.assignManager).not.toHaveBeenCalled();
+});
+
+test("an obsolete retry link shows the real attempt, not a second request for permission", async () => {
+  vi.spyOn(api, "managerQuestion").mockResolvedValue({ at: 5, text: "Should I retry the import?", id: 123, dismissed: false, handledByRun: 46 });
+  render(<MemoryRouter initialEntries={["/?reply=123"]}><Routes>
+    <Route element={<Outlet context={{ visit: inboxVisit() }} />}><Route path="/" element={<Manager />} /></Route>
+  </Routes></MemoryRouter>);
+  expect((await screen.findByRole("link", { name: "Check the result" })).getAttribute("href")).toBe("/runs/46");
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(api.assignManager).not.toHaveBeenCalled();
+});
+
 test("a saved question replies only to that message; dismissing, undoing and retrying never answer a live dialog", async () => {
   const opened = { messageId: 123, title: "Should I enable releases?", to: "/?reply=123" };
   const record: Awaited<ReturnType<typeof api.managerQuestion>> = { at: 5, text: opened.title, id: 123, dismissed: false };
@@ -738,6 +769,19 @@ test("narrow viewports show a Factory Pulse bar that expands folded per-job fail
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+test("the compact work bar keeps a blocked choice visible without expanding the panel", async () => {
+  vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  try {
+    const decisions = [{ messageId: 33, title: "Which invoice layout should we use?", to: "/?reply=33", source: "Main Chat" }];
+    render(<MemoryRouter><Routes>
+      <Route element={<Outlet context={{ data: [], decisions, ownerTotal: 1, work: { data: [] } }} />}><Route path="/" element={<Manager />} /></Route>
+    </Routes></MemoryRouter>);
+    await act(async () => frame());
+    expect(screen.getByRole("link", { name: decisions[0].title }).getAttribute("href")).toBe("/?reply=33");
+    expect(screen.queryByRole("complementary")).toBeNull();
+  } finally { vi.unstubAllGlobals(); }
 });
 
 test("ManagerHeader exposes the full-auto Inbox-zero & verified release toggle under autonomous mode", async () => {

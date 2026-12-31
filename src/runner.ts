@@ -158,6 +158,8 @@ export function slugify(name: string): string {
 export interface RunnerEvents {
   /** A run finished; `retrying` when a retry of it is queued. */
   finished: [run: Run, info: { retrying: boolean }];
+  /** After automatic release evaluation, retries and other post-run work. */
+  settled: [runId: number];
   /** Runs from the schedule, webhook or watch wait for the owner's approval (a watch check's together). */
   awaiting: [runs: Run[]];
   /** A run autoRelease would have released couldn't be queued (it needs the owner). */
@@ -1100,6 +1102,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       if (this.active.get(run.id) === active) this.active.delete(run.id);
       this.executions.delete(execution);
       this.pump();
+      this.emit("settled", run.id);
     });
     this.executions.add(execution);
   }
@@ -2175,7 +2178,7 @@ export class Runner extends EventEmitter<RunnerEvents> {
       return null;
     }
     try { checkJobHome(job); } catch { return null; }
-    if (this.store.batchFor(currentWork.itemId)) return null;
+    if (this.store.batchFor(currentWork.itemId) || this.store.managerHold(currentWork.itemId)) return null;
     if (this.store.handoffsForItem(currentWork.itemId, 1).some(h => !h.returnedAt)) return null;
     const runs = this.store.itemRuns(currentWork.itemId);
     if (runs.some(r => ACTIVE_STATUSES.includes(r.status))) return null;
@@ -2198,6 +2201,14 @@ export class Runner extends EventEmitter<RunnerEvents> {
 
     const preview = await this.releasePreview(currentWork, true).catch(() => undefined);
     if (!preview || !preview.files || preview.head !== currentWork.headCommit) return null;
+    // Git preview yields. A follow-up, owner hold or grant change in that window
+    // must stop an automatic rebase as well as an automatic release.
+    if (this.stopping || this.drained || this.store.managerHold(currentWork.itemId)) return null;
+    let decision;
+    try {
+      decision = managerReleaseDecision(this.store, job, currentWork, runs, epoch, preview.baseCommit);
+      validateDecision(this.store, decision, currentWork, preview.head);
+    } catch { return null; }
     if (preview.touchedHooks?.length) {
       this.store.updateRun(currentWork.id, {
         autoReleaseNote: "Needs your release decision: Changes touch checks, hooks or workflows.",
@@ -2249,8 +2260,6 @@ export class Runner extends EventEmitter<RunnerEvents> {
       return null;
     }
     try {
-      const freshRuns = this.store.itemRuns(currentWork.itemId);
-      const decision = managerReleaseDecision(this.store, job, currentWork, freshRuns, epoch, preview.baseCommit);
       const shipped = await this.release(currentWork, {
         requestedBy: "Main Chat",
         expectedHead: preview.head,

@@ -65,8 +65,14 @@ for await (const line of createInterface({ input: process.stdin })) {
       continue;
     }
     if (command.message.includes("unattended Main Chat Inbox-zero triage sweep")) {
+      if (process.env.FIXTURE_TRIAGE_REPLY === "[fail]") process.exit(3);
+      if (process.env.FIXTURE_TRIAGE_REPLY === "[abort]") { emit({ type: "agent_settled", aborted: true }); continue; }
       if (process.env.FIXTURE_TRIAGE_SCRIPT) {
         const spec = JSON.parse(process.env.FIXTURE_TRIAGE_SCRIPT);
+        if (spec.expect && !command.message.includes(spec.expect)) {
+          done("Missing expected context.");
+          continue;
+        }
         const call = (route, method = "GET", payload) => fetch(`${process.env.PI_JOBS_URL}/api/${route}`, {
           method, headers: { authorization: `Bearer ${process.env.PI_JOBS_TOKEN}`, "content-type": "application/json" },
           body: payload === undefined ? undefined : JSON.stringify(payload),
@@ -86,6 +92,14 @@ for await (const line of createInterface({ input: process.stdin })) {
             "--last-run", String(spec.finding.lastRunId), "--reason", "Tracked in worktree run",
           ], { encoding: "utf8", timeout: 10_000 });
           checks.linkedItemId = started.itemId ?? started.id;
+        }
+        if (spec.dispatchJob) {
+          const action = await call(`jobs/${spec.dispatchJob}/run`, "POST", { payload: "Investigate the failed import and verify the result" });
+          checks.dispatched = (await action.json()).id;
+        }
+        if (spec.protected) {
+          checks.followUp = (await call(`runs/${spec.protected}/follow-up`, "POST", { mode: "change", instructions: "Try again" })).status;
+          checks.batch = (await call("items/batch", "POST", { runIds: spec.closeRunIds })).status;
         }
         if (spec.closeRunIds?.length) {
           checks.closed = await (await call("items/closed", "POST", { runIds: spec.closeRunIds, value: true })).json();

@@ -1658,6 +1658,13 @@ export class Store {
       .map((r) => toRun(r as Row));
   }
 
+  /** A pending or declined follow-up reserves exactly the attempt the owner
+   * saw. A genuinely newer attempt has its own authority and evidence. */
+  managerHold(itemId: number): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM manager_assignments, (SELECT max(id) AS latest FROM runs WHERE item_id=?)
+      WHERE declined_run=latest OR (decision IS NOT NULL AND json_extract(decision,'$.runId')=latest) LIMIT 1`).get(itemId);
+  }
+
   /** Every run of an item, oldest first. */
   itemRuns(itemId: number): Run[] {
     return this.db

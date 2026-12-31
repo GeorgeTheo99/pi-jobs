@@ -13,6 +13,7 @@ import { candidate, readDecision } from "../src/manager-work.ts";
 import { validateDecision } from "../src/agent-decisions.ts";
 import { JobManager } from "../src/manager.ts";
 import { managerPrompt } from "../src/manager-prompt.ts";
+import { recordQuestion, retryReceipt } from "../src/manager-questions.ts";
 import type { ManagerFrame } from "../src/manager-types.ts";
 import { Scheduler } from "../src/scheduler.ts";
 import { FAKE_AGENT, setup, waitForFinish } from "./helpers.ts";
@@ -24,6 +25,8 @@ test("Factory Manager leads with context but only interactive turns offer decisi
   const heartbeat = managerPrompt(inbox, null, 0, "");
   for (const prompt of [interactive, heartbeat]) {
     assert.match(prompt, /Main Chat/);
+    assert.match(prompt, /Inbox zero is the default goal/);
+    assert.match(prompt, /Do not ask permission for a step already within your authority/);
     assert.match(prompt, /Lead with the project/);
     assert.match(prompt, /never internal job names/);
     assert.match(prompt, /never recite “may push a review branch”/);
@@ -138,7 +141,8 @@ test("autonomous checks investigate, report across restarts and fail closed on m
     advance(5);
     await next.check();
     await until(next);
-    assert.match(next.history().messages.at(-1)!.text, /clearer plan.*\?/);
+    assert.match(next.history().messages.at(-1)!.text, /check the plan again/);
+    assert.equal(next.attention().questions.length, 0, "an inconclusive review is not an owner decision");
     assert.equal(store.getRun(waiting.id)?.status, "awaiting_approval");
     assert.equal(store.getRun(failure.id)?.status, "failed");
     assert.equal(store.itemRuns(waiting.id).length, 2);
@@ -191,6 +195,34 @@ test("an investigating agent's open choice reaches the owner without starting th
   assert.equal(store.getRun(work.id)?.status, "awaiting_approval");
 });
 
+test("an inconclusive independent review is rechecked once, without replay or a permission question", async t => {
+  const { manager, store, options, jobInput, calls, advance } = fixture(t);
+  const job = store.createJob(jobInput({ approveRuns: true, agent: "claude" }), null);
+  const work = store.createRun(job.id, "webhook", "claude", null, "awaiting_approval");
+  store.updateRun(store.createProposal(work, "claude").id, { status: "succeeded", structuredResult: { plan: "ready" }, summary: "Fix routing" });
+  manager.setHeartbeat(true);
+  await until(manager);
+  manager.setAutonomous(true);
+  await manager.check();
+  await until(manager);
+  await manager.shutdown();
+  const count = calls().length;
+  const reopened = new JobManager(options);
+  try {
+    advance(5);
+    await reopened.check();
+    await until(reopened);
+    assert.match(reopened.history().messages.at(-1)!.text, /on hold/);
+    assert.equal(reopened.attention().questions.length, 0);
+    advance(5);
+    await reopened.check();
+    await until(reopened);
+    assert.equal(calls().length, count + 1, "the review did not loop");
+    assert.equal(store.getRun(work.id)?.status, "awaiting_approval");
+    assert.equal(store.itemRuns(work.itemId).length, 2);
+  } finally { await reopened.shutdown(); }
+});
+
 test("a hold asks for direction with draft replies, not authorization, even across a restart", async t => {
   const { manager, store, jobInput, options, advance } = fixture(t);
   const job = store.createJob(jobInput({ approveRuns: true, agent: "claude" }), null);
@@ -207,7 +239,9 @@ test("a hold asks for direction with draft replies, not authorization, even acro
   for (const bad of [{ action: "implement" }, { question: "I recommend splitting" }, { choices: ["Yes", "Yes"] }]) {
     const parsed = readDecision(JSON.stringify({ ...hold, ...bad }), plan);
     assert.ok(!parsed.proceed);
-    assert.match(parsed.question, /clearer plan.*\?$/);
+    assert.ok("invalid" in parsed);
+    assert.equal("question" in parsed, false, "don't ask permission for a clearer plan");
+    if (!bad.action) assert.equal(parsed.retry, false, "a malformed hold never turns into a new authorization attempt");
   }
   options.env.FIXTURE_REVIEW = JSON.stringify(hold);
   await manager.check();
@@ -817,6 +851,333 @@ test("autonomous mode passes PI_JOBS_AUTONOMOUS only to Main Chat turns and rota
   assert.equal(calls().at(-1)?.autonomous, undefined);
 });
 
+test("unfinished work returns after NO_UPDATE, survives restart and backs off without replaying a command", async t => {
+  const { manager, options, store, jobInput, advance, calls } = fixture(t);
+  const job = store.createJob(jobInput({ kind: "command", name: "Finance sync", prompt: "", command: "true" }), null);
+  const work = store.updateRun(store.createRun(job.id, "schedule", "command", null, "queued", "command").id,
+    { status: "failed", error: "Network error" });
+  manager.setHeartbeat(true);
+  await until(manager);
+  manager.setAutonomous(true);
+  options.env.FIXTURE_TRIAGE_REPLY = 'NO_UPDATE\n```pi-jobs-next\n[{"key":"item:1","kind":"check","next":"Check for a later successful sync"}]\n```';
+  manager.setFullAuto(true);
+  await until(manager);
+  const task = manager.state().background![0]!;
+  assert.equal(task.runId, work.id);
+  assert.equal(task.next, "Check for a later successful sync");
+  assert.equal(task.nextAt, options.now() + 15 * MINUTE);
+  assert.equal(task.attempts, 1);
+  assert.equal(manager.history().messages.some(m => m.text.includes("pi-jobs-next")), false);
+  const count = calls().length;
+  await manager.shutdown();
+  const resumed = new JobManager(options);
+  try {
+    assert.deepEqual(resumed.state().background, [task]);
+    advance(14);
+    await resumed.check();
+    await until(resumed);
+    assert.equal(calls().length, count, "quiet checks don't spend model tokens");
+    options.env.FIXTURE_TRIAGE_REPLY = "NO_UPDATE";
+    advance(1);
+    await resumed.check();
+    await until(resumed);
+    assert.equal(calls().length, count + 1, "an unchanged queue is not a stopping condition");
+    assert.equal(resumed.state().background![0]?.nextAt, options.now() + 60 * MINUTE);
+    assert.equal(resumed.state().background![0]?.attempts, 2);
+    assert.equal(store.listRuns().length, 1);
+    resumed.setFullAuto(false);
+    assert.equal(resumed.state().background, undefined);
+    advance(70);
+    await resumed.check();
+    await until(resumed);
+    assert.equal(calls().at(-1)?.review, true, "pausing full auto leaves only the tool-free review");
+    assert.equal(store.getRun(work.id)?.status, "failed");
+    store.updateRun(work.id, { closedAt: new Date(options.now()).toISOString() });
+    resumed.setFullAuto(true);
+    await until(resumed);
+    assert.equal(resumed.state().background, undefined, "authoritative closure retires the task");
+  } finally { await resumed.shutdown(); }
+});
+
+test("background checks survive a failed or aborted turn without a hot loop", async t => {
+  const { manager, store, options, calls, jobInput, advance } = fixture(t);
+  const job = store.createJob(jobInput({ kind: "command", prompt: "", command: "true" }), null);
+  const fail = store.updateRun(store.createRun(job.id, "schedule", "command", null, "queued", "command").id, { status: "failed" });
+  manager.setHeartbeat(true);
+  await until(manager);
+  manager.setAutonomous(true);
+  options.env.FIXTURE_TRIAGE_REPLY = "[fail]";
+  manager.setFullAuto(true);
+  await until(manager);
+  const count = calls().length;
+  assert.ok(manager.state().reviewError);
+  assert.equal(manager.state().background![0]?.attempts, 0);
+  advance(2);
+  manager.runFinished(fail);
+  await manager.check();
+  await until(manager);
+  assert.equal(calls().length, count, "the same failure is not a new task");
+  options.env.FIXTURE_TRIAGE_REPLY = "[abort]";
+  advance(3);
+  await manager.check();
+  await until(manager);
+  assert.equal(calls().length, count + 1);
+  advance(4);
+  await manager.check();
+  await until(manager);
+  assert.equal(calls().length, count + 1);
+  advance(1);
+  options.env.FIXTURE_TRIAGE_REPLY = "NO_UPDATE\n```pi-jobs-next\ninvalid\n```";
+  await manager.check();
+  await until(manager);
+  assert.equal(manager.state().reviewError, null);
+  assert.equal(manager.state().background![0]?.attempts, 1);
+  assert.equal(calls().length, count + 2);
+  assert.equal(store.listRuns().length, 1);
+  assert.equal(store.getRun(fail.id)?.closedAt, null);
+});
+
+test("bounded background turns preserve unseen receipts and a requested verification across restart", async t => {
+  const { manager, store, options, jobInput, advance } = fixture(t);
+  const job = store.createJob(jobInput({ kind: "command", prompt: "", command: "true" }), null);
+  manager.setHeartbeat(true);
+  await until(manager);
+  manager.setAutonomous(true);
+  manager.setFullAuto(true);
+  await until(manager);
+  const rows = Array.from({ length: 13 }, (_, i) => {
+    const r = store.createRun(job.id, "manual", "command", null, "queued", "command");
+    store.updateRun(r.id, { status: "succeeded", summary: `Receipt group ${i + 1} verified` });
+    return { runId: r.id };
+  });
+  const bulk = "/api/jobs/bulk";
+  manager.dispatched(undefined, bulk, { applied: false, rows });
+  assert.equal(manager.state().background, undefined);
+  options.env.FIXTURE_TRIAGE_REPLY = 'NO_UPDATE\n```pi-jobs-next\n[{"key":"result:1","kind":"check","next":"Check receipt storage"},{"key":"result:72","kind":"check","next":"Unrelated task"}]\n```';
+  manager.dispatched(undefined, bulk, { applied: true, rows });
+  await manager.check();
+  await until(manager);
+  assert.deepEqual(manager.state().background?.map(t => t.runId), [1, 13]);
+  assert.equal(manager.state().background?.[0]?.next, "Check receipt storage");
+  await manager.shutdown();
+  const resumed = new JobManager(options);
+  try {
+    options.env.FIXTURE_TRIAGE_SCRIPT = JSON.stringify({ expect: "Receipt group 13 verified", reply: "All receipts imported." });
+    advance(1);
+    await resumed.check();
+    await until(resumed);
+    assert.match(resumed.history().messages.at(-1)!.text, /All receipts imported/);
+    assert.deepEqual(resumed.state().background?.map(t => t.runId), [1]);
+    options.env.FIXTURE_TRIAGE_SCRIPT = JSON.stringify({ expect: "Check receipt storage", reply: "Storage verified." });
+    advance(14);
+    await resumed.check();
+    await until(resumed);
+    assert.match(resumed.history().messages.at(-1)!.text, /Storage verified/);
+    assert.equal(resumed.state().background, undefined);
+    assert.equal(store.listRuns().length, 13);
+  } finally { await resumed.shutdown(); }
+});
+
+test("a canceled or explicitly closed dispatch is not a request for another attempt", async t => {
+  const { manager, store, jobInput, calls } = fixture(t);
+  const job = store.createJob(jobInput({ kind: "command", prompt: "", command: "true" }), null);
+  manager.setHeartbeat(true);
+  await until(manager);
+  manager.setAutonomous(true);
+  manager.setFullAuto(true);
+  await until(manager);
+  const before = calls().length;
+  const first = store.createRun(job.id, "manual", "command", null, "queued", "command");
+  const second = store.createRun(job.id, "manual", "command", null, "queued", "command");
+  manager.dispatched(undefined, "/api/jobs/1/run", first);
+  manager.dispatched(undefined, "/api/jobs/1/run", second);
+  store.updateRun(first.id, { status: "canceled" });
+  store.updateRun(second.id, { status: "failed", closedAt: new Date().toISOString() });
+  await manager.check();
+  await until(manager);
+  assert.equal(manager.state().background, undefined);
+  assert.equal(calls().length, before);
+});
+
+test("unattended triage cannot override a declined decision directly or in bulk", async t => {
+  const { manager, request, store, options, jobInput } = await serverFixture(t);
+  const job = store.createJob(jobInput(), null);
+  const held = store.updateRun(store.createRun(job.id, "manual", "pi", null).id, { status: "failed" });
+  const open = store.updateRun(store.createRun(job.id, "manual", "pi", null).id, {
+    status: "succeeded", structuredResult: { verdict: "needs_decision", headline: "Superseded diagnostic" },
+  });
+  await request("/assignments", { requestId: "owner-declined", message: "Review" });
+  await until(manager);
+  store.db.prepare("UPDATE manager_assignments SET declined_run=? WHERE id=1").run(held.id);
+  manager.setHeartbeat(true);
+  await until(manager);
+  manager.setAutonomous(true);
+  options.env.FIXTURE_TRIAGE_SCRIPT = JSON.stringify({
+    protected: held.id, closeRunIds: [held.id, open.id], reply: "Checked outstanding work.",
+  });
+  manager.setFullAuto(true);
+  await until(manager);
+  const report = manager.history().messages.at(-1)!.text;
+  assert.match(report, /"followUp":403/);
+  assert.match(report, /"batch":403/);
+  assert.equal(store.itemRuns(held.id).length, 1);
+  assert.equal(store.getRun(held.id)?.closedAt, null);
+  assert.ok(store.getRun(open.id)?.closedAt);
+  assert.equal(manager.state().background?.some(t => t.runId === held.id), false);
+});
+
+test("a parked dialog does not stall other background work or grant permission", async t => {
+  const { manager, request, store, jobInput, options, advance } = await serverFixture(t);
+  const job = store.createJob(jobInput({ name: "Analysis" }), null);
+  manager.setHeartbeat(true);
+  await until(manager);
+  manager.setAutonomous(true);
+  manager.setFullAuto(true);
+  await until(manager);
+  assert.equal((await request("/assignments", { message: "[confirm]", requestId: "parked-confirmation" })).status, 200);
+  await until(manager, () => manager.assignments.waiting);
+  const parked = manager.assignment(1).assignment.live!;
+  const work = store.updateRun(store.createRun(job.id, "manual", "pi", null).id,
+    { status: "succeeded", structuredResult: { verdict: "needs_decision", headline: "Superseded diagnostic" } });
+  options.env.FIXTURE_TRIAGE_SCRIPT = JSON.stringify({ expect: "These requests are parked", closeRunIds: [work.id], reply: "Reconciled the duplicate." });
+  advance(5);
+  await manager.check();
+  await until(manager, () => !manager.state().live);
+  assert.ok(store.getRun(work.id)?.closedAt, "unrelated work continued without a chat reply");
+  assert.equal(manager.assignment(1).assignment.live?.question?.id, parked.question?.id);
+  assert.equal(manager.busyForUpdate(), true, "an open confirmation still blocks a restart");
+  assert.equal(store.listRuns().length, 1);
+  manager.answer(parked.id, parked.question!.id, { confirmed: false });
+  await until(manager);
+});
+
+test("a completed assignment leaves a real watcher that wakes on the result, even with an empty Inbox", async t => {
+  const { manager, runner, store, jobInput, options, request, calls } = await serverFixture(t);
+  store.createJob(jobInput({ kind: "command", name: "Scheduled import", command: "true", prompt: "" }), null);
+  runner.pump = () => {};
+  manager.setHeartbeat(true);
+  await until(manager);
+  manager.setAutonomous(true);
+  manager.setFullAuto(true);
+  await until(manager);
+  assert.equal((await request("/assignments", { message: "[dispatch]", requestId: "import-task" })).status, 200);
+  await until(manager);
+  await manager.check();
+  await until(manager);
+  assert.equal(manager.assignment(1).assignment.status, "completed");
+  const run = store.listRuns()[0]!;
+  const tasks = manager.state().background!;
+  assert.equal(tasks.length, 1, "no task from an unrelated link in prose");
+  assert.equal(tasks[0]?.runId, run.id);
+  assert.equal(tasks[0]?.nextAt, null);
+  const count = calls().length;
+  options.env.FIXTURE_TRIAGE_SCRIPT = JSON.stringify({ expect: "Import verified", reply: "Checked the finished import." });
+  const result = store.updateRun(run.id, { status: "succeeded", summary: "Import verified" });
+  manager.runFinished(result);
+  await until(manager, () => manager.history().messages.some(m => m.text.includes("finished import") || m.text.includes("Missing expected context")));
+  await until(manager);
+  assert.match(manager.history().messages.at(-1)!.text, /Checked the finished import/);
+  assert.equal(manager.state().background, undefined);
+  assert.equal(calls().length, count + 1);
+  assert.equal(store.listRuns().length, 1);
+  await manager.check();
+  assert.equal(calls().length, count + 1, "a consumed result is not replayed");
+});
+
+test("background work advances a failed dispatch to an isolated investigation, without asking to repeat the command", async t => {
+  const { manager, store, runner, jobInput, request, options, advance } = await serverFixture(t);
+  const command = store.createJob(jobInput({ name: "Import", kind: "command", prompt: "", command: "true" }), null);
+  const investigate = store.createJob(jobInput({ name: "Investigator", approveRuns: false, autoRelease: false }), null);
+  runner.pump = () => {};
+  manager.setHeartbeat(true);
+  await until(manager);
+  manager.setAutonomous(true);
+  manager.setFullAuto(true);
+  await until(manager);
+  assert.equal((await request("/assignments", { message: "[dispatch]", requestId: "start-import" })).status, 200);
+  await until(manager);
+  const original = store.listRuns()[0]!;
+  const failed = store.updateRun(original.id, { status: "failed", error: "Network error; no data imported" });
+  options.env.FIXTURE_TRIAGE_SCRIPT = JSON.stringify({ expect: "no data imported", dispatchJob: investigate.id, reply: "I started an investigation." });
+  manager.runFinished(failed);
+  await until(manager, () => manager.history().messages.some(m => m.text.includes("investigation.") || m.text.includes("Missing expected context")));
+  await until(manager);
+  const investigation = store.listRuns({ jobId: investigate.id })[0]!;
+  assert.equal(investigation.status, "queued");
+  assert.equal(store.listRuns({ jobId: command.id }).length, 1);
+  assert.equal(manager.attention().waiting, false);
+  assert.equal(manager.assignments.list().length, 1, "no fabricated owner turns");
+  advance(1);
+  await manager.check();
+  await until(manager);
+  assert.ok(manager.state().background?.some(t => t.runId === investigation.id && t.nextAt === null));
+  options.env.FIXTURE_TRIAGE_SCRIPT = JSON.stringify({ expect: "Transient failure recovered", closeRunIds: [failed.id], reply: "Verified recovery." });
+  manager.runFinished(store.updateRun(investigation.id, { status: "succeeded", summary: "Transient failure recovered" }));
+  await until(manager, () => manager.history().messages.some(m => m.text.includes("Verified recovery.") || m.text.includes("Missing expected context")));
+  await until(manager);
+  assert.ok(store.getRun(failed.id)?.closedAt);
+  assert.equal(store.listRuns().length, 2, "settlement never blindly replays the live command");
+});
+
+test("a separate manual retry reconciles only the exact old retry reminder, not product decisions", async t => {
+  const { manager, request, options, advance, jobInput, store, runner } = await serverFixture(t);
+  const job = store.createJob(jobInput({ name: "Finance import", kind: "command", command: "true", prompt: "" }), null);
+  const earlier = store.updateRun(store.createRun(job.id, "schedule", "command", null, "queued", "command").id, { status: "failed" });
+  const analyst = store.createJob(jobInput({ name: "Investigator" }), null);
+  const diagnostic = store.createRun(analyst.id, "manual", "pi", JSON.stringify({
+    job: { id: job.id }, item: { id: earlier.itemId }, run: { id: earlier.id },
+  }));
+  store.updateRun(diagnostic.id, { status: "succeeded", closedAt: new Date().toISOString() });
+  runner.pump = () => {};
+  options.env.FIXTURE_REVIEW = `Should I retry [Finance](/runs/${diagnostic.id}) once now? I recommend one attempt.`;
+  manager.setHeartbeat(true);
+  await until(manager);
+  const id = manager.attention().questions[0]!.messageId;
+  const question = `/questions/${id}`;
+  await request("/assignments", { requestId: "unrelated", message: "yes" });
+  await until(manager);
+  assert.equal(manager.attention().questions.length, 1, "another message is not evidence of a retry");
+  options.env.FIXTURE_REVIEW = `Should we change [Finance](/runs/${earlier.id}) to weekly imports?`;
+  advance(61);
+  await manager.check();
+  await until(manager);
+  assert.equal(manager.attention().questions.length, 2);
+  await request("/assignments", { requestId: "confirmed-retry", message: "[dispatch]" });
+  await until(manager);
+  const retry = store.listRuns()[0]!;
+  store.updateRun(retry.id, { status: "failed" });
+  assert.deepEqual(manager.attention().questions.map(q => q.title), ["Should we change Finance to weekly imports?"]);
+  assert.equal((await (await request(question)).json() as { handledByRun?: number }).handledByRun, retry.id);
+  assert.equal((await request("/assignments", { message: "yes", requestId: "stale-retry", replyTo: id })).status, 409);
+  assert.equal(store.db.prepare("SELECT answered_by FROM manager_questions WHERE message_id=?").get(id)?.answered_by, null);
+});
+
+test("a retry must match the original input, including retries preserving their scheduled trigger", async t => {
+  const { manager, request, store, options, jobInput } = await serverFixture(t);
+  const job = store.createJob(jobInput({ name: "Ledger", kind: "command", prompt: "", command: "true" }), null);
+  const original = store.updateRun(store.createRun(job.id, "schedule", "command", "first", "queued", "command").id, { status: "failed" });
+  const post = (text: string) => {
+    const id = Number(store.db.prepare("INSERT INTO manager_messages(role,text,at) VALUES('review',?,?)").run(text, options.now()).lastInsertRowid);
+    recordQuestion(store, text, null, id);
+    return id;
+  };
+  const one = "Should I retry [Ledger](/runs/1) now? I recommend one attempt.";
+  const reminder = post(one);
+  post(one);
+  post("Should I retry [Ledger](/runs/2) now? I recommend one attempt.");
+  assert.equal(manager.attention().questions.length, 2, "distinct targets keep their own reply links");
+  await request("/assignments", { message: "Review", requestId: "check-retry" });
+  await until(manager);
+  const different = store.createRun(job.id, "manual", "command", "second", "queued", "command");
+  manager.dispatched(1, `/api/jobs/${job.id}/run`, different);
+  assert.equal(retryReceipt(store, reminder), undefined, "a different input is not a retry");
+  const retry = store.createRetry(original, new Date());
+  assert.equal(retry.trigger, "schedule");
+  manager.dispatched(1, `/api/runs/${original.id}/message`, retry);
+  assert.equal(retryReceipt(store, reminder), retry.id);
+  assert.equal(manager.attention().questions.length, 1);
+});
+
 test("fullAuto unattended triage dispatches worktree tasks for findings, closes superseded items, enforces write boundaries, auto-declines dialogs and rests quietly when unchanged", async t => {
   const { manager, store, jobInput, options, runner, advance, calls } = await serverFixture(t);
   const { publishReport, listFindings } = await import("../src/workspace-reports.ts");
@@ -897,15 +1258,22 @@ test("fullAuto unattended triage dispatches worktree tasks for findings, closes 
   assert.ok(store.getRun(staleDiag.id)?.closedAt, "superseded diagnostic item closed");
   assert.ok(store.getRun(extraDiag.id)?.closedAt, "second diagnostic item closed");
 
-  // Once the post-action snapshot settles, steady-state 5-minute ticks make zero redundant triage calls!
+  // A queue update must not wake an unrelated item early, or keep postponing it.
   advance(6);
   await manager.check();
   await until(manager);
   const settledCalls = calls().length;
+  const recheck = manager.state().background?.find(t => t.runId === reviewCandidate.id);
+  assert.equal(recheck?.attempts, 1);
+  assert.equal(recheck?.nextAt, options.now() + 3 * MINUTE);
+  advance(3);
+  await manager.check();
+  await until(manager);
+  assert.equal(calls().length, settledCalls + 1, "the 15-minute background recheck is due");
   advance(6);
   await manager.check();
   await until(manager);
-  assert.equal(calls().length, settledCalls, "steady-state unchanged queue makes zero redundant triage turns");
+  assert.equal(calls().length, settledCalls + 1, "a quiet tick makes no redundant model call");
 });
 
 test("fullAuto releases verified candidates, auto-rebases behind branches, withholds missing-verify or hook-touching runs, and revokes on toggle", async t => {
@@ -1020,8 +1388,8 @@ test("fullAuto releases verified candidates, auto-rebases behind branches, withh
       if (r.itemId === run2.itemId && r.mode === "release") resolve(r);
     });
   });
-  const secondOutcome = await runner.tryFullAutoRelease(run2);
-  assert.equal(secondOutcome?.action, "rebasing");
+  const outcomes = await Promise.all([runner.tryFullAutoRelease(run2), runner.tryFullAutoRelease(run2)]);
+  assert.deepEqual(outcomes.filter(Boolean).map(o => o!.action), ["rebasing"], "racing previews queue a single rebase");
   const shipped2 = await release2Done;
   assert.equal(shipped2.status, "succeeded", shipped2.error ?? undefined);
   assert.notEqual(git(remote, "rev-parse", "main"), c1.head, "origin/main advanced to the rebased & rechecked second feature");

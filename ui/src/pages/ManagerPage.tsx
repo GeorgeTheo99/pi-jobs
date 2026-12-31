@@ -539,7 +539,7 @@ function Conversation({ profileKey }: { profileKey?: string }) {
       </header> : <ManagerHeader data={data} busy={busy} offline={offline} />}
       {!profile && <ErrorNote error={inbox?.channelError ?? null} />}
       {switcher}
-      {hasWorkContext && !wideBrief && <FactoryPulse inbox={inbox} />}
+      {hasWorkContext && !wideBrief && <FactoryPulse inbox={inbox} background={data.background} />}
       {!showMail && !!waiting.length && <Link to="/?view=messages" className="flex min-h-10 items-center text-sm text-amber wrap-anywhere">
         {waiting.length === 1 ? `${waiting[0].name} needs an answer` : `${waiting.length} agents need an answer`} →
       </Link>}
@@ -646,7 +646,7 @@ function Conversation({ profileKey }: { profileKey?: string }) {
       </div>
       </div>
       {showWork && <div className="flex min-h-0 min-w-0 flex-col border-l border-steel/40 pl-6">
-        <ManagerBrief inbox={inbox} />
+        <ManagerBrief inbox={inbox} background={data.background} />
       </div>}
     </div>
   );

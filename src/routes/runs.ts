@@ -269,6 +269,9 @@ export function runRoutes(ctx: AppContext): Route[] {
           throw new HttpError(400, "Fix the highlighted fields", { instructions: `Keep it under ${MAX_INSTRUCTIONS} characters` });
         }
         const parsedAgent = await parseRunAgent(body, false);
+        if (ctx.unattended.has(req) && ids.some(id => store.managerHold(ctx.findRun(String(id)).itemId))) {
+          throw new HttpError(403, "A selected attempt is reserved for the owner.");
+        }
         checkReviewedJob(ctx, ctx.findRun(String(ids[0])).jobId, body);
         if (body.expectedRevisions !== undefined) {
           const revisions = body.expectedRevisions;
@@ -294,6 +297,7 @@ export function runRoutes(ctx: AppContext): Route[] {
       async (req, [id, decision]) => {
         const body = await readJson(req);
         if (!Number.isInteger(body.expectedRunId)) throw new HttpError(400, "Supply the latest reviewed run id as expectedRunId");
+        if (ctx.unattended.has(req) && store.managerHold(Number(id))) throw new HttpError(403, "This batch is reserved for the owner.");
         return runner.decideBatch(Number(id), decision === "accept" ? "accepted" : "split", Number(body.expectedRunId));
       },
     ],
@@ -333,6 +337,10 @@ export function runRoutes(ctx: AppContext): Route[] {
           }
           if (target.work.id !== id) {
             skipped.push({ runId: id, reason: "The work changed; review the latest run" });
+            continue;
+          }
+          if (ctx.unattended.has(req) && store.managerHold(run.itemId)) {
+            skipped.push({ runId: id, reason: "This attempt is reserved for the owner" });
             continue;
           }
           if (store.itemHeldByPi(run.itemId)) {

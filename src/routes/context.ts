@@ -32,6 +32,8 @@ export interface AppContext {
   notifier?: Notifier;
   /** The token each request signed in with. */
   sessions: WeakMap<IncomingMessage, ApiToken>;
+  /** An unattended Main Chat request must not act on an owner-reserved item. */
+  unattended: WeakSet<IncomingMessage>;
   /** Set when a request authenticated with an active Chat turn's ephemeral `pi-jobs` CLI credential. */
   chatSessions: WeakMap<IncomingMessage, { chatId: number; turnId: number; readOnly?: boolean }>;
   /** Checkouts under the repo roots, rescanned at most every 30 s. */
@@ -74,6 +76,7 @@ export function createContext(
     ...base,
     sessions: new WeakMap(),
     chatSessions: new WeakMap(),
+    unattended: new WeakSet(),
     checkouts: () => {
       if (!checkoutCache || Date.now() - checkoutCache.at > 30_000) {
         checkoutCache = { at: Date.now(), checkouts: scanCheckouts(config.repoRoots) };

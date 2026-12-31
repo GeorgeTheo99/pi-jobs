@@ -153,6 +153,7 @@ export function createApp(deps: AppDeps) {
           throw new HttpError(403, "This operation requires a personal API token.");
         }
         if (deps.manager.isUnattended?.(secret) && req.method !== "GET" && req.method !== "HEAD") {
+          ctx.unattended.add(req);
           const runJobMatch = req.method === "POST" && /^\/api\/jobs\/(\d+)\/run$/.exec(pathname);
           const runActMatch = req.method === "POST" && /^\/api\/runs\/(\d+)\/(approve|cancel|propose|follow-up|message|fix-job|reverify|closed)$/.exec(pathname);
           const safeStatic = req.method === "POST" && (
@@ -170,6 +171,9 @@ export function createApp(deps: AppDeps) {
             }
           } else if (runActMatch) {
             const targetRun = store.getRun(Number(runActMatch[1]));
+            if (targetRun && store.managerHold(targetRun.itemId)) {
+              throw new HttpError(403, "The owner has a pending or declined decision for this attempt.");
+            }
             const act = runActMatch[2]!;
             const job = targetRun && store.getJob(targetRun.jobId);
             if (act === "cancel") {
@@ -273,12 +277,12 @@ export function createApp(deps: AppDeps) {
       const route = matches.find(([method]) => method === req.method);
       if (!route) throw new HttpError(405, "Method not allowed");
       const params = route[1].exec(url.pathname)!.slice(1);
-      const assignment = req.method === "POST" && sessions.get(req)?.id === 0
-        ? deps.manager?.assignments.authenticate(bearerToken(req) ?? "")?.id : undefined;
+      const manager = req.method === "POST" && sessions.get(req)?.id === 0 && !ctx.chatSessions.has(req) ? deps.manager : undefined;
+      const assignment = manager?.assignments.authenticate(bearerToken(req) ?? "")?.id;
       const result = await route[2](req, params, url);
-      if (assignment) {
+      if (manager) {
         // A failed receipt must not turn a successful launch into an apparent failure.
-        try { deps.manager!.assignments.dispatched(assignment, url.pathname, result); }
+        try { manager.dispatched(assignment, url.pathname, result); }
         catch { console.error("Could not link the dispatched run to Main Chat"); }
       }
       if (result instanceof ManagerStream) return result.open(res);

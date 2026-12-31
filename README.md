@@ -555,6 +555,11 @@ deployment or verification didn't finish.
 ### Main Chat
 
 Open **Main Chat** (`/`) and ask “Which failures are related?” or “What's ready to release?”
+Main Chat aims for an empty Inbox by default. It takes the next step its current
+permissions allow, including investigating failures and testing related fixes together.
+When you need to decide, it asks a specific question, recommends an answer and explains
+what’s blocked. On a phone, the pending question stays above the conversation.
+This does not enable unattended execution or automatic releases on a new installation.
 The same conversation follows you across devices. On wide screens, **Work** links
 to waiting items, open outcomes and recent work in progress. **Ask Main Chat** in Factory or
 Outcomes adds a question to your draft without sending it or answering any pending confirmation.
@@ -605,7 +610,10 @@ Significant results post to Main Chat even with the browser closed. A scheduled 
 passes routinely stays quiet. Authorized reports use the existing per-agent follow-up grants;
 private conversations and unshared reports don't become general chat context. Delivery does
 not mark messages read. **Agent messages** still opens the original feed when needed.
-On wide screens, **Running now** links to active work beside the conversation.
+The **Work** summary links to active work beside the conversation or above it on smaller screens.
+A “retry now?” reminder can point to the actual attempt instead of asking again, even
+if you started it in a separate assignment. A new message alone never counts as evidence,
+and a failed retry leaves the underlying incident open.
 
 For a new manual agent task or implementation follow-up with no automatic release, Main Chat
 executes isolated worktree work directly when **Autonomous** is on, or offers a saved
@@ -670,11 +678,31 @@ autonomy off. Stop already running work from its run page.
   do not approve a plan, answer a confirmation or start work.
 - The normal queue, worktree, setup, check, retry and branch push settings apply. **Only you
   can release items started by Main Chat** by default, even when automatic release is on.
-  The only exception is a separately configured [local fix deployment](#local-fix-deployments).
+  Exceptions are separately configured [local fix deployments](#local-fix-deployments)
+  and the explicit Full Auto option below.
   The home conversation records starts, holds and results. Repeated failures without
   progress stop recovery. Commands, release attempts, batches, handoffs, linked findings
   and unresolved choices stay with you. This is job orchestration, not a sandbox for
   the configured launchers or shell commands.
+
+**Background tasks.** Turn on **Triage Inbox to zero and auto-release** under
+**Autonomous** for Full Auto. This also enables the existing verified release policy:
+only eligible jobs with release instructions, checks and live verification can release.
+A check or policy change, missing verification or a failed release still needs review.
+
+- Expand **Background tasks** in Main Chat to see the next check and open the evidence.
+  A planned check is not a running job. Sending another message or leaving a confirmation
+  open doesn’t give permission or block unrelated follow-up.
+- The server tracks actual dispatched runs and unfinished Inbox work across restarts.
+  It follows retries, wakes after a result and rechecks unchanged work after 15 minutes,
+  then an hour, four hours and at most 12 hours. A pending choice gets a fresh look
+  after 12 hours. A material change to that work brings its check forward.
+  Quiet local checks do not start a model. Background turns use additional model calls.
+- A check asks Pi to verify current evidence and take the next permitted step, **not**
+  replay a request or rerun a command. A quiet reply doesn’t clear unfinished work.
+  Only the live queue determines whether an item has gone away. Open outcomes remain
+  separate. Turning Full Auto off stops these follow-ups and automatic releases under
+  this grant. It doesn’t cancel running jobs or change individual job settings.
 
 With check-ins on, a running agent or assignment with no visible progress for 30 minutes
 gets one warning per quiet spell, not a restart. Commands, queued work and pending questions
@@ -691,7 +719,7 @@ from run numbers guessed from prose. Legacy single-session clients keep their ow
 without taking over Main Chat. The authenticated API
 provides `GET /api/manager` (recent messages, `?before=<id>` for earlier ones), `/attention`,
 `/stream` (SSE using the Authorization header), `POST /api/manager/messages`, `/steer`, `/answer`,
-`/cancel` and `PATCH /api/manager` (`heartbeat`, `autonomous`, `agent` or `followUp`). Answers are bound to both the
+`/cancel` and `PATCH /api/manager` (`heartbeat`, `autonomous`, `fullAuto`, `agent` or `followUp`). Answers are bound to both the
 turn and the specific question. A second browser can't reuse an old approval.
 For steering, send `{turn, message}` to `/api/manager/steer` or
 `/api/channels/:key/steer` using the personal token that started that turn.

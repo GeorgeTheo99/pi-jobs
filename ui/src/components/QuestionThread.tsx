@@ -54,7 +54,8 @@ export function QuestionThread({ id }: { id: number }) {
           Reply {reply.status}. {uncertain && "Some work may have started. "}
           <Link className="text-amber underline" to={`/?assignment=${reply.id}`}>{uncertain ? "Check what ran before following up" : "Follow the response"}</Link>
         </p>}
-        {data.dismissed ? <p>Reminder dismissed. <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => void change("restore")}>Undo</button></p>
+        {data.handledByRun ? <p>This retry already started. <Link className="text-amber underline" to={`/runs/${data.handledByRun}`}>Check the result</Link></p>
+          : data.dismissed ? <p>Reminder dismissed. <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => void change("restore")}>Undo</button></p>
           : uncertain ? <button className="btn btn-ghost btn-sm justify-self-start" disabled={busy} onClick={() => void change("dismiss")}>Dismiss reminder</button>
           : !reply && <form className="grid gap-3" onSubmit={e => { e.preventDefault(); if (draft.trim() && !error) void change("send"); }}>
             <textarea className="field text-base" rows={3} aria-label={`Reply to ${name}`} placeholder={`Reply to ${name}…`}

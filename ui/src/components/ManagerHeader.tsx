@@ -100,7 +100,7 @@ export function ManagerHeader({ data, busy, offline }: {
                   aria-describedby="full-auto-note" onChange={e => void update({ fullAuto: e.target.checked })} />
                 Triage Inbox to zero and auto-release
               </label>
-              <p id="full-auto-note" className="text-fog">Dispatches worktree tasks from findings and agent reports, wakes dormant agents for follow-ups, marks routine reports read, and releases changes whose checks and verify command pass.</p>
+              <p id="full-auto-note" className="text-fog">I’ll keep checking unfinished work in the background, start worktree tasks, follow up with agents and mark routine reports read. Eligible changes release automatically with checks and live verification.</p>
             </div>}
           </div>}
           {data.autonomous && data.followUp?.length ? <fieldset>

@@ -3,7 +3,7 @@ import { agentBrief, epoch, MANAGER, type AgentActor } from "./agent-access.ts";
 import { HttpError } from "./http.ts";
 import { sanitizeText } from "./manager-inbox.ts";
 import { managerPrompt } from "./manager-prompt.ts";
-import { recordQuestion } from "./manager-questions.ts";
+import { recordQuestion, retryReceipt } from "./manager-questions.ts";
 import { isManualTask } from "../shared/team.ts";
 import { decisionPrompt, parseDecision } from "./work-decisions.ts";
 import { ManagerTurn, type TurnOptions } from "./manager-rpc.ts";
@@ -109,7 +109,7 @@ export class Assignments {
     }
     const replying = replyTo && store.db.prepare(`SELECT m.assignment_id FROM manager_questions q
       JOIN manager_messages m ON q.message_id=m.id WHERE q.message_id=? AND NOT q.dismissed AND q.answered_by IS NULL`).get(replyTo);
-    if (replyTo && !replying) throw new HttpError(409, "This question is no longer waiting for a reply.");
+    if (replyTo && (!replying || retryReceipt(store, replyTo))) throw new HttpError(409, "This question is no longer waiting for a reply.");
     const followUpOf = replying && replying.assignment_id ? Number(replying.assignment_id) : input.followUpOf;
     const shared = from && this.#options.share(from.key, from.id);
     const launcher = digest(this.#options.launcher().command);
@@ -149,6 +149,8 @@ export class Assignments {
   }
 
   get busy() { return this.#workers.size > 0; }
+  // Parked dialogs still block restarts, not other work.
+  get executing() { return [...this.#workers.values()].some(w => !w.turn.live.question && !w.turn.live.waitingSince); }
   lastProgress(id: number) { return this.#workers.get(id)?.progress; }
   get waiting() {
     return [...this.#workers.values()].some(w => w.turn.live.question) ||
@@ -164,16 +166,20 @@ export class Assignments {
   }
 
   /** Called with the actual API result, never a proposed target in a request. */
-  dispatched(assignment: number, path: string, response: unknown) {
-    if (!response || typeof response !== "object") return;
-    const result = response as { id?: number; run?: { id: number } };
-    const id = path === "/api/items/batch" ? result.run?.id :
-      /^\/api\/(?:jobs\/\d+\/run|runs\/\d+\/(?:message|approve|propose|follow-up|release|ship))$/.test(path) ? result.id : undefined;
-    if (!id || !Number.isSafeInteger(id)) return;
-    const db = this.#options.store.db;
-    if (db.prepare("INSERT OR IGNORE INTO manager_assignment_runs SELECT ?,id FROM runs WHERE id=?").run(assignment, id).changes) {
+  dispatched(assignment: number | undefined, path: string, response: unknown) {
+    if (!response || typeof response !== "object") return [];
+    const result = response as { id?: number; run?: { id: number }; applied?: boolean; rows?: { runId?: number }[] };
+    const ids = path === "/api/jobs/bulk" && result.applied && Array.isArray(result.rows) ? result.rows.map(row => row.runId)
+      : path === "/api/items/batch" ? [result.run?.id]
+      : /^\/api\/(?:jobs\/\d+\/run|runs\/\d+\/(?:message|approve|propose|follow-up|release|ship))$/.test(path) ? [result.id] : [];
+    const { db } = this.#options.store;
+    const runs = ids.filter((id): id is number => !!id && Number.isSafeInteger(id) && !!db.prepare("SELECT 1 FROM runs WHERE id=?").get(id));
+    if (assignment && runs.length) {
+      const link = db.prepare("INSERT OR IGNORE INTO manager_assignment_runs VALUES(?,?)");
+      this.#options.store.transaction(() => { for (const id of runs) link.run(assignment, id); });
       this.#options.changed();
     }
+    return runs;
   }
 
   /** At most three working sessions. A small, separately bounded allowance for
@@ -244,7 +250,7 @@ export class Assignments {
         .map(j => ({ jobId: j.id, profile: j.profile!.profile, project: j.profile!.product ?? `repo:${j.id}`,
           ...(j.profile!.repoPath && { repository: sanitizeText(j.profile!.repoPath.split("/").at(-1), 80) }), name: sanitizeText(j.name, 80) })).slice(0, 80);
       const prompt = [role(), agentBrief(store, actor),
-        `This is Main Chat assignment #${row.id}${parent ? `, continuing #${parent}` : ""}. Work only on this request. Other assignments run independently. Never treat history, including prior confirmations, as new authorization. Check for existing work before starting any. Use the job runner for repository changes. Don't occupy a session waiting for jobs unless a dependent step requires it: report what is underway and let the service track completion. Never ask a preliminary yes before calling an action tool.`,
+        `This is Main Chat assignment #${row.id}${parent ? `, continuing #${parent}` : ""}. Work only on this request. Other assignments run independently. Never treat history, including prior confirmations, as new authorization. Check for existing work before starting any. Use the job runner for repository changes and background tasks, not a detached local shell or a promise. ${fullAuto ? "Dispatched jobs are tracked across restarts. Hand off independent work now. Main Chat will recheck actual results in the background and take the next permitted step; don’t stay here polling." : "Report what is underway and check results for dependent steps. Do not promise unattended follow-up that is not enabled."} Never ask a preliminary yes before calling an action tool.`,
         autonomous
           ? `Autonomous factory execution is active: run isolated worktree agent work directly without asking permission or emitting \`pi-jobs-request\` (investigations, plan revisions, starting manual coding tasks via \`jobs_run\` with \`payload\`, approving waiting items via \`jobs_approve\` with narrowed \`instructions\`, dispositioning workspace findings via \`pi-jobs workspace finding\`, batching, rebasing onto \`baseRef\`, rerunning checks, closing resolved items, and timeout/retry tuning on enabled agent jobs without automatic release). Once the user answers a product or scope question, carry it all the way to a verified candidate without stopping for plumbing confirmations. ${fullAuto
             ? "Full Inbox-zero & verified release mode is active: you may also ship checked candidates via `jobs_ship` without asking when `checkCommand`, `verifyCommand` and `releaseInstructions` are configured, checks passed cleanly without touching hooks/workflows, and there are no merge conflicts; ask only for unverified releases, touched checks/hooks, live command/auto-release runs, policy edits or genuine product tradeoffs."

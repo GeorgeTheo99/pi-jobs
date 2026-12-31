@@ -154,6 +154,12 @@ runner.on("finished", (run, { retrying }) => {
   try { manager.channels.report(run); }
   catch { console.error("Could not post the agent's run report"); }
 });
+runner.on("settled", id => {
+  try {
+    const run = store.getRun(id);
+    if (run && !runner.drained && !drainRequested()) manager.runFinished(run);
+  } catch { console.error("Could not wake Main Chat for a finished run"); }
+});
 const handle = createApp({ config, store, runner, scheduler, chats, manager, notifier });
 // The manager checks its persisted clock first. Defer new work while an updater waits to drain.
 const checkManager = () => {

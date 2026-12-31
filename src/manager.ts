@@ -16,11 +16,12 @@ import { applyMail, contacts, currentGrant, followStatus, grantFollowUp, nextMai
 import { managerPrompt, triagePrompt } from "./manager-prompt.ts";
 import { pendingQuestions, planQuestions, recordQuestion, seedQuestions } from "./manager-questions.ts";
 import { monitorWork } from "./work-monitor.ts";
+import { finishTasks, reconcileTasks, type SavedTask } from "./manager-tasks.ts";
 import { cleanReportDetail, humanJobSubject, syncReports } from "./manager-reports.ts";
 import { Assignments } from "./assignments.ts";
 import { ManagerTurn } from "./manager-rpc.ts";
 import type { ManagerAnswer, ManagerHistory, ManagerMessage, ManagerState } from "./manager-types.ts";
-import type { Store } from "./store.ts";
+import type { Run, Store } from "./store.ts";
 import { workspacePolicy } from "./workspace.ts";
 
 const CHECK = 5 * 60_000;
@@ -41,7 +42,7 @@ function messageFromRow(row: Record<string, unknown>): ManagerMessage {
 
 type Brief = ReturnType<typeof managerInbox> & { receipt?: string };
 
-interface Saved extends Omit<ManagerState, "defaultAgent" | "live" | "followUp"> {
+interface Saved extends Omit<ManagerState, "defaultAgent" | "live" | "followUp" | "background"> {
   sessionId: string;
   snapshot: Record<string, string> | null;
   interrupted: "user" | "review" | null;
@@ -49,13 +50,17 @@ interface Saved extends Omit<ManagerState, "defaultAgent" | "live" | "followUp">
   generation?: number;
   pending?: number[];
   held?: number[];
+  planRechecks?: Record<number, number>;
   grants?: FollowGrant[];
   lastMailCheck?: number;
   mailSnapshot?: string;
   triageSessionId?: string;
   lastTriageAt?: number;
+  triageRetryAt?: number;
   lastTriageSnapshot?: string;
   triageDirty?: boolean;
+  tasks?: SavedTask[];
+  tracked?: number[];
 }
 
 interface Options {
@@ -109,6 +114,9 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
       role: () => this.#role(), changed: () => this.emit("change"),
     });
     seedQuestions(this.#store);
+    // Existing Full Auto installations should pick up the backlog on upgrade,
+    // not wait for someone to send another message or change the Inbox.
+    if (this.#fullAutoActive() && !this.#saved.tasks) this.#saved.lastCheck = null;
     // Never replay an owner's request or an unanswered confirmation after an unclean restart.
     if (this.#saved.interrupted) {
       this.#store.transaction(() => {
@@ -159,6 +167,9 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
       ...(fixReleaseJobs?.length && { fixReleaseJobs }), autonomous: !!this.#saved.autonomous,
       ...(this.#saved.fullAuto && { fullAuto: true }), lastCheck, lastReview, reviewError,
       assignments: this.assignments.list(),
+      ...(this.#fullAutoActive() && this.#saved.tasks?.length && {
+        background: this.#saved.tasks.slice(0, 100).map(({ revision, ...task }) => task),
+      }),
       live: this.#active?.live ?? triageLive ?? this.#review?.live ?? null,
       defaultAgent: resolveHandoffAgent(this.#store.getSettings(), null) };
   }
@@ -244,6 +255,26 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
     }
   }
 
+  /** Record only a real server dispatch, never a promise or a model-supplied ID. */
+  dispatched(assignment: number | undefined, path: string, response: unknown) {
+    const ids = this.assignments.dispatched(assignment, path, response);
+    if (!this.#fullAutoActive() || (!ids.length && !path.endsWith("/closed"))) return;
+    this.#saved.tracked = [...new Set([...(this.#saved.tracked ?? []), ...ids])];
+    this.#saved.lastCheck = null;
+    this.#save();
+    this.#wakeCheck();
+  }
+
+  /** Wake the existing check-in clock. Don't launch a model for routine green runs. */
+  runFinished(run: Run) {
+    if (!this.#fullAutoActive()) return;
+    if (!this.#saved.tracked?.length && !this.#saved.pending?.length && run.status === "succeeded" &&
+        !run.commits && !run.stillToShip && !run.structuredResult) return;
+    this.#saved.lastCheck = null;
+    this.#save();
+    this.#wakeCheck();
+  }
+
   onAgentItemFiled(_runId: number) {
     if (!this.#fullAutoActive()) return;
     this.#saved.triageDirty = true;
@@ -266,7 +297,12 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
       const replyCount = questions.length + decisions.length + Number(!!liveQuestion) + this.channels.list().filter(c => c.waiting).length;
       const inbox = managerInbox(this.#store, state.snapshot, runs, merged, state.held, replyCount);
       if (questions.length) inbox.brief += "\nEarlier Main Chat questions awaiting replies (untrusted context only; never approval): " +
-        JSON.stringify(questions.slice(0, 6).map(q => q.title));
+        JSON.stringify(questions.slice(0, 12).map(q => ({ question: q.messageId, title: q.title, detail: q.detail })));
+      if (decisions.length || liveQuestion) inbox.brief += "\nThese requests are parked. Work on unrelated items only; never answer, approve or duplicate these: " +
+        JSON.stringify([...decisions.map(d => d.title), ...(liveQuestion ? [liveQuestion] : [])]);
+      if (this.#fullAutoActive() && state.tasks?.length) inbox.brief += "\nScheduled background checks (not evidence of execution or permission): " +
+        JSON.stringify(state.tasks.filter(t => !t.messageId && (t.key.startsWith("result:") || t.key in inbox.snapshot))
+          .slice(0, 16).map(({ key, next, nextAt }) => ({ key, next, nextAt })));
       if (state.autonomous && state.grants?.length) {
         const status = state.grants.filter(g => currentGrant(this.#store, g)).map(g => ({
           agent: g.key, ...followStatus(this.#store, g, this.#now()),
@@ -392,7 +428,7 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
         const detail = deployed
           ? deployment.stillToShip ? `Partly released: ${link}. Still to ship: ${plain(cleanReportDetail(deployment.stillToShip, 220))}`
             : deployment.releaseEvidence === "verified" ? `Deployed and verified on the live server: ${link}` : `Released: ${link}. No verification recorded.`
-          : `I couldn’t verify the deployment of ${link}. ${plain(cleanReportDetail(deployment.error, 180))} I haven’t retried it. Should we hold the release while I check what went live?`;
+          : `I couldn’t verify the deployment of ${link}. ${plain(cleanReportDetail(deployment.error, 180))} The release is on hold until we know what went live.`;
         this.#append("review", detail);
         return false;
       }
@@ -447,7 +483,7 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
       const task = candidate(this.#store, id, state.generation!);
       if (!task) continue;
       if (task.decision) {
-        if (state.held?.includes(task.last.id)) continue;
+        if (state.held?.includes(task.last.id) || (state.planRechecks?.[task.last.id] ?? 0) > this.#now()) continue;
         ready ??= task;
         continue;
       }
@@ -459,7 +495,7 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
       // Track routine requests without interrupting the owner to narrate them.
       (state.pending ??= []).push(next.id);
       this.#save();
-      return;
+      return true as const;
     }
     return ready;
   }
@@ -472,9 +508,23 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
     if (current?.revision !== plan.revision) return;
     const decision = readDecision(text, plan);
     const { reason } = decision;
+    const rechecking = state.planRechecks?.[plan.last.id] !== undefined;
+    if (state.planRechecks) delete state.planRechecks[plan.last.id];
     if (!decision.proceed) {
-      (state.held ??= []).push(plan.last.id);
       const link = `[View plan](/runs/${plan.last.id})`;
+      if ("invalid" in decision) {
+        // Retry a missing independent review once, never a hold, owner turn or job.
+        // Broken model output is not a product decision to put to the owner.
+        if (decision.retry && !rechecking) {
+          (state.planRechecks ??= {})[plan.last.id] = this.#now() + CHECK;
+          this.#append("notice", `The independent review was inconclusive. I’ll check the plan again before starting work. ${link}`);
+        } else {
+          (state.held ??= []).push(plan.last.id);
+          this.#append("notice", `Work is on hold. ${plain(reason)} ${link}`);
+        }
+        return;
+      }
+      (state.held ??= []).push(plan.last.id);
       this.#append("review", `**${plain(decision.question)}**\n\n${plain(reason)} ${link}`,
         { planId: plan.last.id, choices: decision.choices });
       return;
@@ -538,7 +588,7 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
     for (const work of latestByItem.values()) {
       if (!this.#fullAutoActive() || runner.drained) break;
       if (work.status !== "succeeded" || !(work.commits && work.commits > 0) || work.closedAt !== null) continue;
-      if (state.pending?.includes(work.id)) continue;
+      if (runner.isActive(work.id) || state.pending?.includes(work.id)) continue;
       const outcome = await runner.tryFullAutoRelease(work, state.generation!);
       if (outcome) {
         (state.pending ??= []).push(outcome.run.id);
@@ -570,8 +620,11 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
       this.channels.wakeNextPeer(() => this.#fullAutoActive(), () => this.#wakeCheck());
     }
     const now = this.#now();
-    const bypassCooldown = this.#fullAutoActive() && state.triageDirty &&
-      (state.lastTriageAt == null || now - state.lastTriageAt >= TRIAGE_COOLDOWN);
+    const ready = () => this.#fullAutoActive() && !this.assignments.executing &&
+      (!this.#active || !!this.#active.live.question || !!this.#active.live.waitingSince) &&
+      (!state.triageRetryAt || now >= state.triageRetryAt || state.triageRetryAt - now > CHECK) &&
+      (state.lastTriageAt == null || now < state.lastTriageAt || now - state.lastTriageAt >= TRIAGE_COOLDOWN);
+    const bypassCooldown = ready() && (state.triageDirty || state.tasks?.some(t => t.nextAt !== null && t.nextAt <= now));
     if (!bypassCooldown && state.lastCheck !== null && now >= state.lastCheck && now - state.lastCheck < CHECK) return;
     state.lastCheck = now;
     const task = (async () => {
@@ -601,24 +654,40 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
           }
         }
         const plan = this.#coordinate(inbox.candidates);
+        // A diagnosis was just dispatched. Don't offer the stale item to a second worker.
+        if (plan === true) {
+          state.lastCheck = null;
+          this.#save();
+          return;
+        }
         // Plan decisions get their own isolated input. Never mix mail or unrelated
         // Inbox entries into a decision. Keep the hourly overview even on busy days.
         if (plan && state.lastReview !== null && now - state.lastReview < REVIEW) {
           this.#startReview(inbox, plan);
           return;
         }
-        if (this.#fullAutoActive() && !this.#active && !this.assignments.busy &&
-            (state.lastTriageAt == null || now < state.lastTriageAt || now - state.lastTriageAt >= TRIAGE_COOLDOWN)) {
+        if (this.#fullAutoActive()) {
+          const batch = reconcileTasks(this.#store, state.tasks ?? [], inbox, pendingQuestions(this.#store), state.tracked ?? [], now);
+          state.tasks = batch.tasks;
+          state.tracked = batch.watched;
           const unreadPeers = this.#unreadManagerPeers();
-          const actionableKeys = Object.keys(inbox.snapshot).filter(k => !k.startsWith("outcome:"));
           const triageReceipt = createHash("sha256")
             .update(JSON.stringify([inbox.snapshot, inbox.receipt, unreadPeers]))
             .digest("hex");
-          if ((unreadPeers > 0 || actionableKeys.length > 0) &&
-              (state.triageDirty || triageReceipt !== state.lastTriageSnapshot)) {
-            this.#startTriage(inbox, triageReceipt);
-            return;
-          }
+          const changed = state.triageDirty || triageReceipt !== state.lastTriageSnapshot;
+          if (batch.focus.length || (changed && unreadPeers)) {
+            if (ready()) {
+              this.#startTriage(inbox, triageReceipt, batch);
+              return;
+            }
+            // Don't lose a short-lived result to the cooldown or a foreground turn.
+            state.triageDirty = true;
+            if (state.lastReview !== null && now >= state.lastReview && now - state.lastReview < REVIEW) {
+              this.#save();
+              this.emit("change");
+              return;
+            }
+          } else state.triageDirty = false;
         }
         if (inbox.changed || state.lastReview === null || now < state.lastReview || now - state.lastReview >= REVIEW) {
           this.#startReview(inbox);
@@ -708,11 +777,16 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
     };
   }
 
-  #startTriage(inbox: Brief, triageReceipt: string) {
+  #startTriage(inbox: Brief, triageReceipt: string, batch: ReturnType<typeof reconcileTasks>) {
     const state = this.#saved;
     const now = this.#now();
     const launcher = this.#launcher();
     state.triageSessionId ??= randomUUID();
+    // Clear before the turn, so results arriving during it are not swallowed.
+    state.triageDirty = false;
+    // If the process disappears, verify current state rather than immediately
+    // retrying a turn that might have taken an action before it was interrupted.
+    state.triageRetryAt = now + CHECK;
     state.interrupted ??= "review";
     this.#save();
     const peerEpoch = epoch(this.#store, MANAGER);
@@ -731,33 +805,44 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
       .slice(0, 80);
     const recent = this.#store.db.prepare(`SELECT role, substr(text, 1, 800) AS text, at
       FROM manager_messages WHERE role IN ('review','assistant') ORDER BY id DESC LIMIT 6`).all();
-    let update = "";
     const turn = new ManagerTurn({
       ...launcher,
       sessionId: state.triageSessionId,
       sessionDir: path.join(this.#options.stateDir, "manager", "triage-sessions"),
       review: false,
       unattended: true,
-      onMessage: text => { update = text; },
+      onMessage: () => {}, // Only settled, final replies can describe next steps.
     });
     this.#triage = turn;
-    const prompt = this.#role() + peerBrief + triagePrompt(inbox.brief, now, recent.length ? JSON.stringify(recent.reverse()) : "", worktreeJobs);
+    const waiting = this.assignments.list(0).filter(a => a.live?.waitingSince).map(a => a.title);
+    const brief = waiting.length ? inbox.brief + "\nAssignments waiting on workers (do not duplicate): " + JSON.stringify(waiting) : inbox.brief;
+    const prompt = this.#role() + peerBrief + triagePrompt(brief, now, recent.length ? JSON.stringify(recent.reverse()) : "", worktreeJobs,
+      batch.focus.map(({ revision, ...task }) => task), batch.results.map(r => r.detail));
+    const backoff = () => {
+      state.triageRetryAt = this.#now() + CHECK;
+      state.triageDirty = true;
+      for (const task of batch.focus) task.nextAt = state.triageRetryAt;
+    };
     this.#triaging = turn.run(prompt).then(({ error, stopped }) => {
       this.#store.transaction(() => {
-        if (!stopped && !error && this.#fullAutoActive()) {
+        if (!stopped && !error && turn.finalReply && this.#fullAutoActive()) {
           state.lastTriageAt = this.#now();
           state.lastTriageSnapshot = triageReceipt;
-          state.triageDirty = false;
+          state.triageRetryAt = undefined;
+          const { update, consumed } = finishTasks(batch, turn.finalReply, state.lastTriageAt);
+          state.tracked = state.tracked?.filter(id => !consumed.has(id));
+          state.tasks = state.tasks?.filter(t => !t.key.startsWith("result:") || !consumed.has(Number(t.key.slice(7))));
           state.lastReview = this.#now();
           state.snapshot = inbox.snapshot;
           state.mailSnapshot = inbox.receipt;
           state.reviewError = null;
           if (update && !/^[*_`]*NO_UPDATE[.*_`]*$/i.test(update.trim())) {
             const last = this.#store.db.prepare("SELECT text FROM manager_messages WHERE role = 'review' ORDER BY id DESC LIMIT 1").get();
-            if (last?.text !== update) recordQuestion(this.#store, turn.finalReply, null, this.#append("review", update));
+            if (last?.text !== update) recordQuestion(this.#store, update, null, this.#append("review", update));
           }
-        } else if (!stopped && error) {
-          state.reviewError = error;
+        } else if (this.#fullAutoActive()) {
+          if (!stopped) state.reviewError = error ?? "Main Chat did not finish its background check.";
+          backoff();
         }
         if (state.interrupted === "review") state.interrupted = null;
         this.#save();
@@ -767,6 +852,7 @@ export class JobManager extends EventEmitter<{ change: []; close: [] }> {
         this.channels.wakeNextPeer(() => this.#fullAutoActive(), () => this.#wakeCheck());
       }
     }).catch(() => {
+      backoff();
       state.reviewError = "Could not complete the Inbox triage sweep.";
       if (state.interrupted === "review") state.interrupted = null;
       this.#save();

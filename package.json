@@ -1,9 +1,9 @@
 {
   "name": "pi-jobs",
-  "version": "0.70.0",
+  "version": "0.71.0",
   "piJobs": {
     "apiVersion": 1,
-    "releaseNotes": "Inbox now includes Main Chat questions, shows who is already working, and distinguishes verified releases from work closed without merging. Return from review without losing your selection or draft, undo individual closes, and see which items need separate review before handing them to Pi."
+    "releaseNotes": "Main Chat aims for Inbox zero without asking you to manage routine engineering steps. Full Auto tracks unfinished work across restarts, follows up when runs finish, and shows the next background check. Pending choices stay visible without blocking unrelated work."
   },
   "private": true,
   "license": "Apache-2.0",

@@ -17,7 +17,11 @@ function question(text: string) {
 /** Called only after a successful, final assistant reply or a Main Chat review, not for
  * intermediate tool messages, confirmations, reports, or existing item decision cards. */
 export function recordQuestion(store: Store, text: string | null, assignmentId: number | null, reviewId?: number) {
-  if (!text || !question(text)) return;
+  const prompt = text && question(text);
+  if (!prompt) return;
+  // A recurring reminder is still one question. Keep its original reply target.
+  if (reviewId && store.db.prepare(`SELECT 1 FROM manager_questions q JOIN manager_messages m ON m.id=q.message_id
+    WHERE q.answered_by IS NULL AND NOT q.dismissed AND m.assignment_id IS ? AND m.text=? LIMIT 1`).get(assignmentId, text)) return;
   const id = reviewId ?? store.db.prepare(`SELECT id FROM manager_messages WHERE assignment_id IS ?
     AND role='assistant' AND text=? ORDER BY id DESC LIMIT 1`).get(assignmentId, text)?.id;
   if (id == null) return;
@@ -71,12 +75,47 @@ export function planQuestions(store: Store) {
  * recovery, but never reopen the input as if it were safe to send a second time. */
 const uncertain = "('failed','interrupted','stopped')";
 
+/** A standalone “retry now?” can be followed by an independent Main Chat
+ * assignment. Only an actual later command receipt for that exact job makes
+ * the old reminder obsolete. Never infer approval from words like “yes”. */
+export function retryReceipt(store: Store, messageId: number) {
+  const message = store.db.prepare(`SELECT m.text,m.at FROM manager_questions q JOIN manager_messages m ON q.message_id=m.id
+    WHERE m.id=? AND q.answered_by IS NULL AND NOT q.dismissed`).get(messageId);
+  if (!message) return;
+  const match = /^(?:should|shall) (?:I|we) (?:retry|rerun) \[([^\]\n]+)\]\(\/runs\/(\d+)\)(?: once)?(?: now)?\?(?:\s|$)/i
+    .exec(String(message.text).replaceAll("**", "").trim());
+  if (!match) return;
+  const linked = store.getRun(Number(match[2]));
+  if (!linked) return;
+  let source = linked;
+  if (source.mode !== "command") {
+    // A diagnostic often links the investigation, not the failed command.
+    try {
+      const ref = JSON.parse(linked.payload ?? "");
+      if (!Number.isSafeInteger(ref?.run?.id)) return;
+      const original = store.getRun(ref.run.id);
+      if (!original || original.jobId !== ref.job?.id || original.itemId !== ref.item?.id || original.id >= linked.id) return;
+      source = original;
+    } catch { return; }
+  }
+  if (source.mode !== "command" || !["failed", "timed_out"].includes(source.status) ||
+      !store.getJob(source.jobId)?.name.toLowerCase().includes(match[1]!.toLowerCase())) return;
+  const receipt = store.db.prepare(`SELECT r.id FROM manager_assignment_runs a JOIN runs r ON r.id=a.run_id
+    JOIN manager_assignments m ON m.id=a.assignment_id
+    WHERE m.created_at>=? AND r.id>? AND r.job_id=? AND r.mode='command'
+      AND (r.retry_of=? OR (r.retry_of IS NULL AND r.trigger='manual' AND r.payload IS ?))
+      AND r.status<>'canceled' ORDER BY r.id LIMIT 1`).get(message.at!, linked.id, source.jobId, source.id, source.payload);
+  return receipt ? Number(receipt.id) : undefined;
+}
+
 export function questionThread(store: Store, id: number): QuestionThread {
   const row = store.db.prepare(`SELECT m.text,m.at,m.assignment_id,q.dismissed,a.id,a.status
     FROM manager_questions q JOIN manager_messages m ON q.message_id=m.id
     LEFT JOIN manager_assignments a ON a.id=q.answered_by WHERE q.message_id=?`).get(id);
   if (!row) throw new HttpError(404, "Question not found.");
+  const handledByRun = retryReceipt(store, id);
   return { id, text: String(row.text), at: Number(row.at), dismissed: !!row.dismissed,
+    ...(handledByRun && { handledByRun }),
     ...(row.assignment_id && { assignmentId: Number(row.assignment_id) }),
     ...(row.id && { response: { id: Number(row.id), status: row.status as ManagerAssignment["status"] } }) };
 }
@@ -88,6 +127,7 @@ export function pendingQuestions(store: Store): ReplyNeeded[] {
     WHERE (q.answered_by IS NULL OR a.status IN ${uncertain}) AND NOT q.dismissed ORDER BY m.id DESC`).all();
   return rows.flatMap(row => {
     const prompt = question(String(row.text));
+    if (prompt && /^(should|shall) (I|we) (retry|rerun) /i.test(prompt.title) && retryReceipt(store, Number(row.id))) return [];
     return prompt ? [{ messageId: Number(row.id), ...(row.assignment_id && { assignmentId: Number(row.assignment_id) }),
       at: Number(row.at), ...prompt, ...(row.status && { detail: `Reply ${row.status}. Check what ran before continuing.` }) }] : [];
   });

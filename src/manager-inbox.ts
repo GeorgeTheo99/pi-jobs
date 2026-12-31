@@ -7,6 +7,7 @@ import { RELEASE_MODES, type Job, type Run, type Store } from "./store.ts";
 import { linkedProgress } from "../shared/outcomes.ts";
 import { listOutcomes } from "./outcomes.ts";
 import { listFindings } from "./workspace-reports.ts";
+import type { TaskSource } from "./manager-tasks.ts";
 
 export const MAX_BRIEF_CHARS = 8_000;
 const CHUNK = 400;
@@ -157,6 +158,7 @@ export function managerInbox(store: Store, previous: Snapshot | null, runs = man
   const snapshot: Snapshot = {};
   const entries: Entry[] = [];
   const candidates: number[] = [];
+  const targets: TaskSource[] = [];
   const counts = new Map<ItemState, number>();
   let pending = 0, held = 0, waiting = 0;
   const add = (key: string, mark: unknown, line: string, priority: number, group?: number, update?: string) => {
@@ -194,19 +196,24 @@ export function managerInbox(store: Store, previous: Snapshot | null, runs = man
       const report = handoff ? store.handoffReports(id).at(-1) : null;
       const commit = itemHeadCommit(listed);
       const head = commit && /^[a-f\d]{7,64}$/i.test(commit) ? commit : null;
+      const reserved = store.managerHold(id);
       const mark = {
+        ...(reserved && { reserved: true }),
         state, verdict, canRelease, work: work.id, latest: latest.id, status: latest.status, commits: work.commits, outstanding,
         check: work.checkStatus, head, handoff: withPi, report: report?.id ?? null, pending: sanitizeText(work.stillToShip, 240),
         paused: state === "approval" && !job?.enabled, batch: batch?.members.map(m => m.itemId),
+        ...(work.autoReleaseNote && { releaseNote: sanitizeText(work.autoReleaseNote, 180) }),
       };
       let description: string = state;
       if (release && state === "failed") description = outstanding ? "release failed (verify failed, pending release)" : "release failed";
       if (state === "partial") description = `partial release, still to ship: ${mark.pending}`;
       if (state === "approval" && latest.mode === "propose") description += `, proposal #${latest.id} ${latest.status === "succeeded" ? "ready" : latest.status}`;
       if (heldPlans.includes(latest.id)) description += ", Main Chat held the plan for your decision";
+      if (reserved) description += ", owner decision pending or declined: do not start or duplicate this attempt";
       if (mark.paused) description += ", job paused";
       if (state === "approval" && job?.autoRelease) description += ", auto-release";
       if (state === "review") description += ` (${work.commits} commits${head ? ", head " + sanitizeText(head.slice(0, 7)) : ""}${canRelease ? ", releasable" : ""})`;
+      if (mark.releaseNote) description += `, ${mark.releaseNote}`;
       if (withPi) description += `, held by Pi: handoff #${withPi}`;
       if (report) description += `, Pi report #${report.id}: ${sanitizeText(report.message, 90)}`;
       const subject = summarizePayload(root.payload);
@@ -214,6 +221,11 @@ export function managerInbox(store: Store, previous: Snapshot | null, runs = man
       const detail = [subject?.match(/^[{\[]/) ? "" : sanitizeText(subject, 80), sanitizeText(work.failureSummary ?? latest.summaryHeadline, 130)].filter(Boolean);
       const line = [`item #${id} (run #${work.id}, ${jobLabel(job, view.jobId)}): ${description}`, ...new Set(detail)].join(" — ");
       const key = `item:${id}`;
+      if (!withPi && !reserved && latest.status !== "canceled" && !listed.some(r => r.status === "queued" || r.status === "running")) {
+        targets.push({ key, runId: work.id, title: sanitizeText(detail[0] || job?.name, 100) || "Inbox item",
+          next: release ? "Verify what shipped" : state === "failed" ? "Investigate the failure"
+            : state === "review" ? "Check delivery requirements" : "Review the next step" });
+      }
       add(key, mark, line, release ? 0 : state === "failed" ? 1 : 2,
         state === "failed" && !release && !withPi ? view.jobId : undefined, transitions(itemMark(previous?.[key]), mark, latest));
     }
@@ -233,6 +245,7 @@ export function managerInbox(store: Store, previous: Snapshot | null, runs = man
   const findings = listFindings(store);
   for (const f of findings) {
     const title = sanitizeText(f.title || f.key, 160);
+    targets.push({ key: `finding:${f.id}`, title, runId: f.lastRunId, next: "Check the finding and related work" });
     const prior = f.itemId ? `, recurred after item #${f.itemId}` : "";
     add(`finding:${f.id}`, [f.jobId, f.status, f.itemId, title], `finding #${f.id} (${jobLabel(jobs.get(f.jobId), f.jobId)}, run #${f.lastRunId}${prior}): ${title}`, 2);
   }
@@ -241,6 +254,7 @@ export function managerInbox(store: Store, previous: Snapshot | null, runs = man
   for (const job of jobs.values()) {
     if (!job.enabled || !job.watchCommand || !job.watchError || archived.has(job.id)) continue;
     const cause = normalizeWatchCause(job.watchError);
+    targets.push({ key: `watch:${job.id}`, title: sanitizeText(job.name), jobId: job.id, next: "Investigate the watch error" });
     add(`watch:${job.id}`, cause, `watch ${jobLabel(job, job.id)}: ${cause}`, 1);
     broken++;
   }
@@ -282,5 +296,5 @@ export function managerInbox(store: Store, previous: Snapshot | null, runs = man
     append("Changes", delta, other.length ? MAX_BRIEF_CHARS * 0.75 : MAX_BRIEF_CHARS);
   }
   append(previous && changed ? "Also waiting (unchanged)" : "Actionable queue", lines(other), MAX_BRIEF_CHARS);
-  return { snapshot, changed, brief, candidates };
+  return { snapshot, changed, brief, candidates, targets };
 }
